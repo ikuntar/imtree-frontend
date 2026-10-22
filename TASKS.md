@@ -12,8 +12,8 @@
 - [x] G-10/G-11/G-13/G-19 文档口径;G-12 OPEN-QUESTIONS 已随快照同步
 - [x] G-14 撤回授权(含真实安全缺口修复)/ G-16 注册流程 / G-17 用户名唯一
 - [x] G-20 自助 L1;E-1~E-5、E-7、E-8 引擎改造
-- [ ] 向后端追的 3 条(新发现):投递帧 rid 应用 rid=0;`Map` 不能指定端口;schema.sql 注释与 UNIQUE 矛盾
-  (原第 2 条 `updated_ts` 秒精度:前端本地按 msg_ts 排序即可覆盖,判定不追,见 VERIFY)
+- [ ] 第二批改动已整理成文并待交付:BACKEND-CHANGES-2026-10-22.md(rid=0、Map 端口、schema 注释、module 路径答复、安卓 --parent-pid/android-arm64、安卓回环端口文档说明)
+  (原 `updated_ts` 秒精度:前端本地按 msg_ts 排序覆盖,判定不追,见 VERIFY)
 
 ## 阶段 0 契约与 spike
 - [x] 后端 docs 快照更新到 0e7aa27(含 OPEN-QUESTIONS/BACKEND-GAPS/MODULES 等)(`交付说明.md` 提交号同步),并补入 OPEN-QUESTIONS.md(G-12)
