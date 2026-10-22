@@ -4,7 +4,7 @@
   "type": "module",
   "engines": { "node": ">=22.6" },
   "scripts": {
-    "test": "node --experimental-strip-types --test packages/core-ts/test/frame.test.ts packages/core-ts/test/errors.test.ts packages/core-ts/test/pull.test.ts",
+    "test": "node --experimental-strip-types --test packages/core-ts/test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "e2e": "python3 scripts/e2e-core.py"
   },

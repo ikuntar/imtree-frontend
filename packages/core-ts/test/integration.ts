@@ -83,12 +83,26 @@ function api(token: string, method: string, path: string, body?: unknown): Promi
   });
 }
 
+function waitFor(fn: () => boolean, timeoutMs = 8000, label = ""): Promise<void> {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (fn()) return resolve();
+      if (Date.now() - started > timeoutMs) return reject(new Error(`等待超时:${label}`));
+      setTimeout(tick, 20);
+    };
+    tick();
+  });
+}
+
 async function main(): Promise<void> {
   const alice = mkClient("int-alice-dev", "alice");
   const bob = mkClient("int-bob-dev", "bob");
 
-  await alice.connect();
-  const aok = await alice.authPassword("alice", "alicepw");
+  // alice 走自动重连主循环(贴近真实客户端);bob 用单次连接做对照组
+  void alice.start({ username: "alice", password: "alicepw" });
+  await waitFor(() => alice.currentState === "online", 8000, "alice 首次上线");
+  const aok = alice.auth!;
   check("AUTH_OK 拿到 access/refresh 与会话参数", Boolean(aok.user_id && aok.access_token && aok.refresh_token),
     `user=${aok.user_id} hb=${aok.heartbeat_interval}s`);
 
@@ -111,31 +125,36 @@ async function main(): Promise<void> {
   check("同 client_msg_id 重发 → duplicate 且同 seq", dup.seq === firstId.seq && dup.status === "duplicate",
     `first=${firstId.seq}/${firstId.status} dup=${dup.seq}/${dup.status}`);
 
-  // 断线:alice 关连接,bob 继续发
-  alice.close();
-  await new Promise((r) => setTimeout(r, 150));
+  // 断线:alice 主动重建(模拟网络切换),bob 继续发
+  alice.reconnect("网络切换");
+  await waitFor(() => alice.currentState !== "online", 3000, "alice 离线");
   const b1 = await bob.sendText(convId, "bob 离线期间 1");
   const b2 = await bob.sendText(convId, "bob 离线期间 2");
   check("对端在 alice 断线期间继续发消息", b1.seq > firstId.seq && b2.seq === b1.seq + 1, `${b1.seq},${b2.seq}`);
 
-  // 重连 + 补拉
-  await alice.connect();
-  await alice.authPassword("alice", "alicepw");
+  // 断线期间入队:此刻连接已断,消息必须留在队列里,重连后自动补发
+  const queuedP = alice.sendText(convId, "断线期间入队的消息");
+  await waitFor(() => alice.currentState === "online", 15000, "alice 自动重连");
+  check("自动重连(用 refresh,免口令)", alice.currentState === "online" && Boolean(alice.auth?.session_id));
+
+  const queued = await queuedP;
+  check("断线期间入队 → 重连后自动补发且 seq 递增", queued.seq === b2.seq + 1, `seq=${queued.seq}`);
+
   const pulled = await alice.pull(convId, 0);
   const seqs = pulled.messages.map((m) => m.seq);
-  const expected = Array.from({ length: b2.seq }, (_, i) => i + 1);
+  const expected = Array.from({ length: queued.seq }, (_, i) => i + 1);
   check("重连补拉拿到全部消息且连续", seqs.join(",") === expected.join(","), seqs.join(","));
-  check("补拉后游标 = max_seq", alice.store.getConv(convId)?.cursor === b2.seq, String(alice.store.getConv(convId)?.cursor));
+  check("补拉后游标 = max_seq", alice.store.getConv(convId)?.cursor === queued.seq, String(alice.store.getConv(convId)?.cursor));
   const bobMsg = pulled.messages.find((m) => m.seq === b1.seq);
   check("消息正文/发送者落库正确(principal 归一后 = u-bob)",
     bobMsg?.body === "bob 离线期间 1" && bareUserId(bobMsg?.sender_id) === "u-bob", JSON.stringify(bobMsg));
   check("重发的幂等样本只落一条", pulled.messages.filter((m) => m.seq === firstId.seq).length === 1);
 
   // 增量补拉:再拉一次不应重复插入
-  const again = await alice.pull(convId, b2.seq);
+  const again = await alice.pull(convId, queued.seq);
   check("since=max_seq 增量补拉为空", again.messages.length === 0, `got=${again.messages.length}`);
 
-  alice.close();
+  alice.stop();
   bob.close();
 
   const failed = results.filter((r) => !r.ok);

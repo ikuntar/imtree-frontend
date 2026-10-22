@@ -53,6 +53,11 @@ export class FakeServer implements Transport {
     this.closeH("fake closed");
   }
 
+  /** 模拟对端异常断开(不带 ERR,直接断链)。 */
+  destroy(): void {
+    this.closeH("fake destroyed");
+  }
+
   /** 主动向客户端推一帧(模拟投递/心跳)。 */
   push(type: number, payload: object, rid = 0): void {
     const bytes = encodeJson(type, rid, payload);

@@ -102,6 +102,13 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 
 过渡方案(若后端公共包迟迟不来):`engine/` 目录 fork `clid` 一份并标注"待回归上游",成本是漂移;**不推荐**,只作为阻塞时的备胎,须在 TASKS 里挂回迁任务。
 
+## 6.5 协议核心已落地部分(TS,2026-10-22)
+
+`packages/core-ts`(零运行时依赖):帧编解码 / 首字节协商 / AUTH(口令与 refresh) / 心跳 /
+发送队列(断网不丢、同 client_msg_id 补发)/ 补拉与空洞检测 / 自动重连退避 / 错误码表驱动重试。
+单测 20 项 + 真链集成 13 项全过(`npm test`、`python3 scripts/e2e-core.py`)。
+本地存储仍是内存实现;IndexedDB/Room 在阶段 2 接。
+
 ## 7. 阶段与验收
 
 - **阶段 0 契约与 spike**:后端缺口反馈;夹具(TV-01~12+帧字节);浏览器连通 spike(自签 CA+CORS+wss);Android pinning spike;gomobile + Go 1.26 spike;Wails + 内嵌 clid(本地 replace 引用)可行性 spike。

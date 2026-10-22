@@ -1,20 +1,24 @@
 /**
- * client.ts:会话引擎(连接 / 鉴权 / 心跳 / 发消息幂等 / 补拉与空洞检测)。
+ * client.ts:会话引擎(连接 / 鉴权 / 心跳 / 发送队列 / 补拉与空洞检测 / 自动重连)。
  *
  * 设计要点:
- *  - 应答关联 = "帧型 + rid" 双键。后端投递帧曾沿用发送方 rid(2026-10-22 已修),
- *    双键仍然更稳:即使将来再出现碰撞,也不会把投递当应答。
- *  - 发消息唯一合法重试路径 = 同一 client_msg_id 重发(§4.2);因此 outbox 只重发不换 id。
- *  - 补拉游标只在"连续区间"上推进;发现空洞先二次补拉,仍在则报 ERR_SEQ_GAP 且不前进(§4.4)。
- *  - 心跳:PING 必须回 PONG 并回填 nonce/rid;间隔以 AUTH_OK 下发值为准,不硬编码。
+ *  - 应答关联 = "帧型 + rid" 双键(后端投递帧已改 rid=0,双键仍然更稳)。
+ *  - 发消息走 outbox:断网不丢,联网自动补发,重发沿用同一 client_msg_id(唯一合法重试路径)。
+ *  - 续期串行:同一时刻只允许一个 refresh 在飞;新 refresh 先落盘再使用(否则崩溃窗口会触发全端吊销)。
+ *  - 补拉游标只在连续区间上推进;空洞先二次补拉,仍缺则报 SeqGapError 且不前进(§4.4)。
+ *  - 心跳:PING 必须回 PONG 并回填 nonce/rid;自 Ping 间隔取 AUTH_OK 下发值,不硬编码。
  */
 
 import { FrameError, FrameReader, Type, decodeJson, encodeJson } from "./frame.ts";
-import type { Frame } from "./frame.ts";
 import { policyFor } from "./errors.ts";
-import type { ErrPolicy } from "./errors.ts";
 import { MemoryStore } from "./store.ts";
+import { MemoryCredentials } from "./credentials.ts";
+import { Outbox } from "./outbox.ts";
+import type { SendOutcome } from "./outbox.ts";
+import type { Frame } from "./frame.ts";
+import type { ErrPolicy } from "./errors.ts";
 import type { ConvState, Store, StoredMessage } from "./store.ts";
+import type { CredentialState, CredentialStore } from "./credentials.ts";
 import type { Transport } from "./transport.ts";
 
 export interface AuthOk {
@@ -28,13 +32,7 @@ export interface AuthOk {
   heartbeat_interval: number;
 }
 
-export interface SendResult {
-  seq: number;
-  status: "ok" | "duplicate";
-  msgTs: number;
-  /** 本次使用的幂等键;重试/续命(outbox)必须沿用同一个。 */
-  clientMsgId: string;
-}
+export interface SendResult extends SendOutcome {}
 
 export interface PullResult {
   convId: string;
@@ -45,9 +43,11 @@ export interface PullResult {
   members?: string[];
 }
 
+export type ClientState = "idle" | "connecting" | "online" | "offline" | "auth_failed" | "closed";
+
 export interface ClientEvent {
   kind: "state" | "message" | "note_read" | "error";
-  state?: "connecting" | "online" | "offline" | "auth_failed" | "closed";
+  state?: ClientState;
   convId?: string;
   message?: StoredMessage;
   userId?: string;
@@ -59,12 +59,14 @@ export interface ClientOptions {
   transport: () => Promise<Transport>;
   deviceId: string;
   store?: Store;
-  /** 事件回调:必须快速返回(引擎同步调用)。 */
+  credentials?: CredentialStore;
   onEvent?: (ev: ClientEvent) => void;
-  /** 单个请求的应答超时(毫秒)。 */
   ackTimeoutMs?: number;
-  /** 发消息最大尝试次数(含首次)。 */
+  /** 单条消息最多尝试次数(含首次)。 */
   maxSendAttempts?: number;
+  /** 重连退避:初次与上限(毫秒)。 */
+  reconnectMinMs?: number;
+  reconnectMaxMs?: number;
 }
 
 export class ErrResponse extends Error {
@@ -113,33 +115,145 @@ export class ImtreeClient {
   private nextRid = 1;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private authOk: AuthOk | null = null;
-  private closedByUser = false;
+  private state: ClientState = "idle";
+  private stopped = true;
+  /** 本轮连接是否已拆(onFatal/onClosed 互相调用的重入闸)。 */
+  private down = true;
+  private refreshInFlight: Promise<AuthOk> | null = null;
+  private onlineWaiters: Array<() => void> = [];
+  private drainRunning = false;
+  private creds: CredentialStore;
+  private credentials: CredentialState = {};
+  outbox = new Outbox();
   store: Store;
 
   constructor(opts: ClientOptions) {
     this.opts = opts;
     this.store = opts.store ?? new MemoryStore();
+    this.creds = opts.credentials ?? new MemoryCredentials();
   }
 
   get auth(): AuthOk | null {
     return this.authOk;
   }
 
-  /** 建立连接(transport 协商)→ 返回 session_id 前不鉴权。 */
+  get currentState(): ClientState {
+    return this.state;
+  }
+
+  /**
+   * 自动重连主循环:连上→鉴权→排空发送队列;断开后退避重连,直到 stop()。
+   * 凭证优先级:已存 refresh → 用 refresh 续期;否则用给出的 username/password 登录。
+   */
+  async start(auth: { username?: string; password?: string } = {}): Promise<void> {
+    this.stopped = false;
+    const stored = await this.creds.load();
+    if (stored) this.credentials = stored;
+    if (auth.username) this.username = auth.username;
+    if (auth.password) this.password = auth.password;
+
+    let backoff = this.opts.reconnectMinMs ?? 500;
+    const maxBackoff = this.opts.reconnectMaxMs ?? 30000;
+
+    while (!this.stopped) {
+      try {
+        await this.connect();
+        await this.authenticate();
+        backoff = this.opts.reconnectMinMs ?? 500; // 成功一次即重置退避
+        await this.waitDisconnected();
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        if (this.isFatalAuth(err)) {
+          this.setState("auth_failed");
+          this.emit({ kind: "error", error: err });
+          this.outbox.closeAll(err);
+          this.stopped = true;
+          return;
+        }
+        this.emit({ kind: "error", error: err });
+      }
+      if (this.stopped) return;
+      this.setState("offline");
+      await sleep(backoff + Math.floor(Math.random() * Math.min(250, backoff / 2)));
+      backoff = Math.min(maxBackoff, backoff * 2);
+    }
+  }
+
+  /**
+   * 主动重建连接(网络切换/系统休眠唤醒时调用):立即拆链,start() 的循环会退避重连。
+   * 队列里的消息不受影响,重连后自动补发。
+   */
+  reconnect(reason = "manual reconnect"): void {
+    if (this.down) return;
+    this.onFatal(new Error(reason));
+  }
+
+  /** 停止自动重连并关闭连接(未发出的消息以错误结束,防止 Promise 悬挂)。 */
+  stop(): void {
+    this.stopped = true;
+    this.close();
+  }
+
+  /** 单次连接(测试/短连接场景);正常用法是 start()。 */
   async connect(): Promise<void> {
-    this.emit({ kind: "state", state: "connecting" });
+    this.setState("connecting");
     const t = await this.opts.transport();
     t.onData((f) => this.onFrame(f));
     t.onFatal((e) => this.onFatal(e));
     t.onClose((reason) => this.onClosed(reason));
     await t.connect();
     this.transport = t;
+    this.down = false;
     this.reader = new FrameReader();
-    this.closedByUser = false;
   }
 
-  /** 口令登录;成功后启动心跳。 */
+  /**
+   * 鉴权:有 refresh 用它(串行、先落盘后用),否则用口令。
+   * 并发调用共享同一次续期,绝不重复提交同一个 refresh。
+   */
+  async authenticate(): Promise<AuthOk> {
+    if (this.authOk) return this.authOk;
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = this.doAuthenticate().finally(() => {
+      this.refreshInFlight = null;
+    });
+    return this.refreshInFlight;
+  }
+
+  private async doAuthenticate(): Promise<AuthOk> {
+    if (!this.credentials.refreshToken) {
+      const st = await this.creds.load();
+      if (st) this.credentials = st;
+    }
+    const refresh = this.credentials.refreshToken;
+    if (refresh) {
+      try {
+        return await this.authWith({ proto_version: 1, method: "access_token", token: refresh, device_id: this.opts.deviceId });
+      } catch (e) {
+        if (this.isFatalAuth(e)) throw e; // 吊销/设备不符:不得回退到口令,也绝不重试
+        // 过期等可恢复错误:退回口令登录(若调用方给了)
+        if (!this.username || !this.password) throw e;
+      }
+    }
+    if (!this.username || !this.password) {
+      throw new Error("缺少可用凭证:既没有 refresh,也没有用户名口令");
+    }
+    return this.authWith({
+      proto_version: 1,
+      method: "password",
+      username: this.username,
+      password: this.password,
+      device_id: this.opts.deviceId,
+    });
+  }
+
+  private username = "";
+  private password = "";
+
+  /** 口令登录(成功后凭证写入 creds,并由 start() 的重连循环接管)。 */
   async authPassword(username: string, password: string): Promise<AuthOk> {
+    this.username = username;
+    this.password = password;
     return this.authWith({
       proto_version: 1,
       method: "password",
@@ -149,64 +263,58 @@ export class ImtreeClient {
     });
   }
 
-  /** 用 refresh 续期(一次一换:新值由调用方持久化后再用)。 */
+  /** 手动续期(语义同 authenticate 的 refresh 分支,同样串行)。 */
   async authRefresh(refreshToken: string): Promise<AuthOk> {
-    return this.authWith({
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = this.authWith({
       proto_version: 1,
       method: "access_token",
       token: refreshToken,
       device_id: this.opts.deviceId,
+    }).finally(() => {
+      this.refreshInFlight = null;
     });
+    return this.refreshInFlight;
   }
 
   private async authWith(payload: Record<string, unknown>): Promise<AuthOk> {
-    const ok = (await this.request(Type.AUTH, payload, Type.AUTH_OK)) as unknown as AuthOk;
+    const ok = (await this.request(Type.AUTH, payload, Type.AUTH_OK, 15000)) as unknown as AuthOk;
+    // 先落盘、后使用:落盘失败即视为本轮鉴权失败(宁可断开,也不带着未持久化的 refresh 继续跑)
+    if (ok.refresh_token) {
+      await this.creds.save({
+        deviceId: this.opts.deviceId,
+        accessToken: ok.access_token,
+        refreshToken: ok.refresh_token,
+        expiresAt: ok.expires_at,
+      });
+      this.credentials = {
+        deviceId: this.opts.deviceId,
+        accessToken: ok.access_token,
+        refreshToken: ok.refresh_token,
+        expiresAt: ok.expires_at,
+      };
+    }
     this.authOk = ok;
     this.startHeartbeat(ok.heartbeat_interval || 15);
-    this.emit({ kind: "state", state: "online" });
+    this.setState("online");
+    this.wakeWaiters();
+    void this.drain();
     return ok;
   }
 
-  /** 发文本消息;断线/超时/限速都走"同 client_msg_id 重发"。 */
+  /** 入队发送(断网时排队,联网自动补发);返回该条消息的最终结果。 */
   async sendText(
     convId: string,
     body: string,
     kind = "text",
     opts: { clientMsgId?: string } = {},
   ): Promise<SendResult> {
-    // 用 WebCrypto 的 UUID:浏览器与 Node 19+ 同源,避免把 core 绑到 node:crypto
-    const clientMsgId = opts.clientMsgId ?? globalThis.crypto.randomUUID();
-    const maxAttempts = this.opts.maxSendAttempts ?? 4;
-    let attempt = 0;
-    for (;;) {
-      attempt++;
-      const payload: Record<string, unknown> = {
-        conv_id: convId,
-        client_msg_id: clientMsgId,
-        kind,
-        body,
-        ts_client: Date.now(),
-      };
-      try {
-        const ack = await this.request(Type.MSG, payload, Type.MSG_ACK);
-        const seq = Number(ack.seq);
-        const msgTs = Number(ack.msg_ts);
-        // 本地乐观落库:自己发的消息也要能立刻显示、并让游标/排序正确
-        this.store.putMessages(convId, [
-          { conv_id: convId, seq, sender_id: this.authOk?.user_id, kind, body, msg_ts: msgTs, client_msg_id: clientMsgId },
-        ]);
-        this.touchConv(convId, seq, msgTs);
-        return { seq, status: (ack.status as "ok" | "duplicate") ?? "ok", msgTs, clientMsgId };
-      } catch (e) {
-        const policy = this.policyOf(e);
-        const retryable = e instanceof FrameError ? true : policy.retryable;
-        if (!retryable || attempt >= maxAttempts) throw e;
-        await sleep(this.backoffFor(attempt, e, policy));
-      }
-    }
+    const p = this.outbox.add(convId, body, kind, opts.clientMsgId);
+    void this.drain();
+    return p;
   }
 
-  /** 补拉:分批直到 has_more=false;区间内必须连续,否则二次补拉、仍空洞则抛 SeqGapError。 */
+  /** 补拉:分批直到 has_more=false;区间必须连续,否则二次补拉、仍空洞则抛 SeqGapError。 */
   async pull(convId: string, sinceSeq: number, limit = 200): Promise<PullResult> {
     const conv = this.store.getConv(convId);
     let since = Math.max(sinceSeq, 0);
@@ -214,19 +322,15 @@ export class ImtreeClient {
     let maxSeq = conv?.maxSeq ?? 0;
     let lastReadSeq = conv?.lastReadSeq ?? 0;
     let members: string[] | undefined;
-    let hasMore = false;
     let gaveGapRetry = false;
 
     for (;;) {
       const resp = await this.request(Type.PULL, { conv_id: convId, since_seq: since, limit }, Type.PULL_RESP, 20000);
       const raw = (resp.messages ?? []) as unknown as StoredMessage[];
-      const batch = raw
-        .map((m) => ({ ...m, conv_id: m.conv_id || convId }))
-        .sort((a, b) => a.seq - b.seq);
+      const batch = raw.map((m) => ({ ...m, conv_id: m.conv_id || convId })).sort((a, b) => a.seq - b.seq);
       maxSeq = Number(resp.max_seq ?? maxSeq);
       if (typeof resp.last_read_seq === "number") lastReadSeq = resp.last_read_seq;
       if (Array.isArray(resp.members)) members = resp.members as string[];
-      hasMore = Boolean(resp.has_more);
 
       let expected = since + 1;
       let lastContiguous = since;
@@ -251,20 +355,21 @@ export class ImtreeClient {
       if (gapAt > 0) {
         if (!gaveGapRetry) {
           gaveGapRetry = true;
-          continue; // 从最后连续处再补一次
+          continue;
         }
         this.writeConv(convId, since, maxSeq, lastReadSeq);
         throw new SeqGapError(convId, gapAt, gapGot);
       }
+      const hasMore = Boolean(resp.has_more);
       if (!hasMore || batch.length === 0) break;
       gaveGapRetry = false;
     }
 
     this.writeConv(convId, since, maxSeq, lastReadSeq);
-    return { convId, messages: collected, maxSeq, hasMore, lastReadSeq, members };
+    return { convId, messages: collected, maxSeq, hasMore: false, lastReadSeq, members };
   }
 
-  /** 推进自己在该会话的已读水位,并通知其他成员(NOTE read)。 */
+  /** 推进已读水位并通知其他成员(NOTE read)。 */
   async markRead(convId: string, seq: number): Promise<void> {
     await this.request(Type.NOTE, { conv_id: convId, type: "read", seq }, Type.ACK, 10000);
     const c = this.store.getConv(convId);
@@ -272,17 +377,78 @@ export class ImtreeClient {
   }
 
   close(): void {
-    this.closedByUser = true;
+    this.down = true;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
-    this.transport?.close();
+    const t = this.transport;
     this.transport = null;
+    if (t) t.close();
     for (const [rid, p] of this.pending) {
       clearTimeout(p.timer);
       p.reject(new Error(`连接关闭,请求 rid=${rid} 未完成`));
       this.pending.delete(rid);
     }
-    this.emit({ kind: "state", state: "closed" });
+    this.authOk = null;
+    if (this.state !== "auth_failed") this.setState("closed");
+    this.wakeWaiters();
+  }
+
+  // ---------------------------------------------------------------- 发送队列
+
+  private async drain(): Promise<void> {
+    if (this.drainRunning) return;
+    this.drainRunning = true;
+    try {
+      for (;;) {
+        if (!this.transport || !this.authOk) return; // 等重连:条目留在队列里
+        const e = this.outbox.next();
+        if (!e) return;
+        const maxAttempts = this.opts.maxSendAttempts ?? 4;
+        try {
+          const ack = await this.request(
+            Type.MSG,
+            { conv_id: e.convId, client_msg_id: e.clientMsgId, kind: e.kind, body: e.body, ts_client: Date.now() },
+            Type.MSG_ACK,
+          );
+          const seq = Number(ack.seq);
+          const msgTs = Number(ack.msg_ts);
+          this.store.putMessages(e.convId, [
+            {
+              conv_id: e.convId,
+              seq,
+              sender_id: this.authOk?.user_id,
+              kind: e.kind,
+              body: e.body,
+              msg_ts: msgTs,
+              client_msg_id: e.clientMsgId,
+            },
+          ]);
+          this.touchConv(e.convId, seq);
+          this.outbox.ack(e, {
+            seq,
+            status: (ack.status as "ok" | "duplicate") ?? "ok",
+            msgTs,
+            clientMsgId: e.clientMsgId,
+          });
+        } catch (err) {
+          const e2 = err instanceof Error ? err : new Error(String(err));
+          const policy = this.policyOf(e2);
+          const offline = !this.transport || !this.authOk || e2 instanceof FrameError;
+          if (offline) {
+            this.outbox.requeue(e); // 连接类问题:退回队列,由重连后继续
+            return;
+          }
+          if (!policy.retryable || e.attempts + 1 >= maxAttempts) {
+            this.outbox.fail(e, e2);
+            continue;
+          }
+          this.outbox.requeue(e);
+          await sleep(this.backoffFor(e.attempts, e2, policy));
+        }
+      }
+    } finally {
+      this.drainRunning = false;
+    }
   }
 
   // ---------------------------------------------------------------- 内部
@@ -298,14 +464,14 @@ export class ImtreeClient {
     this.store.putConv(next);
   }
 
-  private touchConv(convId: string, seq: number, msgTs: number): void {
+  private touchConv(convId: string, seq: number): void {
+    const prev = this.store.getConv(convId);
     this.store.putConv({
       conv_id: convId,
-      cursor: seq,
-      maxSeq: Math.max(seq, this.store.getConv(convId)?.maxSeq ?? 0),
-      lastReadSeq: this.store.getConv(convId)?.lastReadSeq ?? 0,
+      cursor: Math.max(seq, prev?.cursor ?? 0),
+      maxSeq: Math.max(seq, prev?.maxSeq ?? 0),
+      lastReadSeq: prev?.lastReadSeq ?? 0,
     });
-    void msgTs;
   }
 
   private request(
@@ -336,7 +502,6 @@ export class ImtreeClient {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
       if (!this.transport) return;
-      // 客户端也可主动 PING(服务端必须 PONG);用独立 rid 以免与业务应答混淆
       const rid = this.nextRid++;
       this.transport.send(encodeJson(Type.PING, rid, { nonce: `c-${rid}` })).catch(() => {});
     }, Math.max(5, intervalSec) * 1000);
@@ -348,7 +513,6 @@ export class ImtreeClient {
       try {
         payload = decodeJson(f);
       } catch (e) {
-        // JSON 非法 = 帧边界语义坏了,严格按协议断连重连
         this.onFatal(e as Error);
         return;
       }
@@ -357,12 +521,11 @@ export class ImtreeClient {
 
     switch (f.header.type) {
       case Type.PING: {
-        // 必须回 PONG,回填 nonce 且沿用 PING 的 rid
         this.transport?.send(encodeJson(Type.PONG, rid, { nonce: payload.nonce ?? "" })).catch(() => {});
         return;
       }
       case Type.PONG:
-        return; // 服务端对客户端 PING 的应答;无业务语义
+        return;
       case Type.ERR: {
         const err = new ErrResponse(payload);
         const ref = typeof payload.rid_ref === "number" ? payload.rid_ref : rid;
@@ -373,7 +536,7 @@ export class ImtreeClient {
           p.reject(err);
         } else if (err.code === "ERR_SESSION_SUPERSEDED" || err.code === "ERR_TOKEN_REVOKED") {
           this.emit({ kind: "error", error: err });
-          this.close();
+          this.onFatal(err);
         }
         return;
       }
@@ -381,37 +544,41 @@ export class ImtreeClient {
         const m = payload as unknown as StoredMessage;
         m.conv_id = String(payload.conv_id);
         m.seq = Number(payload.seq);
+        const prev = this.store.getConv(m.conv_id);
         this.store.putMessages(m.conv_id, [m]);
         this.store.putConv({
           conv_id: m.conv_id,
-          cursor: this.store.getConv(m.conv_id)?.cursor ?? 0,
-          maxSeq: Math.max(m.seq, this.store.getConv(m.conv_id)?.maxSeq ?? 0),
-          lastReadSeq: this.store.getConv(m.conv_id)?.lastReadSeq ?? 0,
+          cursor: prev?.cursor ?? 0,
+          maxSeq: Math.max(m.seq, prev?.maxSeq ?? 0),
+          lastReadSeq: prev?.lastReadSeq ?? 0,
         });
         this.emit({ kind: "message", convId: m.conv_id, message: m });
         return;
       }
       case Type.NOTE: {
         if (payload.type === "read") {
-          this.emit({ kind: "note_read", convId: String(payload.conv_id), userId: String(payload.user_id ?? ""), readSeq: Number(payload.seq ?? 0) });
+          this.emit({
+            kind: "note_read",
+            convId: String(payload.conv_id),
+            userId: String(payload.user_id ?? ""),
+            readSeq: Number(payload.seq ?? 0),
+          });
         }
         return;
       }
     }
 
-    // 其余都是应答:按"帧型 + rid"双键交付
     const p = this.pending.get(rid);
     if (p && p.expect === f.header.type) {
       clearTimeout(p.timer);
       this.pending.delete(rid);
       p.resolve(payload);
-      return;
     }
-    // 未匹配的帧(未知类型/迟到应答)忽略并计数(§2.2 向前兼容)
   }
 
   private onFatal(err: Error): void {
-    this.emit({ kind: "error", error: err });
+    if (this.down) return;
+    this.down = true;
     const wasOnline = this.authOk !== null;
     this.authOk = null;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
@@ -421,16 +588,40 @@ export class ImtreeClient {
       p.reject(err);
       this.pending.delete(rid);
     }
-    if (this.transport) {
-      this.transport.close();
-      this.transport = null;
-    }
-    this.emit({ kind: "state", state: wasOnline ? "offline" : "connecting" });
+    const t = this.transport;
+    this.transport = null;
+    if (t) t.close();
+    if (wasOnline || this.state === "online") this.setState("offline");
+    this.wakeWaiters();
   }
 
   private onClosed(reason: string): void {
-    if (this.closedByUser) return;
+    if (this.down) return; // 主动 close()/onFatal 已拆链,不再二次上报
     this.onFatal(new Error(`连接关闭:${reason}`));
+  }
+
+  /** 阻塞到连接断开或停止(start() 的循环节拍)。 */
+  private waitDisconnected(): Promise<void> {
+    if (!this.transport && !this.authOk) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.onlineWaiters.push(resolve);
+    });
+  }
+
+  private wakeWaiters(): void {
+    const ws = this.onlineWaiters;
+    this.onlineWaiters = [];
+    for (const w of ws) w();
+  }
+
+  private isFatalAuth(e: unknown): boolean {
+    if (!(e instanceof ErrResponse)) return false;
+    return (
+      e.code === "ERR_TOKEN_REVOKED" ||
+      e.code === "ERR_DEVICE_MISMATCH" ||
+      e.code === "ERR_VERSION_MISMATCH" ||
+      e.code === "ERR_NOT_AUTHENTICATED"
+    );
   }
 
   private policyOf(e: unknown): ErrPolicy {
@@ -440,14 +631,20 @@ export class ImtreeClient {
 
   private backoffFor(attempt: number, e: unknown, _policy: ErrPolicy): number {
     if (e instanceof ErrResponse && typeof e.afterMs === "number") return Math.max(0, e.afterMs);
-    return Math.min(8000, 300 * 2 ** (attempt - 1));
+    return Math.min(8000, 300 * 2 ** Math.max(0, attempt));
+  }
+
+  private setState(s: ClientState): void {
+    if (this.state === s) return;
+    this.state = s;
+    this.emit({ kind: "state", state: s });
   }
 
   private emit(ev: ClientEvent): void {
     try {
       this.opts.onEvent?.(ev);
     } catch {
-      /* 宿主回调异常不得影响引擎 */
+      /* 宿主回调异常不影响引擎 */
     }
   }
 }

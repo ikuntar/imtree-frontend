@@ -29,8 +29,9 @@
 ## 阶段 1 协议核心(TS 已完成首刀;Kotlin 待开始,同一套夹具)
 - [x] 帧编解码(半包/粘包、长度前缀含头不含己、大端、rid 规则)—— `test/frame.test.ts` 对拍 TV-11
 - [x] 连接序(0x49)、AUTH(password/access_token)、AUTH_OK 参数 —— 真链通过
-- [x] 心跳(PING→PONG 回填 nonce/rid)、断线重连(手动 reconnect;自动退避循环待做)
-- [ ] refresh 全局串行 + 先持久化后使用(专项测试:并发/崩溃窗口)
+- [x] 心跳(PING→PONG 回填 nonce/rid)、自动重连退避循环(start/stop)
+- [x] refresh 串行 + 先持久化后使用 —— `credentials.ts` single-flight;测试覆盖并发/落盘失败(TV-07 不重放)
+- [x] 发送队列(断网不丢、联网自动补发、重启保留待做)、自动重连退避、主动 reconnect()
 - [x] MSG 发送 + client_msg_id 幂等重发、MSG_ACK(ok/duplicate)—— 真链 duplicate 同 seq 通过
 - [x] PULL 补拉、seq 空洞检测(二次仍缺→ERR_SEQ_GAP、游标不前进)、墓碑游标越过
 - [ ] NOTE(read)、GRP_ADD/KICK/LEAVE、edit/revoke
