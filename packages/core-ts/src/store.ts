@@ -1,8 +1,12 @@
 /**
- * store.ts:本地存储抽象 + 内存实现。
+ * store.ts:本地存储抽象 + 内存实现 + 快照序列化。
  *
  * 只存"协议真相"需要的部分:消息(以 seq 为键)、每个会话的补拉游标、已读水位。
- * Web 侧换 IndexedDB、Android 侧换 Room,接口不变(组合优于分层:存储只是被注入的一件东西)。
+ *
+ * 两条硬语义:
+ *  1. **seq 是唯一键**:同 seq 重复投递必须幂等(不产生第二行);
+ *  2. **原地更新**:编辑(kind=edit)/撤回(墓碑)都是对既有 seq 的更新,不新增行、不占新 seq
+ *     (§4.3 单真相系统的红利)。因此 putMessages 对已存在的 seq 只在"带更新语义"时覆盖。
  */
 
 export interface StoredMessage {
@@ -23,18 +27,33 @@ export interface ConvState {
   cursor: number;
   /** 自己在该会话的已读水位(服务端口径)。 */
   lastReadSeq: number;
-  /** 服务端该会话当前最大 seq(最近一次 PULL_RESP/ACK 得到)。 */
+  /** 服务端该会话当前最大 seq。 */
   maxSeq: number;
 }
 
 export interface Store {
   getConv(convId: string): ConvState | undefined;
   putConv(state: ConvState): void;
-  /** 写入消息(按 seq 幂等:已存在的 seq 不覆盖,除非内容从"非墓碑"变"墓碑")。 */
+  /** 写入消息:新 seq 追加;已存在 seq 仅当带"更新语义"(edit/revoke 墓碑)时覆盖。 */
   putMessages(convId: string, msgs: StoredMessage[]): void;
   messages(convId: string, fromSeq?: number, toSeq?: number): StoredMessage[];
-  /** 本地按"最后一条消息的 msg_ts(毫秒)+ seq"排序的会话 id 列表(不依赖服务端 updated_ts)。 */
+  /** 本地按"最后一条消息的 msg_ts(毫秒)+ seq"排序(不依赖服务端 updated_ts)。 */
   convOrder(): string[];
+  /** 快照(落盘/IndexedDB 持久化用)。 */
+  snapshot(): StoreSnapshot;
+  /** 从快照恢复(幂等:重复恢复同一快照结果一致)。 */
+  restore(snap: StoreSnapshot): void;
+}
+
+export interface StoreSnapshot {
+  version: 1;
+  convs: ConvState[];
+  messages: StoredMessage[];
+}
+
+/** 带"更新语义"的判定:编辑/撤回是要覆盖既有行的,其余重复投递一律忽略。 */
+export function isUpdate(kind: string, tombstone?: boolean): boolean {
+  return kind === "edit" || kind === "revoke" || Boolean(tombstone);
 }
 
 export class MemoryStore implements Store {
@@ -56,7 +75,22 @@ export class MemoryStore implements Store {
       this.msgs.set(convId, box);
     }
     for (const m of msgs) {
-      if (!box.has(m.seq)) box.set(m.seq, m);
+      const prev = box.get(m.seq);
+      if (!prev) {
+        box.set(m.seq, m);
+        continue;
+      }
+      if (m.kind === "edit") {
+        // 编辑是"补丁":改正文/head,消息类型仍是原文类型(显示层不把编辑当成一种消息)
+        box.set(m.seq, {
+          ...prev,
+          body: m.body,
+          head: { ...(prev.head ?? {}), ...(m.head ?? {}) },
+        });
+      } else if (m.kind === "revoke" || m.tombstone) {
+        // 撤回 = 墓碑:清正文/附件,保留 seq 与发送者(游标照常越过)
+        box.set(m.seq, { ...prev, kind: "revoke", body: undefined, head: undefined, tombstone: true });
+      }
     }
   }
 
@@ -74,7 +108,30 @@ export class MemoryStore implements Store {
       const last = list.length > 0 ? list[list.length - 1] : undefined;
       return { id: c.conv_id, ts: last?.msg_ts ?? 0, seq: last?.seq ?? 0 };
     });
-    rows.sort((a, b) => (b.ts - a.ts) || (b.seq - a.seq) || a.id.localeCompare(b.id));
+    rows.sort((a, b) => b.ts - a.ts || b.seq - a.seq || a.id.localeCompare(b.id));
     return rows.map((r) => r.id);
+  }
+
+  snapshot(): StoreSnapshot {
+    const convs: ConvState[] = [...this.convs.values()];
+    const messages: StoredMessage[] = [];
+    for (const [convId, box] of this.msgs) {
+      for (const m of box.values()) messages.push({ ...m, conv_id: m.conv_id || convId });
+    }
+    return { version: 1, convs, messages };
+  }
+
+  restore(snap: StoreSnapshot): void {
+    if (!snap || snap.version !== 1) return;
+    this.convs = new Map(snap.convs.map((c) => [c.conv_id, c]));
+    this.msgs = new Map();
+    for (const m of snap.messages) {
+      let box = this.msgs.get(m.conv_id);
+      if (!box) {
+        box = new Map();
+        this.msgs.set(m.conv_id, box);
+      }
+      box.set(m.seq, m);
+    }
   }
 }

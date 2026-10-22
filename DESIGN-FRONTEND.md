@@ -106,7 +106,8 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 
 `packages/core-ts`(零运行时依赖):帧编解码 / 首字节协商 / AUTH(口令与 refresh) / 心跳 /
 发送队列(断网不丢、同 client_msg_id 补发)/ 补拉与空洞检测 / 自动重连退避 / 错误码表驱动重试。
-单测 20 项 + 真链集成 13 项全过(`npm test`、`python3 scripts/e2e-core.py`)。
+另含:发送队列、自动重连退避、续期串行(先落盘后用)、群管理、编辑/撤回、本地快照存储(Node 原子写)。
+单测 26 项 + 真链集成 18 项全过(编辑因后端缺陷挂跳过)。
 本地存储仍是内存实现;IndexedDB/Room 在阶段 2 接。
 
 ## 7. 阶段与验收

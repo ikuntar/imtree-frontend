@@ -33,8 +33,10 @@
 - [x] refresh 串行 + 先持久化后使用 —— `credentials.ts` single-flight;测试覆盖并发/落盘失败(TV-07 不重放)
 - [x] 发送队列(断网不丢、联网自动补发、重启保留待做)、自动重连退避、主动 reconnect()
 - [x] MSG 发送 + client_msg_id 幂等重发、MSG_ACK(ok/duplicate)—— 真链 duplicate 同 seq 通过
+- [x] NOTE(read)、GRP_ADD/KICK/LEAVE、edit/revoke —— 真链通(编辑受后端 BUG-EDIT-AUTHZ 阻塞,已挂跳过断言)
+- [x] 本地存储:快照序列化 + 落盘实现(原子写),重启后消息/游标仍在
 - [x] PULL 补拉、seq 空洞检测(二次仍缺→ERR_SEQ_GAP、游标不前进)、墓碑游标越过
-- [ ] NOTE(read)、GRP_ADD/KICK/LEAVE、edit/revoke
+- [ ] (已并入上一行)
 - [ ] HTTP 客户端:Bearer、错误信封、两层 retryable、Retry-After、/files 分片上传(自记 idx)/下载/缩略图
 - [x] 对真实 imtreed 的集成测试:`scripts/e2e-core.py`(11 项:登录/建会话/发消息幂等/断线/补拉)
 
@@ -62,6 +64,11 @@
 - [ ] 本地搜索(Web wa-sqlite+OPFS / Android FTS5),覆盖率披露
 - [ ] Linux 桌面适配:WebKitGTK 支持范围、Platform 的 Linux 实现(gio/davfs2/rclone 选型;系统+NSS 装 CA;托盘降级)
 - [ ] 验收:后端 DESIGN §9 三旅程 + 安全底线复测
+
+## 待后端修(BACKEND-BUGS-2026-10-22.md)
+- [ ] BUG-EDIT-AUTHZ:编辑落库但回 ERR_SCOPE_DENIED(阻塞编辑功能)
+- [ ] BUG-OFFLINE-UPDATE:离线期间编辑/撤回补拉拿不到(撤回对离线方不生效)
+- [ ] sender_id 裸 id/principal 形态文档化;heartbeat_interval 25 vs 15
 
 ## 备胎/挂账
 - [ ] 若 E-1 迟迟无结论:engine/ 内 fork clid(须标注待回归上游,并保留回迁任务)

@@ -369,6 +369,48 @@ export class ImtreeClient {
     return { convId, messages: collected, maxSeq, hasMore: false, lastReadSeq, members };
   }
 
+  /** 群加人(仅群主/群管;由服务端判定)→ ACK。 */
+  async groupAdd(convId: string, members: string[]): Promise<void> {
+    await this.request(Type.GRP_ADD, { conv_id: convId, members }, Type.ACK, 10000);
+  }
+
+  /** 群踢人(仅群主)→ ACK。 */
+  async groupKick(convId: string, userId: string): Promise<void> {
+    await this.request(Type.GRP_KICK, { conv_id: convId, user_id: userId }, Type.ACK, 10000);
+  }
+
+  /** 退群(p2p 会被拒,服务端回 ERR_SCOPE_DENIED)→ ACK。 */
+  async groupLeave(convId: string): Promise<void> {
+    await this.request(Type.GRP_LEAVE, { conv_id: convId }, Type.ACK, 10000);
+  }
+
+  /**
+   * 编辑消息(原地更新,不产生新 seq)。
+   * 帧形态按 §4.3:**带目标 seq、省略 client_msg_id**;body 是整体替换,不是 diff。
+   */
+  async editMessage(convId: string, seq: number, body: string, head: Record<string, unknown> = {}): Promise<void> {
+    await this.request(Type.MSG, { conv_id: convId, kind: "edit", seq, body, head }, Type.MSG_ACK, 15000);
+    this.store.putMessages(convId, [{ conv_id: convId, seq, kind: "edit", body, head }]);
+  }
+
+  /** 撤回消息:新 UUID + head.reply=目标 seq;服务端把原行改成墓碑,不占新 seq。 */
+  async revokeMessage(convId: string, seq: number): Promise<SendResult> {
+    const clientMsgId = globalThis.crypto.randomUUID();
+    const ack = await this.request(
+      Type.MSG,
+      { conv_id: convId, client_msg_id: clientMsgId, kind: "revoke", head: { reply: seq } },
+      Type.MSG_ACK,
+      15000,
+    );
+    this.store.putMessages(convId, [{ conv_id: convId, seq, kind: "revoke", tombstone: true }]);
+    return {
+      seq: Number(ack.seq ?? seq),
+      status: (ack.status as "ok" | "duplicate") ?? "ok",
+      msgTs: Number(ack.msg_ts ?? Date.now()),
+      clientMsgId,
+    };
+  }
+
   /** 推进已读水位并通知其他成员(NOTE read)。 */
   async markRead(convId: string, seq: number): Promise<void> {
     await this.request(Type.NOTE, { conv_id: convId, type: "read", seq }, Type.ACK, 10000);
