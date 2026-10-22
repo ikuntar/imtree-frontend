@@ -64,7 +64,8 @@
 
 ```
 imtree-cli daemon --cloud <云端帧地址> --ca <根CA.pem> [--state <状态文件>] \
-                  [--sock <unix路径|tcp:127.0.0.1:0>] [--l1 <一次性码>]
+                  [--sock <unix路径|tcp:127.0.0.1:0|Windows 管道名>] \
+                  [--l1 <一次性码>] [--parent-pid <宿主 pid>]
 ```
 
 - 默认 socket:`$XDG_RUNTIME_DIR/imtree-engine.sock`,无该变量则 `$TMPDIR/imtree-engine-<uid>.sock`;建好后 `chmod 0600`。
@@ -74,7 +75,10 @@ imtree-cli daemon --cloud <云端帧地址> --ca <根CA.pem> [--state <状态文
   `{"cmd":"status"}` → `{"ok":true,"data":{"state","device_id","services","mappings":[{"service_id","local_addr"}]}}`
   `{"cmd":"services"}` → 服务 id 数组
   `{"cmd":"map","service_id":"node:webdav"}` → `{"local_addr":"127.0.0.1:PORT"}`
+  `{"cmd":"map","service_id":"node:webdav","port":18080}` → 固定端口(可省,缺省 0=自动;占用则报错且不影响已有映射)
   `{"cmd":"unmap","service_id":"..."}` / `{"cmd":"stop"}`
 - 安全边界:控制面**没有应用层令牌** —— 同 uid 进程本来就能读状态文件、杀进程,叠一层令牌是虚假安全感。unix socket 靠 0600 与目录权限;`tcp:` 模式只允许回环绑定(非回环地址直接拒),多用户主机上不要用 TCP。
 - Windows:控制面走**命名管道**(`\\.\pipe\imtree-engine-<用户名>`,ACL 只给当前用户 + SYSTEM/Administrators);`tcp:` 模式仍可用但仅建议调试(回环端口无文件权限语义)。
 - 已知行为:引擎掉线后映射监听保留,重连恢复同端口(DESIGN §6 直传/中继不变)。
+- `--parent-pid <宿主 pid>`(unix/Android):父进程消失后引擎 1s 内自行退出,避免安卓上 App 被回收后留下孤儿引擎占着会话与端口。Windows 暂不支持(装配期直接报错,不静默失效)。
+- **安卓回环风险**:映射监听在 `127.0.0.1:<port>`,安卓没有「按 App 隔离回环」——设备上任何 App 都能连该端口访问对应服务。对策:端口随机化(缺省)、不用时 Unmap、映射期间界面明示。

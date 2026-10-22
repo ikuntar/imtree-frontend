@@ -12,7 +12,8 @@
 - [x] G-10/G-11/G-13/G-19 文档口径;G-12 OPEN-QUESTIONS 已随快照同步
 - [x] G-14 撤回授权(含真实安全缺口修复)/ G-16 注册流程 / G-17 用户名唯一
 - [x] G-20 自助 L1;E-1~E-5、E-7、E-8 引擎改造
-- [ ] 第二批改动已整理成文并待交付:BACKEND-CHANGES-2026-10-22.md(rid=0、Map 端口、schema 注释、module 路径答复、安卓 --parent-pid/android-arm64、安卓回环端口文档说明)
+- [x] 第二批改动已交付并验收(74ebd82):rid=0、Map 端口、schema 注释、module 路径定档不改、--parent-pid、android/arm64 产物、安卓回环可见性落档 —— 见 VERIFY-2026-10-22.md 第二批
+- [ ] 安卓真机三件事待做:lib*.so 形式 exec、FGS 拉起+父进程自退、息屏 30min 存活
   (原 `updated_ts` 秒精度:前端本地按 msg_ts 排序覆盖,判定不追,见 VERIFY)
 
 ## 阶段 0 契约与 spike

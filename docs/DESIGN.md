@@ -81,7 +81,7 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 | 历史消息 | 永久保留,管理员可删 |
 | 消息排序 | 只认 seq,时间戳以服务器为准 |
 | 幂等窗口 | client_msg_id 保留 30 天 |
-| 编辑/撤回 | 二期实现(协议 v1 已冻结语义:原地 update+墓碑行,帧型占 0x21-0x2F 预留段) |
+| 编辑/撤回 | **已实现**(2026-10-22):编辑=原地 update(仅作者);撤回=原地墓碑(作者 120s 窗口 / 管理员不限时,其余 403);机制沿用协议 v1 冻结语义,无新帧型 |
 | typing/在线状态 | 二期顺手做(内存 presence) |
 | 跨局域网取文件 | 流式转发不落盘 |
 | 挂载缓存 | 默认无缓存(纯穿透) |
@@ -90,7 +90,7 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 | 云盘单文件上限 | 默认 100MB、管理员可调、硬顶 4GB;>4GB 仅共享目录流式(Gokapi 磁盘炸弹教训 × Q1 WebClient 坑 合成裁决,v1.0 勘误) |
 | 加密 | TLS 1.3,证书由 imtree 自产 CA 签发(免购买/免域名/免权威 CA);自有客户端配对时钉公钥指纹(TOFU+口令带外验证),第三方客户端配对装根 CA;不做 E2EE;静态加密不做 |
 | 根 CA 私钥存放 | 与服务进程同机(自建单机取舍,2026-10-16 文档化):主机被入侵则 PKI 根失守(已在残余攻击面);缓解=私钥文件 0600+低权用户读、叶证书 397 天自动换发泄洪、根 10 年轮换;**不**做 HSM/离线根(超出熟人自建场景成本) |
-| 监听绑定(Q7) | 默认 127.0.0.1:8443 仅回环;部署对外监听须显式配置 listen_addr(2026-10-16 拍板,替代「默认 :8443 全网卡」) |
+| 监听绑定(Q7) | 默认 127.0.0.1:8443 仅回环;部署对外监听须显式配置 listen_addr(2026-10-16 拍板,替代「默认 :8443 全网卡」)。**引擎映射端口同样绑回环,但安卓没有按 App 隔离回环 —— 映射期间同机任何 App 都能连该端口**(2026-10-22 明示;对策=随机端口/用完即关/界面提示) |
 | 浏览器信任路径 | 主路径=装根 CA 藏进配对动作(注意 Firefox 单独信任库、iOS 手动启用完全信任、证书含 IP SAN/serverAuth);兜底=页面自建应用层加密(WebCrypto,自举边界明示);小客户端/agent 永远 pinning(rclone --ca、curl --cacert 等按客户端配置);"忽略证书警告"仅列最低档应急(只防被动窃听,防不了中间人) |
 | 并发写共享目录 | 后写覆盖(last-writer-wins),不锁——"不自动同步/不承诺一致"的既定代价 |
 | 具体参数 | Q4-Q16 调研拍板值见 docs/PARAMS.md(传输治理/UDP/平台/SQLite/水位备份/消息 schema/文件状态机/同步/审计/邀请/agent/SVC_LIST) |
@@ -98,8 +98,9 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 | 前端契约:会话/用户目录(2026-10-21 拍板) | G-1~G-3 走 HTTP 控制面(`GET /v1/convs`、`GET /v1/me`、`GET /v1/users`、`POST /v1/convs`),不扩帧;p2p 建会话幂等(同两人一条);"被拉进新群"不设事件,约定重连/打开列表时重拉;未读= max_seq−last_read_seq 由客户端算。详见 docs/BACKEND-GAPS.md 第三部分 |
 | L1 签发权(2026-10-21 拍板) | 任意登录用户可自助签发,但 `user_id` 只能是本人(admin 可指定他人);引擎必须用独立 device_id 与独立 L2 会话,**不与聊天会话共用 refresh**(共用触发 TV-07 全端吊销) |
 | Web 七层代理 | Web 前端不承载 `/proxy/*`(纯网页用户无转发能力);转发/挂载只存在于装了原生引擎的机器;/proxy 保持 Bearer 头供脚本与原生客户端 |
-| 引擎库化(2026-10-21 拍板) | `internal/clid` → `pkg/imtreeclient`,module 路径暂不改(前端 go.work+replace 引用);接口稳定后一次性改 module 路径+打 tag。pkg 在仓库根下可 import `internal/*`(Go internal 规则只约束父目录),故 frame/auth/pki 不迁移 |
+| 引擎库化(2026-10-21/22 拍板) | `internal/clid` → `pkg/imtreeclient`(StateStore/运行期映射/结构化事件/daemon 守护模式);**module 路径不改**(2026-10-22 定档:自用,前端 go.work+replace,tag 锁版本;需外地 go get 时再做全局改名)。pkg 在仓库根下可 import `internal/*`,故 frame/auth/pki 不迁移 |
 | 编辑/撤回权限(2026-10-21 拍板,G-14) | 撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计);**编辑仅作者**;机制沿用 PROTOCOL §4.3 墓碑原地更新(二期实现) |
+| 服务绑群(2026-10-22 拍板,协议 v1.1) | 服务可绑定会话(`SvcEntry.bind_conv`,可选字段,旧节点字节不变);该会话成员即可连接(SVC_LIST/STREAM_OPEN/代理同口径,退群即失效);绑定会话不存在时注册照常成功、绑定丢弃 |
 | 用户名唯一(2026-10-21 拍板,G-17) | `users.name` 加 UNIQUE;建号/邀请核销重名 → 409 `ERR_CONFLICT`;存量库重名时拒绝启动并点名(改名后重启) |
 | 隧道复用 | yamux v0.1.2 over TLS1.3,显式配置(KeepAlive 15-30s/流窗口分级/流 deadline);bulk 与交互分两条 TCP;Transport 接口首字节协商预留 QUIC(quic-go 二期,需 Go≥1.24,300ms 回退) |
 | 共享目录挂载 | WebDAV 仅 Class 1+Range+ETag(不宣告锁);Windows=小客户端内置挂载为主、WebClient 映射为 fallback(.reg 包);安卓=App 内 SAF DocumentsProvider;imtree 根 CA 配对时装入系统信任根 |
@@ -109,3 +110,5 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 1. 协议一致性测试全过(PROTOCOL.md 测试向量)
 2. 三条端到端旅程:①双人聊天+杀进程重连补拉 ②云盘发文件(断点续传) ③共享目录挂载+跨局域网取文件
 3. 安全底线复测:限速生效、口令过期/设备绑定生效、审计日志可查
+4. 控制面契约验收:`scripts/e2e/contract_controlplane.py`(会话/用户目录/L1 自助/登出/邀请注册/CORS 相关接口)
+5. 引擎验收:`scripts/e2e/restart_engine.py`(重启免新 L1)+ `scripts/e2e/daemon_smoke.py`(守护模式 status/services/map/unmap/stop)

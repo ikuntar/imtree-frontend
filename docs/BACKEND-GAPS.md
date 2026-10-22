@@ -27,6 +27,43 @@ Web 前端**独立域名部署**(已拍板),因此需要 CORS。
 
 ---
 
+# 状态快照(后端维护,2026-10-22)
+
+> 前两部分是前端来件的原文,保留以追溯原始诉求;实际状态以下表为准。所有「已交付」条目均有 `go test` 与 `scripts/e2e/` 下的真连脚本覆盖。
+
+| 条目 | 状态 | 落地位置 |
+|---|---|---|
+| G-1 会话列表 | 已交付 | `GET /v1/convs`(API §1.13) |
+| G-2 用户目录 | 已交付 | `GET /v1/me`(§1.15)、`GET /v1/users`(§1.16) |
+| G-3 自助建会话 | 已交付 | `POST /v1/convs`(p2p 幂等,群 ≤50) |
+| G-4 群名 | 已交付 | `conversations.name` + `POST /v1/convs/{id}/name`(§1.19) |
+| G-5 服务清单入口 | 已交付 | `GET /v1/services`(§1.20);四来源 + 在线/LAN 提示 |
+| G-6 对端已读 | 已交付 | `GET /v1/convs` 的 `members_read` |
+| G-7 CORS / WS Origin | 已交付 | `allowed_origins`(API §1.18) |
+| G-8 当前设备标记 | 已交付 | `GET /v1/devices` 的 `current` |
+| G-9 `/proxy/*` 浏览器用法 | 拍板 ③ 不做 | 纯网页无转发能力,见 DESIGN §8 |
+| G-10 edit 帧文档例外 | 已勘误 | PROTOCOL §2.3 |
+| G-11 心跳示意值 | 已统一 15s | PROTOCOL §2.3 / PARAMS |
+| G-12 交付 OPEN-QUESTIONS.md | 文件在仓 | `docs/OPEN-QUESTIONS.md`(需前端拉取) |
+| G-13 未读口径 | 已写入 | PROTOCOL §4.4 / API §1.13 |
+| G-14 撤回/编辑权限 | 已实现 | 作者 120s(可配)/管理员不限时/其余 403;PROTOCOL §4.3 |
+| G-15 clid 公共化 | 已交付 | `pkg/imtreeclient` |
+| G-16 纯核销邀请 | 已移除 | 注册只经邀请码(API §1.1 / §5-11) |
+| G-17 用户名唯一 | 已实现 | `ux_users_name`;重名 409 |
+| G-18 登出 | 已交付 | `POST /v1/logout`(§1.17) |
+| G-19 时间单位表 | 已交付 | API §0.7 |
+| G-20 自助签发 L1 | 已交付 | 非 admin 只能给自己(§1.5) |
+| E-1 公共包 + module 路径 | 已交付 / module 不改 | `pkg/imtreeclient`;2026-10-22 定档:自用 replace + tag,不做全局改名 |
+| E-2 StateStore | 已交付 | `State`/`StateStore`/`FileStore`;refresh 先落盘后使用 |
+| E-3 运行期生命周期 | 已交付 | `Map`/`Unmap`/`Status`(会话不断增删映射;`Run(ctx)` 即 Start/Stop) |
+| E-4 结构化事件 | 已交付 | `Event` + `Client.OnEvent` |
+| E-5 稳定 device_id | 已交付 | `eng-<hex16>` 持久化 |
+| E-6 gomobile | 不做(改路线) | Android 走守护模式;`GOOS=android GOARCH=arm64` 交叉编译已验证 |
+| E-7 daemon + 本地控制接口 | 已交付 | `imtree-cli daemon`(JSON 行协议;unix socket / Windows 命名管道) |
+| E-8 CA 字节传入 | 已交付 | `Config.CAPEM` |
+
+---
+
 # 第一部分:协议与 HTTP 契约缺口(G 系列)
 
 ## P0
@@ -271,6 +308,15 @@ Web 前端只做"发口令 / 授权 / 一键打开本地映射",`/proxy/*` 保�
 - **服务绑群(协议 v1.1 可选字段)**:`SvcEntry.bind_conv`(`omitempty`,旧节点字节不变)。链路:节点 `node_service_binds` / `IMTREE_SVC_BINDS` → SVC_REG → `services.bind_conv` 落库(绑定会话不存在时写 NULL 且注册照常成功)→ `canConnect` 新增「服务绑定会话的成员」放行分支(SVC_LIST / STREAM_OPEN / /proxy 同口径,成员资格每次现查、退群立即失效)。G-5 的 `conv_share` 自此真实可达。
 - **Windows 控制面**:daemon 改用命名管道(`\\.\pipe\imtree-engine-<用户名>`,go-winio),ACL 只给当前用户 + SYSTEM/Administrators(`os/user` SID,拿不到 SID 则 fail-closed);CLI 在 Windows 默认路径即管道名。`tcp:` 回环仍保留但仅建议调试。已知:未在真机 Windows 上跑过(构建通过),`daemon_test` 在 Windows 平台跳过。
 - 落档:docs/PROTOCOL.md §4.3/§6.1/§6.3、docs/PARAMS.md、docs/ERRORS.md、docs/API.md §1.20、docs/RUNBOOK.md。
+
+## 决定 12:第二批来件(2026-10-22)处置
+- **#1 投递帧 rid=0(已修)**:`deliver()` 现在复制帧头并把 `RID` 置 0,发送方仍收到带原 rid 的 `MSG_ACK`。PROTOCOL §2.1 补了实现口径。单测 `TestDeliveredFrameRIDIsZero` 钉住「接收方 rid 恒 0」。
+- **#2 `Map` 指定端口(已实现)**:签名变更为 `Map(serviceID string, port int)`(`0`=自动分配,与原行为等价;`1-65535` 固定)。同服务换端口 → 明确报错「已映射…先 Unmap 再 Map」,不静默返回旧地址;端口被占 → 监听错误且不留半个映射。daemon 的 `map` 请求新增可选 `port`。**API 变更**:前端若已写 `Map(id)` 需改成 `Map(id, 0)`。
+- **#3 schema 注释(已修)**:`users.name` 注释改为「唯一(ux_users_name),重名 409、存量重名拒绝启动」。
+- **#4 module 路径(答复:暂不做)**:维持 2026-10-22 定档——自用,前端 `go.work`+`replace` 引用本仓,**CI 需 checkout 后端**(按你们现在设计走即可)。tag 持续打(当前 v0.2.1 可锁版本);将来若要外地 `go get`,再做一次全局改名 + `GOPRIVATE`,成本约半小时。
+- **#5a `--parent-pid`(已实现)**:unix/Android 支持,1s 探测一次,父进程消失即优雅退出(实测 ≤1s)。**Windows 显式不支持**:`NewDaemon` 见到非 0 直接报错,不静默失效(Windows 存活探测需句柄管理,本机无可验环境)。
+- **#5b release 增 `android/arm64`(已加)**:矩阵现在 16 件(`imtree-cli` 多出一件 android/arm64;node/certgen 不产安卓件),SHA256SUMS 一同产出。
+- **#6 安卓回环可见性(已落档)**:DESIGN「监听绑定」与 RUNBOOK 明示——映射端口绑 `127.0.0.1`,安卓无按 App 隔离回环,同机任何 App 可连;对策=随机端口(缺省)/用完即 Unmap/界面提示。
 
 ## 执行顺序与验收(本批)
 1. 文档:API.md 补 §1.7-§1.11 与 CORS 配置节;ERRORS.md 同步;PROTOCOL.md 补 G-10/G-11/G-13 三处口径
