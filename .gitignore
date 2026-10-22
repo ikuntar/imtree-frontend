@@ -1,0 +1,4 @@
+workspace/**/probe
+workspace/**/*.exe
+workspace/**/state*.json
+*.swp

@@ -70,7 +70,7 @@
 | GET | `/v1/devices` | L2 | [P§3.5] |
 | DELETE | `/v1/devices/{id}` | L2 | [P§3.5] |
 | POST | `/v1/password` | L2 | [P§3.5] |
-| POST | `/v1/auth/l1` | Admin | [EXT] |
+| POST | `/v1/auth/l1` | L2(见 §1.5) | [EXT] |
 | POST | `/v1/admin/users` | Admin | [EXT] |
 | POST | `/v1/admin/convs` | Admin | [EXT] |
 | POST | `/v1/admin/invites` | Admin | [EXT] |
@@ -80,6 +80,13 @@
 | POST | `/v1/grants` | L2(须资源属主) | [P§3.5] |
 | GET | `/v1/grants` | L2 | [P§3.5] |
 | DELETE | `/v1/grants/{id}` | L2(须签发者) | [P§3.5] |
+| GET | `/v1/convs` | L2 | [EXT] |
+| POST | `/v1/convs/{id}/name` | L2(群 owner/群 admin) | [EXT] |
+| GET | `/v1/services` | L2 | [EXT] |
+| POST | `/v1/convs` | L2 | [EXT] |
+| GET | `/v1/me` | L2 | [EXT] |
+| GET | `/v1/users` | L2 | [EXT] |
+| POST | `/v1/logout` | L2 | [EXT] |
 | POST | `/files` | L2 | [P§5.1] |
 | PUT | `/files/{id}/chunks/{idx}` | L2 | [P§5.1] |
 | POST | `/files/{id}/complete` | L2 | [P§5.1] |
@@ -90,6 +97,19 @@
 | ANY | `/proxy/{service_id}/{path...}` | L2 | [EXT] |
 | GET | `/ws` | 升级后 AUTH 帧 | [P§2.1] |
 | GET | `/healthz` | 无 | [EXT] |
+
+### 0.7 字段时间单位表
+
+前端在边界层归一化时间字段时以本表为唯一依据(同一字段在不同面单位不同,不要按名字猜):
+
+| 字段 | 单位 | 面 |
+|---|---|---|
+| `users.last_seen` / `devices.last_seen` | unix **秒** | DB / `GET /v1/devices` |
+| `grants.exp` | unix **秒** | `POST/GET /v1/grants` |
+| `messages.msg_ts` / `messages.edited_at` | epoch **毫秒** | 帧面 MSG / PULL_RESP |
+| `/v1/convs` 的 `updated_ts` | epoch **毫秒** | `GET /v1/convs` |
+| L1 的 `expires_at` | RFC3339 UTC 字符串 | `POST /v1/auth/l1` |
+| 审计 `entries[].ts` / `since_ts` | unix **秒** | `GET /v1/admin/audit` |
 
 ---
 
@@ -108,8 +128,9 @@
 ```
 
 - `invite_code` 必填;归一化容忍 Crockford 大小写与分隔符。
-- `username` / `password` 必须**同时提供或同时省略**;提供时先建 `member` 账号(邀请表的 `redeemed_by` 需要真实 user id),再单事务核销;核销失败会回补删除本次新建账号。
-- 省略两者 = 仅核销邀请码(handler 层支持;生产库注意 `invites.redeemed_by` 的 FK,见 §5 偏差 11;建议客户端始终带 `username`/`password` 建号核销)。
+- `username` / `password` **必填**(注册只经邀请码建号,2026-10-21 拍板):先建 `member` 账号,再单事务核销(`invites.redeemed_by` 需要真实 user id);核销失败会回补删除本次新建账号。
+- **已移除「只核销不建号」模式**:该模式核销记录无主体(FK 必失败),现直接 400 `ERR_BAD_REQUEST`。
+- 用户名重名 → 409 `ERR_CONFLICT`(见 §1.6 的用户名唯一口径)。
 
 响应 `200`:
 
@@ -134,10 +155,10 @@
 响应 `200`:
 
 ```json
-{ "devices": [ { "id": "dev-1", "last_seen": 1760000000, "ua": "imtree-cli/1" } ] }
+{ "devices": [ { "id": "dev-1", "last_seen": 1760000000, "ua": "imtree-cli/1", "current": true } ] }
 ```
 
-空列表为 `[]`(不是 `null`)。`last_seen` 为 unix 秒,未知为 0;`ua` 未知为空串。
+空列表为 `[]`(不是 `null`)。`last_seen` 为 unix 秒,未知为 0;`ua` 未知为空串。`current` 标记本次请求所用凭证的设备(G-8),前端据此禁用「吊销自己」。
 
 错误:401;405(`ERR_BAD_REQUEST`);429。
 
@@ -173,13 +194,13 @@
 
 ### 1.5 POST `/v1/auth/l1` — 签发 L1 一次性核销码 [EXT]
 
-鉴权:Admin。请求:
+鉴权:任意登录用户;非 admin 只能为本人签发(省略 `user_id` 即本人;显式给出他人 → 403 `ERR_SCOPE_DENIED`);admin 可为他人签发。请求:
 
 ```json
 { "user_id": "目标用户 id", "ttl_secs": 900 }
 ```
 
-- `user_id` 必填且必须真实存在(否则 400,防悬空码)。
+- `user_id` 省略 = 为本人签发;显式给出时必须真实存在(否则 400,防悬空码),且非 admin 签发他人 → 403。
 - `ttl_secs` 先夹进 `[15min, 2h]`:≤0 或过短 → 15min;过长 → 2h。注意夹取边界取自 `config.Default()`,不是当前运行配置。
 
 响应 `200`:
@@ -190,7 +211,9 @@
 
 `expires_at` 为 RFC3339 UTC;**明文 code 只在此响应出现**,服务端只存 hash。
 
-错误:400(`user_id` 缺失/不存在/JSON 非法);401;403;429;500。
+错误:400(`user_id` 缺失/不存在/JSON 非法);401;403(非 admin 为他人签发);429;500。
+
+备注(引擎隔离):**引擎必须使用独立 `device_id` 与独立 L2 会话**,不得与聊天会话共用 refresh——共用会触发 TV-07 的全端吊销(同 device_id 顶号 + refresh 重用检测),把用户聊天端一起踢下线。审计 `actor=签发者`、`target=l1:<被签发人>`。
 
 ### 1.6 POST `/v1/admin/users` — 管理员建号 [EXT]
 
@@ -205,7 +228,7 @@
 
 响应 `200`:`{ "user_id": "…" }`
 
-错误:400(字段非法);401;403;429;500(落库失败)。**本端点不检查用户名是否已存在**(`users.name` 无 UNIQUE 约束,见 `db/schema.sql`),可能建出同名账号,而登录按 `name` 定位会产生歧义;调用方必须自行保证用户名唯一(需要强约束请走 bootstrap——它显式拒绝重名)。
+错误:400(字段非法);401;403;**409 `ERR_CONFLICT`(用户名已存在)**;429;500(落库失败)。用户名唯一由 `users.name` 的 UNIQUE 索引保证(2026-10-21 拍板,G-17),重名直接 409,不会建出同名账号。
 
 ### 1.7 POST `/v1/admin/convs` — 管理员建会话 [EXT]
 
@@ -374,6 +397,173 @@
 **幂等**:不存在、已撤销、或不是签发者 → 仍 200,`revoked=false`(SQL 条件下沉,不泄露存在性)。每次调用都落审计。
 
 错误:400(id 为空/含 `/`);401;429;500。
+
+### 1.13 GET `/v1/convs` — 会话列表 [EXT]
+
+鉴权:任意登录用户(`Authorization: Bearer` L2 access)。
+
+Query:
+
+| 参数 | 默认 | 约束 |
+|---|---|---|
+| `limit` | 100 | 夹取到 1~500;非整数 400 |
+| `offset` | 0 | `>=0`;负数/非整数 400 |
+
+响应 `200`:
+
+```json
+{
+  "convs": [
+    { "conv_id": "c-…", "type": "grp", "name": "研发群",
+      "members": ["u1", "u2"], "members_read": { "u1": 105, "u2": 98 },
+      "max_seq": 105, "last_read_seq": 98, "updated_ts": 1760000000123 }
+  ],
+  "has_more": false
+}
+```
+
+字段与语义:
+
+- `max_seq` = 会话 seq 水位(会话当前最大 seq)。
+- `last_read_seq` = **本人**已读水位(`conversation_members` 按用户存)。
+- `updated_ts` = 该会话最后一条**非墓碑**消息的时间(epoch **毫秒**);会话内无消息时 = 会话创建时间 × 1000。
+- 排序:`updated_ts` DESC;同值按 `conv_id` ASC。
+- `members` 顺序:角色 owner > admin > member,同角色内按 `user_id` 升序。
+- **未读 = `max_seq − last_read_seq`,由客户端本地计算**(不另设未读接口;墓碑不计入 `max_seq`)。
+- `name` = 群名(G-4);空串 = 未命名。**p2p 会话恒为空串**,仅 grp 有意义。
+- `members_read` = 各成员已读水位(G-6):`user_id → last_read_seq`(与 `members` 同集合);用于「对端已读」显示。头像仍为二期。
+- 新会话发现:重连或打开列表时重拉;**服务端不推会话事件**。
+
+错误:400(参数非法);401;429。
+
+### 1.14 POST `/v1/convs` — 建会话 [EXT]
+
+鉴权:任意登录用户。请求:
+
+```json
+{ "type": "p2p", "members": ["u2"] }
+```
+
+- `type`:`p2p` | `grp`,缺省 `grp`。
+- `p2p`:`members` 必须恰好 1 个且**非自己**;同两人已有 p2p 会话 → 幂等返回既有会话,`created=false`。
+- `grp`:`members` ≥1,含自己后总数 ≤50 人;每次新建,`created=true`。
+- 成员不存在 → 400;`members` 含自己(p2p 显式列出自己 / grp 重复列出)→ 400。
+
+响应 `200`:`{ "conv_id": "c-…", "type": "grp", "created": true }`
+
+副作用:审计 `conv_create`(`actor`=发起人,`target`=conv_id)。
+
+错误:400(成员为空/含自己/成员不存在/type 非法);401;429。
+
+### 1.15 GET `/v1/me` — 当前身份 [EXT]
+
+鉴权:任意登录用户。请求:无参数。
+
+响应 `200`:
+
+```json
+{ "user_id": "u1", "name": "alice", "role": "member", "device_id": "dev-1" }
+```
+
+`device_id` = **当前 access token** 所属设备(不是请求头传入值)。
+
+错误:401;429。
+
+### 1.16 GET `/v1/users` — 用户查找 [EXT]
+
+鉴权:任意登录用户。`q` 与 `ids` **二选一**:同时给出 → 400;都不给 → 400。
+
+| 参数 | 语义 |
+|---|---|
+| `q` | `name` 子串匹配,大小写不敏感,最多返回 50 条 |
+| `ids` | 逗号分隔 user_id 列表,≤100 个;不存在的 id 静默忽略 |
+
+响应 `200`:
+
+```json
+{ "users": [ { "user_id": "u1", "name": "alice" } ] }
+```
+
+**只返回 `user_id` / `name` 两个字段**(不投影 role/device/last_seen)。限速沿用用户自助面档位(`KindHTTP` 240/分钟)。空结果为 `[]`。
+
+错误:400(两个参数同时给或都不给/`ids` 超 100);401;429。
+
+### 1.17 POST `/v1/logout` — 登出 [EXT]
+
+鉴权:任意登录用户。请求:无 body(当前 access token 即会话标识)。
+
+语义:作废**当前会话**的 refresh 链与 access jti。响应 `200`:`{ "status": "logged_out" }`
+
+**幂等**:重复登出仍 200(已失效的 jti 再进黑名单视为成功)。其它设备的会话不受影响(全端下线用改密或管理员吊销)。
+
+错误:401;429。
+
+### 1.18 CORS 与 Origin 白名单 [EXT]
+
+配置项:`http.allowed_origins`(字符串数组;**空数组 = 不启用**)。
+
+| 配置 | 行为 |
+|---|---|
+| 空(默认) | **不下发任何 CORS 响应头**,且 `/ws` **拒绝带 `Origin` 的浏览器升级**;非浏览器客户端无 `Origin`,不受影响 |
+| `["*"]` | 全放行(回显 `*` 或具体 Origin) |
+| 显式列表 | 仅列表内 Origin 放行;不在列表内按"空配置"处理 |
+
+- 预检:`OPTIONS` **免鉴权**,命中放行规则时返回 **204**(空体,带 `Access-Control-Allow-*`)。
+- `Access-Control-Allow-Headers`:`Authorization`, `Content-Type`, `If-Match`, `Range`。
+- `Access-Control-Expose-Headers`:`Retry-After`, `ETag`, `Content-Range`, `Content-Length`(否则浏览器读不到 `Retry-After` 与断点续传所需头)。
+- 桌面壳(Wails)的 WebView Origin 形如 `http://wails.localhost`、`wails://wails`,**必须显式列入** `allowed_origins`;浏览器里打开的网页同理必须列出自身 Origin。
+- 凭证仍只走 `Authorization` 头,不启用 Cookie,故不需要 `Access-Control-Allow-Credentials`。
+
+**边界:纯网页用户没有服务转发能力。** `/proxy/*` 保持 `Authorization: Bearer` 头鉴权,供脚本与原生客户端使用;Web 前端只承载"发口令 / 授权 / 一键打开本地映射"三类动作,不代为转发流量。CORS 放行不等于给网页开代理通道。
+
+### 1.19 POST `/v1/convs/{id}/name` — 改群名 [EXT]
+
+鉴权:任意登录用户,但**仅该群 `owner` 或群 `admin`(conversation_members.role)可通过**;普通成员 403 `ERR_SCOPE_DENIED`,非成员 404 `ERR_NOT_FOUND`(不泄露会话是否存在)。
+
+请求:
+
+```json
+{ "name": "研发群" }
+```
+
+- `name` 必填,去首尾空白后长度 **1~64 字符**(按 rune 计);空/超长 → 400。
+- 仅 `grp` 会话可命名;p2p 会话 → 400。
+- 副作用:审计 `conv_rename`(actor=操作者,target=conv_id)。
+
+响应 `200`:`{ "conv_id": "c-…", "name": "研发群" }`
+
+错误:400(名空/超长/p2p);401;403(群内非管理角色);404(非成员或会话不存在);429。
+
+### 1.20 GET `/v1/services` — 我能用的服务清单 [EXT]
+
+鉴权:任意登录用户(`Auth` + Bearer L2 access;GET only)。**只返回我有权使用的服务**,无来源的服务不出现(不泄露他人服务是否存在)。
+
+响应 `200`:
+
+```json
+{
+  "services": [
+    { "service_id": "node1:webdav", "node_id": "node1", "node_online": true,
+      "name": "webdav", "proto": "tcp", "direct_hint": "lan",
+      "lan": "192.168.1.5:8080", "source": "owner", "via": "" }
+  ]
+}
+```
+
+字段与语义:
+
+- `node_online` = 节点隧道是否在线(活表会话位优先,DB `nodes.tunnel_status` 兜底)。
+- `direct_hint` = `lan` 当且仅当该服务有可用的局域网候选地址;否则 `relay`,且 `lan` 为空串。**LAN 地址只来自注册表活表**(`services` 表无 per-service LAN 列),没拿到就报 relay,不编造。
+- `source` / `via`(四选一,优先级 owner > grant > conv_share > share_acl):
+  - `owner`:我是该服务属主(注册表 Owner;节点离线时用 DB `registered_by` 兜底),`via` 空串。
+  - `grant`:存在生效中的 `svc:connect` 授权(`principal=user:我` 或 `conv:<我会话>`,`revoked=0` 且未过期),`via`=grant id。
+  - `conv_share`:该服务 `bind_conv` 是我是成员的会话,`via`=conv_id。
+  - `share_acl`:共享目录按会话 ACL(或 `file:read`/`dav:mount` 授权)对我开放且能对应到该服务,`via`=share id。
+- 同一 `service_id` 只出一行;排序 `node_online` 优先,再 `node_id` ASC、`service_id` ASC;空结果 `[]`。
+- 与 `/v1/shares` 的分工:`/v1/shares` 是**共享目录**(挂载发现),本端点是**可连接服务**(含转发类服务);WebDAV 挂载点 URL 见 docs/WINDOWS-MOUNT.md。
+- 已知边界(2026-10-22 更新):SVC_REG 注册会把服务写进 `services` 表(含软摘除与复活);`bind_conv` 已随协议 v1.1 可选字段落地,**`conv_share` 来源已可用**(服务绑定到会话后,该会话成员可连,SVC_LIST 同样放行)。绑定到不存在会话时注册仍成功、绑定被丢弃(不因一条坏绑定拖垮整批)。node 在线/LAN 仍以活表为准。
+
+错误:401;405(非 GET);429;500。
 
 ---
 
@@ -568,7 +758,7 @@ ANY /proxy/<service_id>/<upstream-path...>
 以下是**当前实现**与直觉/旧文档不一致之处,调用方必须按此编写:
 
 1. **`/v1/*` 方法不符返回 405,但码是 `ERR_BAD_REQUEST`**;`/files/*` 未知端点/方法返回 **400**(不是 405/404)。不要用状态码反推码。
-2. **`POST /v1/admin/users` 不校验用户名唯一**:`users.name` 没有 UNIQUE 约束,重复 `name` 会返回 200 并建出第二个同名账号,而登录按 `name` 查用户会产生歧义。管理员必须在调用前自行查重(或只经邀请核销建号);bootstrap 是唯一显式拒绝重名的入口。
+2. **`POST /v1/admin/users` 的用户名唯一**:`users.name` 已加 UNIQUE 索引(2026-10-21 拍板,G-17),重名建号返回 **409 `ERR_CONFLICT`**,不再建出第二个同名账号。存量库若已有重名,服务启动会被拒绝并点名(`store: users.name 存在重名(例:...)`),管理员先 `UPDATE users SET name=... WHERE id=...` 改名后重启。邀请核销建号走同一唯一约束(409)。
 3. **`POST /files` 的 `chunks` 恒为 `[]`**:initiate 不回已收分片列表;断点续传需客户端自行记录已成功 idx 并重传(同 idx 覆盖是幂等的)。
 4. **complete 的 JSON 解析失败被静默忽略**(按空体处理);若客户端本想提交逐片 hash,畸形体会退化为"只用 initiate 声明值"。
 5. **分片短于声明上界会被接受**,complete 时通过长度/覆盖对账进 `bad_chunks`;不要把 PUT 200 当成"片长正确"。
@@ -577,4 +767,4 @@ ANY /proxy/<service_id>/<upstream-path...>
 8. **`/proxy/` 的 404 与 502 顺序**:未授权先 404,已授权但离线才 502;不要用 502 探测服务是否存在。
 9. **`/v1/invites/redeem` 的限流桶是固定键**,不区分 IP/邀请码;高并发核销会共享 240/分钟配额。
 10. **`/files` 的分片 PUT 不走 `KindUpload`**,而走 `KindHTTP`(240/分钟);`KindUpload` 只约束 initiate(10/分钟),这是审计 M-7 的修复结果。
-11. **纯核销邀请(不带 `username`/`password`)存在 FK 隐患**:handler 单测(stub 凭证面)返回 200;但生产库 `invites.redeemed_by` 是 `REFERENCES users(id)`,该路径写入空串,在 `foreign_keys=ON` 下可能被拒绝并落成 400。客户端应始终带 `username`/`password` 走"建号 + 核销";该路径未列入 2026-10-19 审计的实测覆盖。
+11. **纯核销邀请已移除**(2026-10-21 拍板,G-16):`POST /v1/invites/redeem` 必须带 `username`/`password`,缺任一 → 400 `ERR_BAD_REQUEST`。原「只核销不建号」路径在 `invites.redeemed_by` 的 FK 下必然失败(handler 单测用 stub 凭证面才显示 200),已随实现删除;`auth.RedeemInvite` 另有前置拦截(空主体直接报错),防未来把死路接回来。

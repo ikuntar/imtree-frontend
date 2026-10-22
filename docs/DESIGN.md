@@ -74,7 +74,7 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 ## 8. 已决事项表(默认值,可整体否决)
 | 项 | 默认 |
 |---|---|
-| 账号来源 | 邀请制,管理员发邀请码 |
+| 账号来源 | 邀请制,管理员发邀请码;**注册只经邀请码**(码 + 用户名 + 口令,2026-10-21 拍板:G-16 移除纯核销模式);管理员直建号是管理手段、bootstrap 只用于首管理员 |
 | 服务互信与分享(2026-10-17 用户拍板) | **互信与否由用户自行控制,系统不做默认**:服务属主可把服务「转发到群/会话」,该会话全体成员即有权使用(入群生效、退群失效、撤销即止,持久至撤销);也可单独授权某人(2h 限时)。系统默认=属主独享,分享是用户动作 |
 | 设备访问控制(2026-10-17 用户拍板) | **仅账号层够用**:设备列表/单设备吊销/改密全端下线;授权绑设备、设备白名单**不做**(grant cnf 机制保留为预留,不接通设备公钥) |
 | 群上限 | 50 人 |
@@ -95,6 +95,12 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 | 并发写共享目录 | 后写覆盖(last-writer-wins),不锁——"不自动同步/不承诺一致"的既定代价 |
 | 具体参数 | Q4-Q16 调研拍板值见 docs/PARAMS.md(传输治理/UDP/平台/SQLite/水位备份/消息 schema/文件状态机/同步/审计/邀请/agent/SVC_LIST) |
 | 委托凭证 | 两段式:L1 一次性核销码(Crockford base32 ≈130bit,存 code_hash,15min~2h)+ L2 绑定长会话凭证;格式 JWT(钉死 EdDSA)或 PASETO v4.public;首用绑设备公钥(cnf+proof,DPoP 式);jti 黑名单有界+短时效自愈 |
+| 前端契约:会话/用户目录(2026-10-21 拍板) | G-1~G-3 走 HTTP 控制面(`GET /v1/convs`、`GET /v1/me`、`GET /v1/users`、`POST /v1/convs`),不扩帧;p2p 建会话幂等(同两人一条);"被拉进新群"不设事件,约定重连/打开列表时重拉;未读= max_seq−last_read_seq 由客户端算。详见 docs/BACKEND-GAPS.md 第三部分 |
+| L1 签发权(2026-10-21 拍板) | 任意登录用户可自助签发,但 `user_id` 只能是本人(admin 可指定他人);引擎必须用独立 device_id 与独立 L2 会话,**不与聊天会话共用 refresh**(共用触发 TV-07 全端吊销) |
+| Web 七层代理 | Web 前端不承载 `/proxy/*`(纯网页用户无转发能力);转发/挂载只存在于装了原生引擎的机器;/proxy 保持 Bearer 头供脚本与原生客户端 |
+| 引擎库化(2026-10-21 拍板) | `internal/clid` → `pkg/imtreeclient`,module 路径暂不改(前端 go.work+replace 引用);接口稳定后一次性改 module 路径+打 tag。pkg 在仓库根下可 import `internal/*`(Go internal 规则只约束父目录),故 frame/auth/pki 不迁移 |
+| 编辑/撤回权限(2026-10-21 拍板,G-14) | 撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计);**编辑仅作者**;机制沿用 PROTOCOL §4.3 墓碑原地更新(二期实现) |
+| 用户名唯一(2026-10-21 拍板,G-17) | `users.name` 加 UNIQUE;建号/邀请核销重名 → 409 `ERR_CONFLICT`;存量库重名时拒绝启动并点名(改名后重启) |
 | 隧道复用 | yamux v0.1.2 over TLS1.3,显式配置(KeepAlive 15-30s/流窗口分级/流 deadline);bulk 与交互分两条 TCP;Transport 接口首字节协商预留 QUIC(quic-go 二期,需 Go≥1.24,300ms 回退) |
 | 共享目录挂载 | WebDAV 仅 Class 1+Range+ETag(不宣告锁);Windows=小客户端内置挂载为主、WebClient 映射为 fallback(.reg 包);安卓=App 内 SAF DocumentsProvider;imtree 根 CA 配对时装入系统信任根 |
 | HTTP/2 | 仅网页控制面/云盘数据面,不做隧道 mux |

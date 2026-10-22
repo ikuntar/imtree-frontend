@@ -52,10 +52,12 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 
 ## 3. 必须从架构上规避的坑(来自对契约与后端源码的推演)
 
+0. **应答关联必须"帧型 + rid"双键**(实测 2026-10-22):服务端投递 MSG 时沿用发送方 rid,与本地请求 rid 可能撞号;只按 rid 关联会把投递误判成应答。
 1. **同 device_id 重复 AUTH = 顶号**(PROTOCOL §3.4)。Web 多标签页共用一个 device_id 会互踢 → **一个浏览器只保留一条 WS**:Web Locks 选 leader 持连接,其他标签页经 BroadcastChannel 读状态/发命令。Android 连接归 Service 单实例。引擎的 device_id 必须与聊天的不同且唯一(E-5;现 clid 默认 `"clid"`,多机会互踢)。
 2. **refresh 一次性 + 旧值重放吊销全部会话**(§3.1/TV-07)。三个使用者(聊天、引擎、其他标签页)**绝不共用同一 refresh**。刷新必须全局串行,**先持久化新 refresh 再使用**;遇 `ERR_TOKEN_REVOKED` 清凭证引导重登,绝不自动重试。引擎侧同理(E-2)。
 3. **登录/续期只有 WS 的 AUTH 帧**,HTTP 面只认 AUTH_OK 的 access。传输与 AUTH 先于一切 HTTP 能力。
 4. **HTTP 只认 Bearer 头**(不收 Cookie/query)。`<img>`/`<a download>`/`<iframe>` 带不了头 → 文件与缩略图一律 `fetch`→Blob URL(带缓存与回收);大文件 fetch 流写盘(按平台降级)。
+4.5 **会话列表排序不能只靠 `updated_ts`**:后端 `updated_ts` 只有秒精度(同秒按 conv_id 字典序),刚收到消息的会话可能不置顶。前端本地按"最后一条消息的 msg_ts(毫秒)+ seq"自行排序,`updated_ts` 仅作服务端分页顺序。
 5. **seq 单真相**:排序只比 seq;`(conv_id, seq)` 为键;空洞按 §4.4 处理(二次 PULL 仍缺报 `ERR_SEQ_GAP`、游标不前进);墓碑游标越过、不入搜索。
 6. **outbox 要有"失败待人工"态**:`ERR_FILE_RECYCLED`/`ERR_TOKEN_REVOKED`/`ERR_MSG_TOO_LARGE` 禁止自动重试;重试策略按 ERRORS.md 表驱动(从夹具生成,不手写 switch)。
 7. **两层 retryable**:帧层看 ERR.retryable/after_ms;HTTP 看 `error.retryable` + `Retry-After`;不得因 5xx 自动重试;`ERR_QUOTA_EXCEEDED` 帧层=群满、/files=个人配额。
@@ -74,7 +76,7 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 | Web 栈 | TypeScript + Vite + Svelte | 核心包无框架依赖 |
 | Web 部署 | **独立域名/端口,后端开 CORS**(用户拍板) | 后果见 §5 |
 | 桌面壳 | **Wails**(Go+WebView2)内嵌引擎;退路=Tauri+imtree-cli sidecar(需后端加守护模式 E-7) | 用户已认可 |
-| Android | Kotlin + Compose + OkHttp WS;引擎经 gomobile | gomobile 与 Go 1.26 兼容性需 spike |
+| Android | Kotlin + Compose + OkHttp WS;引擎走**守护模式子进程**(非 gomobile) | 需真机 spike:二进制 exec、FGS、socket 权限 |
 | 本地存储 | Web=IndexedDB;Android=Room | 本地搜索(FTS5/trigram)二期 |
 | 同步 | 快速档(last_read_seq 前 200)+后台全量(500/批,断点续拉),移动网络默认只拉快速档 | PARAMS Q16 |
 | 上传 | 8MiB 分片,并发 2-4;断点续传**客户端自记已成功 idx**(服务端 chunks 恒空,API §5-3);>50MB 引导走云盘分片,>100MB 单文件上限引导共享目录 | |
@@ -86,11 +88,13 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 - **`/proxy/*` 在独立域名下无法由浏览器直接使用**(带不了 Bearer,SW 管不到跨域)。有桌面引擎/Android 后,网页服务访问改为"**引擎映射到 127.0.0.1:端口,网页提供一键打开**",因此倾向 G-9 选项③:Web 不承载七层代理。待后端确认。
 - **证书是高风险项**:前端域名(公网证书)与 API(自签 CA)混用,浏览器须信任根 CA;混合内容、私网访问限制要实测。阶段 0 做真浏览器连通 spike。
 
-## 6. 转发引擎(取代旧"小客户端待决")
+## 6. 转发引擎(2026-10-22 验收后更新)
 
-结论:**不重写。复用后端 `internal/clid`**,前提是后端提升为公共包并补三件事(详见 BACKEND-GAPS E 系列):
-- E-1 公共包 + 可解析的 module 路径;E-2 StateStore 持久化(设备密钥/refresh/device_id);E-3 运行期 Map/Unmap/Start/Stop。
-- 之后:E-4 结构化事件、E-5 唯一 device_id、E-6 gomobile 友好面、E-8 CA 字节传入。
+结论:**不重写,复用后端 `pkg/imtreeclient`(原 `internal/clid` 已迁出)**。已落地并经真链验证:
+- E-1 公共包(module 路径仍 `imtree` → 前端用 `go.work`+`replace` 指向后端本地克隆;**不能 `go get`**)。
+- E-2 StateStore(先落盘后使用 refresh)、E-3 Map/Unmap/Status(监听与会话解耦)、E-4 事件、E-5 `eng-<hex16>` 稳定 device_id、E-7 守护模式、E-8 `CAPEM`。
+- **E-6 gomobile 被后端放弃**:Android 改走守护模式(子进程 + 本机 socket)。**风险未验证**:Android 10+ 对 app 目录内二进制 `execve` 有限制,需真机 spike 后再排期。
+- 遗留:`Map` 不能指定本地端口(只能自动分配;固定端口需启动配置),已向后端提出。
 
 宿主侧(本仓库)负责:StateStore 的凭据库实现、事件→UI 桥、配对流程(Web 发 L1 → 用户在桌面壳/Android 粘贴或扫码 → 引擎登录)。
 
@@ -102,8 +106,8 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 
 - **阶段 0 契约与 spike**:后端缺口反馈;夹具(TV-01~12+帧字节);浏览器连通 spike(自签 CA+CORS+wss);Android pinning spike;gomobile + Go 1.26 spike;Wails + 内嵌 clid(本地 replace 引用)可行性 spike。
 - **阶段 1 协议核心**(TS/Kotlin 并行):夹具全过 + 对真实 imtreed 集成测试(旅程一:双人聊天+杀进程重连补拉)。
-- **阶段 2 聊天主路径**:注册/登录→会话→收发→补拉→已读→outbox 断网重发。依赖 G-1/2/3;缺则用 mock 层(单文件、标注待删)。
-- **阶段 3 转发与数据面**:引擎宿主(依赖 E-1~E-3)→ 桌面壳(Windows)聊天+引擎+挂载+装 CA → Web"发口令/授权/转发到群/打开本地映射" → Android 引擎接入+SAF。云盘(分片上传/续传/下载/缩略图)在此阶段并行。
+- **阶段 2 聊天主路径**:注册/登录→会话列表/自助建会话→收发→补拉→已读→outbox 断网重发。**G-1/G-2/G-3 已落地(2026-10-22 验收),不再需要 mock 层**。
+- **阶段 3 转发与数据面**:引擎宿主(依赖已交付的 E-1~E-5)→ 桌面壳(Windows)聊天+引擎+挂载+装 CA → Web"发口令/授权/转发到群/打开本地映射" → Android 守护模式 spike 通过后再接 + SAF。云盘(分片上传/续传/下载/缩略图)在此阶段并行。
 - **阶段 4 管理员与硬化**:邀请/用户/审计页;限速/退避/磁盘满等错误体验;证书引导;搜索(二期);Linux 桌面适配。
 - 验收对齐后端 DESIGN §9 三条旅程:①双人聊天+杀进程补拉 ②云盘发文件断点续传 ③共享目录挂载+跨局域网取文件;及安全底线复测。
 

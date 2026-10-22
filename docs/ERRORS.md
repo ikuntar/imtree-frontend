@@ -42,7 +42,7 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | `ERR_TOKEN_EXPIRED` | 401 | false | 否 | access/L1/agent 凭证 `exp` 已过 | L2 用 refresh 续期;L1/agent 回网页重新核销,**不得重试旧码** |
 | `ERR_TOKEN_REVOKED` | 401 | false | 否 | jti 黑名单命中,或旧 refresh 被重用(泄露信号) | 清本地凭证,强制重新登录;**禁止自动重试** |
 | `ERR_DEVICE_MISMATCH` | 403 | false | 否 | 绑定凭证在第二台设备提交(cnf 公钥不符) | 提示"凭证已绑定其他设备",回网页重签 |
-| `ERR_SCOPE_DENIED` | 403 | false | 否 | 动作不在 scope/角色不够(如非群主踢人、非作者编辑) | 提示权限不足;不重试 |
+| `ERR_SCOPE_DENIED` | 403 | false | 否 | 动作不在 scope/角色不够(如非群主踢人、非作者编辑、**撤回他人消息且非管理员**、**作者撤回超过 120 秒窗口**);**非 admin 在 `POST /v1/auth/l1` 显式为他人签发**(省略 `user_id` 即本人,允许;admin 可为他人签发) | 提示权限不足;不重试;L1 场景改为省略 `user_id` 为本人签 |
 | `ERR_SESSION_SUPERSEDED` | 409 | false | 是(旧会话) | 同 `device_id` 重复 AUTH 顶号 | 关闭旧会话;新会话接管,不自动回抢 |
 | `ERR_PROTOCOL_STATE` | 409 | false | 否 | 状态机冲突(已鉴权连接重复 AUTH 等) | 纠正协议用法;不可重试 |
 | `ERR_VERSION_MISMATCH` | 426 | false | 是 | `proto_version` 超出兼容窗 | 提示升级客户端;不重连旧版本 |
@@ -80,12 +80,12 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | `ERR_TOKEN_EXPIRED` | 401 | false | auth 层透传(续期相关) | 用 refresh 续期 |
 | `ERR_TOKEN_REVOKED` | 401 | false | 吊销/重放检测(auth 层透传) | 清凭证,强制重新登录 |
 | `ERR_DEVICE_MISMATCH` | 403 | false | cnf/设备绑定不符(auth 层透传) | 回网页重签 |
-| `ERR_SCOPE_DENIED` | 403 | false | 已认证但 `role != admin` | 换管理员账号;不重试 |
+| `ERR_SCOPE_DENIED` | 403 | false | 已认证但 `role != admin`;或**非 admin 在 `POST /v1/auth/l1` 显式为他人签发**;或撤回请求未通过「作者(120s 内)或管理员」判定(省略 `user_id` = 为本人签发,允许;admin 可为他人签发) | 换管理员账号;L1 场景省略 `user_id` 重试;不重试同请求 |
 | `ERR_SESSION_SUPERSEDED` | 409 | false | 顶号(HTTP 面少见,auth 层透传) | 关闭旧会话 |
 | `ERR_RATE_LIMITED` | 429 | **true** | `KindHTTP` 240/分钟;或邀请每周配额超限(auth 层映射) | 按 message 中的 ms 退避;邀请配额需等下周/换管理员 |
 | `ERR_BAD_REQUEST` | 400 / 405 / 404 | false | 参数非法、JSON 非法、方法不符(405)、未知路由(404) | 修请求;不要按状态码猜码 |
 | `ERR_NOT_FOUND` | 404 | false | 设备不存在/非本人;邀请不存在 | 刷新列表;不重试 |
-| `ERR_CONFLICT` | 409 | false | `conv_id`/成员唯一键冲突 | 换 `conv_id` 或去重成员 |
+| `ERR_CONFLICT` | 409 | false | `conv_id`/成员唯一键冲突;**用户名已存在**(建号与邀请核销建号) | 换 `conv_id`/去重成员/换用户名 |
 | `ERR_INTERNAL` | 500 | false | 落库/哈希/装配失败 | 展示通用错误;人工排查,**不自动重试** |
 
 ## 4. HTTP 层:`/files/*`(云盘)

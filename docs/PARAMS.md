@@ -38,6 +38,9 @@
 ## 消息 schema(Q12)
 - messages 增列:`kind`(text|image|file|audio|video|edit|revoke);`body`≤4000 rune(超长拒收不拆分);`attachments` JSON 数组≤8 项 `[{file_id,kind,name,mime,size,w?,h?,dur?,thumb_*?}]`;整条消息落库≤64KB
 - 编辑=**原地 update**+edited_at/edit_count(单真相系统红利,不用 Matrix 追加式);撤回=原地 kind=revoke+清空 body/attachments,**保留 seq 墓碑行,禁止物理删行**(否则补拉空洞检测/游标全崩)
+- 编辑/撤回权限与时限(G-14,2026-10-21 拍板):撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计);**编辑仅作者**
+- 撤回窗口可配:`config.tokens.retract_window`(缺省 `120s`;≤0 用协议缺省 120s)。窗口从消息 `created_at` 起算,服务端时钟为准
+- 服务绑群(协议 v1.1 可选字段):节点侧 `config.node_service_binds`(`{"node:webdav":"c-xxxx"}`)或环境变量 `IMTREE_SVC_BINDS`(同形 JSON,整体覆盖文件值);`imtree-node` 目前只读环境变量(其启动不加载 config 文件)
 - 缩略图:服务端 complete 后异步生成,仅 image 一期(标准库可解码的 jpeg/png/gif);**256/1024 两档 JPEG**;像素上限 32M;EXIF 剥离;`thumbs/<file_id>_<size>.jpg`;不计配额(派生产物);blurhash 不做(预留 info 字段)
 
 ## 文件状态机(Q13)

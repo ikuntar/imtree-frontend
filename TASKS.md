@@ -3,16 +3,24 @@
 状态约定:[ ] 待办 · [~] 进行中 · [x] 完成。顶层设计见 DESIGN-FRONTEND.md;给后端的请求见 BACKEND-GAPS.md(编号 G-*/E-* 与之对应)。
 
 ## 待拍板(阻塞项)
-- [ ] 把 BACKEND-GAPS.md 交给后端项目,取回 4 项决定:E-1 公共包/module 路径、G-20 自助 L1、G-9 /proxy 取向、G-1~3 接口形态
-- [ ] G-7 CORS + WS Origin 白名单 —— 阻塞 Web 真联调
+- [x] 把 BACKEND-GAPS.md 交给后端项目,取回 4 项决定 —— 2026-10-22 已裁决并实现(见 VERIFY-2026-10-22.md)
+- [x] G-7 CORS + WS Origin 白名单 —— 已实现,实测通过
 - [ ] 确认技术栈默认值:Web=Svelte、桌面=Wails、Android=Kotlin+Compose
 
+## 已由后端解决(2026-10-22 验收)
+- [x] G-1 会话列表 / G-2 用户目录 / G-3 自助建会话 / G-6 对端已读 / G-8 current / G-18 登出 / G-4 群名 / G-5 服务清单
+- [x] G-10/G-11/G-13/G-19 文档口径;G-12 OPEN-QUESTIONS 已随快照同步
+- [x] G-14 撤回授权(含真实安全缺口修复)/ G-16 注册流程 / G-17 用户名唯一
+- [x] G-20 自助 L1;E-1~E-5、E-7、E-8 引擎改造
+- [ ] 向后端追的 4 条(新发现):投递帧 rid 应用 rid=0;`updated_ts` 秒精度导致同秒排序退化;`Map` 不能指定端口;schema.sql 注释与 UNIQUE 矛盾
+
 ## 阶段 0 契约与 spike
-- [ ] 后端 docs 快照更新到 a26d68f(`交付说明.md` 提交号同步),并补入 OPEN-QUESTIONS.md(G-12)
+- [x] 后端 docs 快照更新到 0e7aa27(含 OPEN-QUESTIONS/BACKEND-GAPS/MODULES 等)(`交付说明.md` 提交号同步),并补入 OPEN-QUESTIONS.md(G-12)
 - [ ] conformance/:TV-01~TV-12、帧字节样本(含 TV-11)、ERRORS 表驱动处理表(JSON)
 - [ ] spike:浏览器(前端域名)→ 自签 CA 后端的 wss + fetch 连通性(混合内容/私网访问限制),结论写入 DESIGN §5
 - [ ] spike:Android OkHttp 钉根 CA SPKI(TOFU)+ WebSocket 连通
-- [ ] spike:gomobile bind + Go 1.26 兼容性(以 clid 本地 replace 引用试一次)
+- [x] 外部模块能否导入 pkg/imtreeclient —— 已验证(go.work+replace 编译通过)
+- [ ] spike:Android 守护模式真机验证(Go 二进制 exec、FGS、socket;E-6 取消后的新路线)
 - [ ] spike:Wails 壳内嵌 clid(本地 replace),验证聊天(webview 内 TS)与引擎并存、两个 device_id 互不顶号
 - [ ] 本地起 imtreed(bootstrap→邀请→核销)作为集成测试夹具,脚本化
 
@@ -32,16 +40,17 @@
 - [ ] 会话列表/聊天页/未读/已读、断网发送队列、重连补拉
 - [ ] Web:多标签页单连接(Web Locks leader + BroadcastChannel)
 - [ ] Android:连接归 Service 单实例
-- [ ] mock 层(会话列表/用户目录),单文件标注待删,G-1/2/3 落地后替换
+- [x] mock 层不再需要(G-1/2/3 已落地)
 
 ## 阶段 3 转发与数据面
-- [ ] 引擎宿主:StateStore(凭据库实现)、事件桥(依赖 E-1~E-4)
+- [ ] 引擎宿主:StateStore(系统凭据库实现)、事件桥(E-1~E-5 已交付)
+- [ ] go.work 接入后端本地克隆(module 仍为 imtree;CI 需 checkout 后端)
 - [ ] 桌面壳 Windows:Wails 工程、套 apps/web、引擎嵌入、托盘、开机自启(默认关)、WebDAV 挂载(复用 clid 挂载函数)、装根 CA
 - [ ] Platform 接口定稿(Mount/Unmount/TrustRootCA/SecretStore/Autostart/Tray)
 - [ ] Web:发 L1 口令页(文本+二维码,依赖 G-20)、服务列表(依赖 G-5)、授权单人(2h)、转发到群、撤销、"打开本地映射"
 - [ ] 云盘:选文件→分片上传(并发 2-4,续传)→消息附件;缩略图;下载(fetch 流)
 - [ ] 大文件分流提示:>50MB 云盘分片、>100MB 引导共享目录、>4GB 仅共享目录
-- [ ] Android:引擎接入(gomobile,前台服务绑 127.0.0.1)、息屏 30min 存活验证(后端 TASKS Q7)、SAF DocumentsProvider
+- [ ] Android:守护模式接入(前台服务拉起引擎、绑 127.0.0.1)、息屏 30min 存活验证、SAF DocumentsProvider
 
 ## 阶段 4 管理员与硬化
 - [ ] 管理员页:建号、建会话、邀请签发/吊销、审计查询

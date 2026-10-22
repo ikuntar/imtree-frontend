@@ -106,7 +106,7 @@ offset  size  field     说明
 | expires_at* | string | 本会话凭证到期时刻 |
 | server_time* | int | unix ms,客户端时钟校准 |
 | max_frame_bytes* | int | 本连接允许帧上限(示意 16777216) |
-| heartbeat_interval* | int | PING 间隔秒(示意 25) |
+| heartbeat_interval* | int | PING 间隔秒(v1 服务端固定 **15**;示意值一律取 15) |
 
 **ERR**(见 §7 全表;载荷统一):`{code*: string, message: string, rid_ref: int, retryable: bool, after_ms: int}`。
 
@@ -119,8 +119,10 @@ offset  size  field     说明
 | body | string | ≤4000 rune,超长拒收不拆分 |
 | head | object | 预留键:attachments(≤8 项)、reply、mentions;edit 时 edited_at/edit_count |
 | ts_client | int | 客户端时间,仅参考,排序以服务端 seq 为准 |
-| seq | u64 | 仅 S→C 投递时携带;客户端发送时必须省略 |
+| seq | u64 | 仅 S→C 投递时携带;客户端发送时必须省略——**唯一例外:`kind=edit` 时必须带目标 `seq`** |
 | sender_id | string | 仅 S→C 投递时携带 |
+
+**`kind=edit` 例外(勘误 G-10)**:编辑帧的 `seq` 指向**被编辑的那条消息**(原地 update,不产生新 seq);此形态下 `seq` 与 `client_msg_id` 互斥——必须给 `seq`,`client_msg_id` 可省。编辑帧的 `body` 是**替换文本**(整体覆盖,不是 diff),`head` 承载 replace 位;仅**原作者**可改(他人 → `ERR_SCOPE_DENIED`),可编辑时限(如 24h)为**二期定义**,v1 不限制。
 
 **MSG_ACK**(S→C):`{client_msg_id*: string, seq*: u64, conv_id*: string, status*: "ok"|"duplicate", msg_ts*: int}`(重复投递返回原 seq,status=duplicate;`msg_ts` = u64 UTC epoch **毫秒**,拍板 2026-10-16 统一毫秒)。
 
@@ -147,7 +149,7 @@ offset  size  field     说明
 
 **SVC_LIST**(S→C,可由 PULL 型控制帧或 HTTP 拉取;信封冻结):`{svc_schema*: int(=1), services*: [...]}`——完整字段见 §6.3。
 
-**PING**(双向):`{nonce: string(可选)}`;**PONG**:`{nonce: string(回填)}`。存活语义唯一化(勘误 2026-10-16,三套合一):**服务端**每 `heartbeat_interval` 主动 PING,客户端必须 PONG(客户端也可 PING,服务端必须 PONG);失联判定 = 连续 3 个周期无 PONG **且**无任何入站帧(`idle = 3 × heartbeat_interval`,以服务端计时);超时动作 = 先对该会话绑定的流逐个回 `CLOSE(ERR_STREAM_TIMEOUT)` 再断连接。PING/PONG 直接入队,不受 bulk 限速与背压影响。yamux 隧道的 KeepAlive/流 deadline 为传输层自保活,与本节语义互不替代。
+**PING**(双向):`{nonce: string(可选)}`;**PONG**:`{nonce: string(回填)}`。存活语义唯一化(勘误 2026-10-16,三套合一):**服务端**每 `heartbeat_interval` 主动 PING(v1 示意 **15s**;客户端以 `AUTH_OK` 下发值为准,不要硬编码),客户端必须 PONG(客户端也可 PING,服务端必须 PONG);失联判定 = 连续 3 个周期无 PONG **且**无任何入站帧(`idle = 3 × heartbeat_interval`,以服务端计时);超时动作 = 先对该会话绑定的流逐个回 `CLOSE(ERR_STREAM_TIMEOUT)` 再断连接。PING/PONG 直接入队,不受 bulk 限速与背压影响。yamux 隧道的 KeepAlive/流 deadline 为传输层自保活,与本节语义互不替代。
 
 ## 3. 会话与鉴权(一次鉴权,全连接复用)
 
@@ -203,6 +205,7 @@ offset  size  field     说明
 - 发送失败(网络断开/无 MSG_ACK):客户端 outbox 原样重发同一 client_msg_id——这是唯一合法重试路径。
 
 ### 4.3 编辑与撤回(单真相系统,原地更新)
+- **授权与时限(2026-10-21 拍板,G-14)**:撤回 = **作者本人**或**管理员**;作者撤回窗口 **120 秒**(以服务端收到撤回帧的时刻为准,超窗拒绝);管理员撤他人消息**不受时间窗限制**(治理动作,需落审计)。**编辑仅作者本人**,管理员不可编辑他人消息(只可撤回)。
 - **编辑 = 原地 update** 同行 + head.edited_at/edit_count 递增(kind=edit 帧携带 conv_id+seq+新 body/head;不改 client_msg_id、不产生新 seq)。不用 Matrix 追加式。
 - **撤回 = 原地 kind=revoke + 清空 body/attachments + 墓碑行**;**保留 seq,禁止物理删行**——否则补拉空洞检测/游标全崩(Q12 裁决)。撤回触发帧:v1 冻结为 `MSG(kind=revoke, client_msg_id=新 UUID, head.reply=原 seq)`,服务端据此把原行改写为墓碑并回 MSG_ACK;墓碑本身**不占新 seq**(改写原行),故撤回不产生序号消耗。
 - 墓碑在 PULL 结果中以 `{"kind":"revoke","seq":N,"tombstone":true}` 出现——客户端游标正常推进过它,不计为空洞;本地全文索引剔除墓碑(PARAMS Q16)。
@@ -213,6 +216,7 @@ offset  size  field     说明
 - **恰好性**:断线期间产生 N 条(seq s+1..s+N),以 since_seq=s 补拉必须恰得 N 条(分批时合计 N 条)、顺序一致、无增无漏。
 - 空洞检测:客户端拉回序列中发现 `seq[i+1] > seq[i]+1` → 再次 PULL(since_seq=seq[i]);二次仍空洞 → 报 `ERR_SEQ_GAP` 并保留游标不跳过(禁止吞洞前进)。
 - 多设备:读游标 `last_read_seq` **按用户存**(conversation_members);设备级增量同步各自维护 since_seq,互不干扰;NOTE(read) 推进用户级游标。
+- **未读口径(勘误 G-13)**:未读 = `max_seq − last_read_seq`,**客户端本地计算**(不另设未读接口);墓碑(`kind=revoke`)不占 seq、不计入未读。
 - 同步两档(参数见 PARAMS Q16):快速档=last_read_seq 前 200 条;后台全量档分批 500 条、sync_state 断点续拉;协议层对两档透明(都是 PULL)。
 
 ### 4.5 投递
@@ -257,6 +261,8 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
 - 节点侧:`SVC_REG` 上报本节点全部服务条目;变更(增/删/改)重发全量或增量(v1 冻结:全量覆盖,node 每次注册带完整 services 数组,幂等)。
 - 节点断线:其服务在 SVC_LIST 中标 `node.online=false`(保留条目,发现不消失);节点证书到期不续签=永久吊销。
 
+> **v1.1 可选字段 `bind_conv`(只增,向后兼容)**:`SVC_REG.services[]` 条目可带 `bind_conv`(会话 id),把该服务的 ACL 绑到一个会话。空/缺省 = 不绑会话,行为与 v1 **完全一致**;非空且调用者是该会话成员 → 允许连接,这是与「属主」「有效 `svc:connect` 授权」并列的**第三条放行规则**(G-5 的 `conv_share` 来源)。服务端落库前用**会话表**校验该 id 存在:不存在则忽略该绑定并记日志,**不因此拒绝注册**(注册可用性优先);成员资格**每次连接时动态判定**,退群立即失效(存量连接不断,§6.2 ACL 变更语义)。`svc_schema` 不变(=1),旧节点不发该字段、旧客户端忽略未知字段即可。节点侧配置:`node_service_binds`(`{"node:webdav":"c-xxxx"}`),或环境变量 `IMTREE_SVC_BINDS` 的同形 JSON。
+
 ### 6.2 流路径
 1. 客户端 `STREAM_OPEN(stream_id, service_id)` → 网关验 grant/scope(`svc:connect`)+会话 ACL;
 2. 通过 → 回 `ACK(rid_ref)`;网关经该节点的 yamux 隧道开出数据流,把 stream_id 绑定到该隧道流;
@@ -281,12 +287,15 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
       "access": "conv|public_invited",
       "direct_hint": "lan|relay",
       "limits": { "rps": 0, "conns": 0 },
-      "desc": "人类描述,永不参与鉴权"
+      "desc": "人类描述,永不参与鉴权",
+      "bind_conv": "v1.1 可选:绑定会话 id(空/缺省=不绑会话)"
     }
   ]
 }
 ```
 原则(逐条冻结):id 稳定 name 可弃;机器执行字段全在 spec 区且**缺省=最安全**(缺 limits=按全局默认、缺 direct_hint=relay、未知 proto=不可用);desc 等描述字段永不参与鉴权;经现有会话帧拉取,带 **svc_schema 兼容窗**:客户端必须忽略未知字段、对未知 enum 值取最安全缺省;schema 不兼容变更才升 svc_schema 号。well-known HTTP 发现二期且必带鉴权。
+
+> **v1.1 可选字段说明**:`bind_conv` 是**只增字段**,不升 `svc_schema`。语义与 §6.1 同:空/缺省 = 不绑会话(信封字节与 v1 一致);非空 = 仅该会话成员可连接。客户端可原样透传用于「按群分享」展示,但**机器不得据此自行放行**——授权裁决在网关(`STREAM_OPEN`),SVC_LIST 只回调用者已可连接的服务。
 
 ## 7. 错误码表(统一 `ERR_*` 命名)
 
