@@ -1,4 +1,2 @@
+node_modules/
 workspace/**/probe
-workspace/**/*.exe
-workspace/**/state*.json
-*.swp

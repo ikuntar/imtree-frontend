@@ -1,0 +1,37 @@
+{
+  "_comment": "帧字节级样本（TV-11 及变体）。任何实现编码/解码结果必须与此逐字节相等。",
+  "transport_id": "49",
+  "max_frame_bytes": 16777216,
+  "cases": [
+    {
+      "name": "PING rid=42 nonce=a（TV-11 原样）",
+      "note": "长度前缀 0x15=21=8B 帧头+13B 载荷；含头不含前缀",
+      "hex": "0000001501F000000000002A7B226E6F6E6365223A2261227D",
+      "expect": { "ver": 1, "type": 240, "flags": 0, "rid": 42, "json": { "nonce": "a" } }
+    },
+    {
+      "name": "AUTH 最小体（password）",
+      "encoded_from": {
+        "ver": 1,
+        "type": 1,
+        "flags": 0,
+        "rid": 1,
+        "json": { "proto_version": 1, "method": "password", "username": "alice", "password": "x", "device_id": "d1" }
+      }
+    },
+    {
+      "name": "空载荷 MSG_ACK（最小 JSON {}）",
+      "encoded_from": { "ver": 1, "type": 17, "flags": 0, "rid": 7, "json": {} }
+    },
+    {
+      "name": "二进制 DATA（0x80，载荷非 JSON）",
+      "note": "二进制帧不得按 JSON 解析；载荷是裸字节",
+      "encoded_from": { "ver": 1, "type": 128, "flags": 0, "rid": 3, "raw_hex": "00ff10a3" }
+    }
+  ],
+  "reject": [
+    { "name": "帧头不足 8 字节", "hex": "0000000501000000", "reason": "BAD_FRAME" },
+    { "name": "总长超 16MiB", "declared_total": 16777217, "reason": "FRAME_TOO_LARGE" },
+    { "name": "ver!=1", "hex": "00000009020000000000000100", "reason": "VERSION_MISMATCH" }
+  ]
+}

@@ -1,0 +1,150 @@
+/**
+ * integration.ts:对真实 imtreed 的会话层集成测试(阶段 1 验收)。
+ *
+ * 覆盖:连接协商 → 口令登录 → 建会话(HTTP 控制面)→ 发消息拿 seq →
+ *       同 client_msg_id 重发得 duplicate 同 seq → 断线 → 对端发消息 →
+ *       重连 → 补拉连续无空洞。
+ *
+ * 由 scripts/e2e-core.py 起好后端后以环境变量驱动:
+ *   IMTREE_FRAME=127.0.0.1:28444  IMTREE_HTTP=127.0.0.1:28080  IMTREE_CA=<path>
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+
+import { ImtreeClient } from "../src/client.ts";
+import { NodeTcpTransport } from "../src/transport.ts";
+import { bareUserId } from "../src/user.ts";
+
+const FRAME = process.env.IMTREE_FRAME ?? "127.0.0.1:28444";
+const HTTP = process.env.IMTREE_HTTP ?? "127.0.0.1:28080";
+const CA_PATH = process.env.IMTREE_CA ?? "";
+const caPem = CA_PATH ? new Uint8Array(readFileSync(CA_PATH)) : undefined;
+const caBuf = caPem ? Buffer.from(caPem) : undefined;
+
+const results: Array<{ name: string; ok: boolean; detail?: string }> = [];
+
+function check(name: string, ok: boolean, detail = ""): void {
+  results.push({ name, ok, detail });
+  console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  " + detail : ""}`);
+}
+
+function mkClient(deviceId: string, tag: string): ImtreeClient {
+  const [host, portStr] = FRAME.split(":");
+  return new ImtreeClient({
+    deviceId,
+    ackTimeoutMs: 8000,
+    transport: () => NodeTcpTransport.create({ host: host!, port: Number(portStr), caPem }),
+    onEvent: (ev) => {
+      if (ev.kind === "state") console.log(`    [${tag}] state=${ev.state}`);
+      if (ev.kind === "error") console.log(`    [${tag}] error=${ev.error?.message}`);
+    },
+  });
+}
+
+/** 控制面 HTTP(自签 CA,mTLS 不需要)。 */
+function api(token: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+  const [host, portStr] = HTTP.split(":");
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+    const req = https.request(
+      {
+        host,
+        port: Number(portStr),
+        method,
+        path,
+        ca: caBuf,
+        servername: host,
+        rejectUnauthorized: false,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(payload ? { "Content-Type": "application/json", "Content-Length": String(payload.length) } : {}),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json: any = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            json = text;
+          }
+          resolve({ status: res.statusCode ?? 0, json });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function main(): Promise<void> {
+  const alice = mkClient("int-alice-dev", "alice");
+  const bob = mkClient("int-bob-dev", "bob");
+
+  await alice.connect();
+  const aok = await alice.authPassword("alice", "alicepw");
+  check("AUTH_OK 拿到 access/refresh 与会话参数", Boolean(aok.user_id && aok.access_token && aok.refresh_token),
+    `user=${aok.user_id} hb=${aok.heartbeat_interval}s`);
+
+  await bob.connect();
+  const bok = await bob.authPassword("bob", "bobpw");
+  check("第二设备独立鉴权", Boolean(bok.access_token) && bok.session_id !== aok.session_id);
+
+  const created = await api(aok.access_token!, "POST", "/v1/convs", { type: "p2p", members: ["u-bob"] });
+  const convId = created.json?.conv_id as string;
+  check("控制面建 p2p 会话", created.status === 200 && Boolean(convId), convId);
+
+  const sent: Array<{ seq: number; status: string }> = [];
+  for (let i = 1; i <= 3; i++) sent.push(await alice.sendText(convId, `集成消息 ${i}`));
+  check("连发 3 条各得递增 seq", sent.map((s) => s.seq).join(",") === "1,2,3", JSON.stringify(sent));
+
+  // 幂等:同 client_msg_id 重发 → duplicate 且同 seq
+  const explicitId = globalThis.crypto.randomUUID();
+  const firstId = await alice.sendText(convId, "幂等样本", "text", { clientMsgId: explicitId });
+  const dup = await alice.sendText(convId, "幂等样本", "text", { clientMsgId: explicitId });
+  check("同 client_msg_id 重发 → duplicate 且同 seq", dup.seq === firstId.seq && dup.status === "duplicate",
+    `first=${firstId.seq}/${firstId.status} dup=${dup.seq}/${dup.status}`);
+
+  // 断线:alice 关连接,bob 继续发
+  alice.close();
+  await new Promise((r) => setTimeout(r, 150));
+  const b1 = await bob.sendText(convId, "bob 离线期间 1");
+  const b2 = await bob.sendText(convId, "bob 离线期间 2");
+  check("对端在 alice 断线期间继续发消息", b1.seq > firstId.seq && b2.seq === b1.seq + 1, `${b1.seq},${b2.seq}`);
+
+  // 重连 + 补拉
+  await alice.connect();
+  await alice.authPassword("alice", "alicepw");
+  const pulled = await alice.pull(convId, 0);
+  const seqs = pulled.messages.map((m) => m.seq);
+  const expected = Array.from({ length: b2.seq }, (_, i) => i + 1);
+  check("重连补拉拿到全部消息且连续", seqs.join(",") === expected.join(","), seqs.join(","));
+  check("补拉后游标 = max_seq", alice.store.getConv(convId)?.cursor === b2.seq, String(alice.store.getConv(convId)?.cursor));
+  const bobMsg = pulled.messages.find((m) => m.seq === b1.seq);
+  check("消息正文/发送者落库正确(principal 归一后 = u-bob)",
+    bobMsg?.body === "bob 离线期间 1" && bareUserId(bobMsg?.sender_id) === "u-bob", JSON.stringify(bobMsg));
+  check("重发的幂等样本只落一条", pulled.messages.filter((m) => m.seq === firstId.seq).length === 1);
+
+  // 增量补拉:再拉一次不应重复插入
+  const again = await alice.pull(convId, b2.seq);
+  check("since=max_seq 增量补拉为空", again.messages.length === 0, `got=${again.messages.length}`);
+
+  alice.close();
+  bob.close();
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n总计 ${results.length} 项,失败 ${failed.length} 项`);
+  for (const f of failed) console.log("  FAIL:", f.name, f.detail ?? "");
+  process.exit(failed.length === 0 ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error("集成测试异常:", e);
+  process.exit(2);
+});

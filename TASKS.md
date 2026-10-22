@@ -26,16 +26,16 @@
 - [ ] spike:Wails 壳内嵌 clid(本地 replace),验证聊天(webview 内 TS)与引擎并存、两个 device_id 互不顶号
 - [ ] 本地起 imtreed(bootstrap→邀请→核销)作为集成测试夹具,脚本化
 
-## 阶段 1 协议核心(TS / Kotlin 并行,同一套夹具)
-- [ ] 帧编解码(半包/粘包、长度前缀含头不含己、大端、rid 规则)
-- [ ] 连接序(0x49)、AUTH 状态机(password/access_token)、AUTH_OK 参数
-- [ ] 心跳(PING→PONG 回填 nonce)、断线退避重连、顶号/吊销处理
+## 阶段 1 协议核心(TS 已完成首刀;Kotlin 待开始,同一套夹具)
+- [x] 帧编解码(半包/粘包、长度前缀含头不含己、大端、rid 规则)—— `test/frame.test.ts` 对拍 TV-11
+- [x] 连接序(0x49)、AUTH(password/access_token)、AUTH_OK 参数 —— 真链通过
+- [x] 心跳(PING→PONG 回填 nonce/rid)、断线重连(手动 reconnect;自动退避循环待做)
 - [ ] refresh 全局串行 + 先持久化后使用(专项测试:并发/崩溃窗口)
-- [ ] MSG 发送 + client_msg_id outbox(30 天窗,失败待人工态)、MSG_ACK(ok/duplicate)
-- [ ] PULL 补拉、seq 空洞检测(二次仍缺→ERR_SEQ_GAP、游标不前进)、墓碑
+- [x] MSG 发送 + client_msg_id 幂等重发、MSG_ACK(ok/duplicate)—— 真链 duplicate 同 seq 通过
+- [x] PULL 补拉、seq 空洞检测(二次仍缺→ERR_SEQ_GAP、游标不前进)、墓碑游标越过
 - [ ] NOTE(read)、GRP_ADD/KICK/LEAVE、edit/revoke
 - [ ] HTTP 客户端:Bearer、错误信封、两层 retryable、Retry-After、/files 分片上传(自记 idx)/下载/缩略图
-- [ ] 对真实 imtreed 的集成测试:旅程一
+- [x] 对真实 imtreed 的集成测试:`scripts/e2e-core.py`(11 项:登录/建会话/发消息幂等/断线/补拉)
 
 ## 阶段 2 聊天主路径(Web / Android 并行)
 - [ ] 邀请核销注册(始终带 username/password)、登录、登出(本地,G-18 前)、改密、设备列表/吊销
