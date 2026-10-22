@@ -12,7 +12,8 @@
 - [x] G-10/G-11/G-13/G-19 文档口径;G-12 OPEN-QUESTIONS 已随快照同步
 - [x] G-14 撤回授权(含真实安全缺口修复)/ G-16 注册流程 / G-17 用户名唯一
 - [x] G-20 自助 L1;E-1~E-5、E-7、E-8 引擎改造
-- [ ] 向后端追的 4 条(新发现):投递帧 rid 应用 rid=0;`updated_ts` 秒精度导致同秒排序退化;`Map` 不能指定端口;schema.sql 注释与 UNIQUE 矛盾
+- [ ] 向后端追的 3 条(新发现):投递帧 rid 应用 rid=0;`Map` 不能指定端口;schema.sql 注释与 UNIQUE 矛盾
+  (原第 2 条 `updated_ts` 秒精度:前端本地按 msg_ts 排序即可覆盖,判定不追,见 VERIFY)
 
 ## 阶段 0 契约与 spike
 - [x] 后端 docs 快照更新到 0e7aa27(含 OPEN-QUESTIONS/BACKEND-GAPS/MODULES 等)(`交付说明.md` 提交号同步),并补入 OPEN-QUESTIONS.md(G-12)
