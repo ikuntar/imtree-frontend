@@ -29,15 +29,15 @@
 - [ ] 核对候选依赖(`@noble/hashes` 吞吐、二维码库、Playwright)的可用性
 
 ## M1 核心补齐
-- [ ] WebSocketTransport(浏览器 + Node)
-- [ ] HTTP 客户端:Bearer、错误信封、两层 retryable、`Retry-After`、401 触发续期;覆盖 `/v1/*`、`/files/*`
+- [x] WebSocketTransport(浏览器 + Node)
+- [x] HTTP 客户端:Bearer、错误信封、两层 retryable、`Retry-After`、401 触发续期;`/v1/*` 自助面已覆盖(`/files/*` 分片待 M3)
 - [ ] IndexedDB:内存热缓存 + 按会话增量写穿;凭证库;**发送队列持久化**
-- [ ] 更新感知存储:同 seq 且 `head.edited_at` 更大 → 覆盖;撤回墓碑 → 覆盖(现仓会丢弃补拉带回的已编辑正文)
-- [ ] 会话同步服务:`/v1/convs` 合并、本地排序、未读、用户名目录缓存
+- [x] 更新感知存储:同 seq 且 `head.edited_at` 更大 → 覆盖;墓碑 → 覆盖且不许旧正文复活
+- [x] 会话同步服务:`/v1/convs` 分页合并、本地排序、未读、用户名目录缓存
 - [ ] 续期策略(按 S3 结论)
 - [ ] `ChatService` 门面(状态订阅 + 命令)
 - [ ] AUTH 带 `client_caps.device_name`
-- [ ] 单测 + 真链集成扩充
+- [x] 单测 44 项(新增 http/convs/存储更新语义);真链集成待随门面扩充
 
 ## M2 Web 聊天主路径
 - [ ] 布局草图 2–3 案,由你一句话选定

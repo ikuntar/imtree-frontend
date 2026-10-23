@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, fsyncSync, openSync
 import { dirname } from "node:path";
 
 import { MemoryStore } from "./store.ts";
-import type { ConvState, Store, StoreSnapshot, StoredMessage } from "./store.ts";
+import type { ConvMeta, ConvState, Store, StoreSnapshot, StoredMessage } from "./store.ts";
 
 export class FileBackedStore implements Store {
   private inner: MemoryStore;
@@ -59,6 +59,19 @@ export class FileBackedStore implements Store {
 
   convOrder(): string[] {
     return this.inner.convOrder();
+  }
+
+  getMeta(convId: string): ConvMeta | undefined {
+    return this.inner.getMeta(convId);
+  }
+
+  putMeta(meta: ConvMeta): void {
+    this.inner.putMeta(meta);
+    this.scheduleFlush();
+  }
+
+  allMeta(): ConvMeta[] {
+    return this.inner.allMeta();
   }
 
   snapshot(): StoreSnapshot {

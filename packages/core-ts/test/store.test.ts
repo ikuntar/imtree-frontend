@@ -75,6 +75,34 @@ test("快照往返:恢复后消息/游标一致", () => {
   assert.deepEqual(s2.messages("c1").map((x) => x.body), ["五", "六"]);
 });
 
+test("补拉带回的已编辑正文(kind 仍为 text,edited_at 更新)必须覆盖本地旧正文", () => {
+  const s = new MemoryStore();
+  s.putMessages("c1", [m(1, "原文", { head: {} })]);
+  // 补拉结果:后端把编辑后的正文放在同一 seq 上,kind 还是 text
+  s.putMessages("c1", [m(1, "改后", { head: { edited_at: 1792660000000, edit_count: 1 } })]);
+  const rows = s.messages("c1");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.body, "改后", "旧实现会丢弃被编辑的正文");
+  assert.equal((rows[0]!.head as Record<string, unknown>).edited_at, 1792660000000);
+});
+
+test("edited_at 更旧的重复行不得覆盖本地较新正文", () => {
+  const s = new MemoryStore();
+  s.putMessages("c1", [m(1, "第二版", { head: { edited_at: 200 } })]);
+  s.putMessages("c1", [m(1, "第一版", { head: { edited_at: 100 } })]);
+  assert.equal(s.messages("c1")[0]!.body, "第二版");
+});
+
+test("墓碑是终态:之后到达的旧正文不得让消息复活", () => {
+  const s = new MemoryStore();
+  s.putMessages("c1", [m(1, "秘密")]);
+  s.putMessages("c1", [{ conv_id: "c1", seq: 1, kind: "revoke", tombstone: true }]);
+  s.putMessages("c1", [m(1, "秘密")]); // 迟到的旧行
+  const row = s.messages("c1")[0]!;
+  assert.equal(row.kind, "revoke");
+  assert.equal(row.body, undefined, "撤回后不许旧正文复活");
+});
+
 test("落盘存储在重启后仍保有消息与游标(原子写)", () => {
   const dir = mkdtempSync(join(tmpdir(), "imtree-store-"));
   const file = join(dir, "chat.json");

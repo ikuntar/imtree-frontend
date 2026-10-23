@@ -1,0 +1,325 @@
+/**
+ * http.ts:HTTP 客户端(/v1/*、/files/*)。
+ *
+ * 硬规矩(API §0.2/§0.3、ERRORS.md):
+ *  - 只认 `Authorization: Bearer <access>`;不带 Cookie、不走 query(浏览器带不了头的场景
+ *    一律 fetch 成 Blob,见 DESIGN §3-4);
+ *  - 错误信封 `{ "error": { code, message, retryable, ...附加字段 } }`,附加字段平铺在
+ *    error 内(不是嵌套 extra);
+ *  - 两层 retryable 互不约束:**HTTP 层看信封的 `retryable` + `Retry-After`**,
+ *    不得因 5xx 自动重试(信封缺失/非 JSON 一律 fail_human);
+ *  - 401 = access 过期/无效:交给 onUnauthorized 续期一次并重试,再失败即抛出
+ *    (调用方按 errors.ts 的 action 决定 refresh / relogin)。
+ *
+ * 表驱动的重试策略来自 errors.ts(与 conformance/errors.json 对拍)。
+ */
+
+import { HTTP_ERRORS, policyFor } from "./errors.ts";
+import type { ErrPolicy } from "./errors.ts";
+
+export interface HttpErrorInit {
+  code: string;
+  message: string;
+  status: number;
+  retryable: boolean;
+  afterMs?: number;
+  /** 信封内的附加字段(bad_chunks/expected_sha256/…)。 */
+  extra?: Record<string, unknown>;
+}
+
+export class HttpError extends Error {
+  code: string;
+  status: number;
+  retryable: boolean;
+  afterMs?: number;
+  extra: Record<string, unknown>;
+
+  constructor(init: HttpErrorInit) {
+    super(init.message);
+    this.name = "HttpError";
+    this.code = init.code;
+    this.status = init.status;
+    this.retryable = init.retryable;
+    if (init.afterMs !== undefined) this.afterMs = init.afterMs;
+    this.extra = init.extra ?? {};
+  }
+
+  /** 该错误应对应的客户端动作(表驱动)。 */
+  get policy(): ErrPolicy {
+    return policyFor(this.code, "http");
+  }
+}
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface HttpOptions {
+  /** 形如 `https://host:8443`(不带尾斜杠)。 */
+  baseUrl: string;
+  /** 取当前 access;401 时先尝试续期再重取。 */
+  accessToken: () => string | undefined;
+  /** 401 时调用一次:续期 + 返回新 access(失败返回 undefined → 直接抛出)。 */
+  onUnauthorized?: () => Promise<string | undefined>;
+  /** 注入 fetch(测试用;浏览器/Node 默认 globalThis.fetch)。 */
+  fetchImpl?: FetchLike;
+  /** 单请求最大尝试次数(含首次),默认 3;仅对 retryable 生效。 */
+  maxAttempts?: number;
+  /** 退避上限(毫秒),默认 8000。 */
+  maxBackoffMs?: number;
+  /** 默认超时(毫秒),默认 30000。 */
+  timeoutMs?: number;
+}
+
+export interface RequestOptions {
+  /** 超时覆盖(毫秒);下载/上传用。 */
+  timeoutMs?: number;
+  /** 期望响应是二进制(下载/缩略图)时传 true:返回 Response 由调用方读取。 */
+  raw?: boolean;
+  /** 放弃内置重试(调用方自己编排,如分片上传)。 */
+  noRetry?: boolean;
+}
+
+export class ImtreeHttp {
+  private opts: HttpOptions;
+  private fetchImpl: FetchLike;
+
+  constructor(opts: HttpOptions) {
+    this.opts = opts;
+    this.fetchImpl = opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+  }
+
+  get baseUrl(): string {
+    return this.opts.baseUrl.replace(/\/+$/, "");
+  }
+
+  /** JSON 请求:成功返回解析后的对象(204/空体返回 undefined)。 */
+  async request<T = Record<string, unknown>>(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts: RequestOptions = {},
+  ): Promise<T> {
+    const res = await this.send(method, path, body, opts);
+    if (opts.raw) return res as unknown as T;
+    const text = await res.text();
+    if (!text) return undefined as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new HttpError({
+        code: "ERR_BAD_REQUEST",
+        message: `响应不是合法 JSON:${text.slice(0, 120)}`,
+        status: res.status,
+        retryable: false,
+      });
+    }
+  }
+
+  /** 二进制请求(下载/缩略图):返回 Response,调用方读 stream/arrayBuffer。 */
+  async rawRequest(method: string, path: string, body?: unknown, opts: RequestOptions = {}): Promise<Response> {
+    return (await this.send(method, path, body, { ...opts, raw: true })) as Response;
+  }
+
+  get<T = Record<string, unknown>>(path: string, opts: RequestOptions = {}): Promise<T> {
+    return this.request<T>("GET", path, undefined, opts);
+  }
+
+  post<T = Record<string, unknown>>(path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
+    return this.request<T>("POST", path, body ?? {}, opts);
+  }
+
+  del<T = Record<string, unknown>>(path: string, opts: RequestOptions = {}): Promise<T> {
+    return this.request<T>("DELETE", path, undefined, opts);
+  }
+
+  // ---------------------------------------------------------------- 端点便捷封装
+
+  /** GET /v1/me(当前身份;device_id = access 所属设备)。 */
+  me(): Promise<{ user_id: string; name: string; role: string; device_id: string }> {
+    return this.get("/v1/me");
+  }
+
+  /** GET /v1/convs(服务端分页序 = updated_ts DESC;本地排序另算,见 store.convOrder)。 */
+  convs(limit = 100, offset = 0): Promise<{
+    convs: Array<{
+      conv_id: string;
+      type: string;
+      name: string;
+      members: string[];
+      members_read: Record<string, number>;
+      max_seq: number;
+      last_read_seq: number;
+      updated_ts: number;
+    }>;
+    has_more: boolean;
+  }> {
+    return this.get(`/v1/convs?limit=${limit}&offset=${offset}`);
+  }
+
+  /** POST /v1/convs(p2p 同两人幂等)。 */
+  createConv(
+    type: "p2p" | "grp",
+    members: string[],
+  ): Promise<{ conv_id: string; type: string; created: boolean }> {
+    return this.post("/v1/convs", { type, members });
+  }
+
+  /** POST /v1/convs/{id}/name(仅群 owner/群 admin)。 */
+  renameConv(convId: string, name: string): Promise<{ status?: string }> {
+    return this.post(`/v1/convs/${encodeURIComponent(convId)}/name`, { name });
+  }
+
+  /** GET /v1/users(二选一:q 模糊 或 ids 批量)。 */
+  users(query: { q: string } | { ids: string[] }): Promise<{ users: Array<{ user_id: string; name: string }> }> {
+    const qs =
+      "q" in query
+        ? `q=${encodeURIComponent(query.q)}`
+        : `ids=${encodeURIComponent(query.ids.join(","))}`;
+    return this.get(`/v1/users?${qs}`);
+  }
+
+  /** GET /v1/devices(注意 last_seen 是**秒**)。 */
+  devices(): Promise<{ devices: Array<{ device_id: string; ua: string; last_seen: number; created_at?: number }> }> {
+    return this.get("/v1/devices");
+  }
+
+  revokeDevice(deviceId: string): Promise<Record<string, unknown>> {
+    return this.del(`/v1/devices/${encodeURIComponent(deviceId)}`);
+  }
+
+  /** POST /v1/logout(只作废当前会话)。 */
+  logout(): Promise<{ status: string }> {
+    return this.post("/v1/logout");
+  }
+
+  /** POST /v1/password(改密:服务端会让其它设备失效)。 */
+  changePassword(oldPassword: string, newPassword: string): Promise<Record<string, unknown>> {
+    return this.post("/v1/password", { old_password: oldPassword, new_password: newPassword });
+  }
+
+  /** POST /v1/invites/redeem(免鉴权;纯核销会因 FK 缺失失败,始终带用户名口令)。 */
+  redeemInvite(code: string, username: string, password: string): Promise<Record<string, unknown>> {
+    return this.request("POST", "/v1/invites/redeem", { code, username, password }, { noRetry: true });
+  }
+
+  // ---------------------------------------------------------------- 内部
+
+  private async send(
+    method: string,
+    path: string,
+    body: unknown,
+    opts: RequestOptions,
+  ): Promise<Response> {
+    const maxAttempts = opts.noRetry ? 1 : this.opts.maxAttempts ?? 3;
+    const timeoutMs = opts.timeoutMs ?? this.opts.timeoutMs ?? 30000;
+    let renewed = false;
+    let attempt = 0;
+
+    for (;;) {
+      attempt++;
+      const token = this.opts.accessToken();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      let payload: string | undefined;
+      let bodyInit: BodyInit | undefined;
+      if (body instanceof Uint8Array || body instanceof Blob) {
+        bodyInit = body as unknown as BodyInit; // 分片上传直接传字节
+      } else if (body !== undefined) {
+        payload = JSON.stringify(body);
+        bodyInit = payload;
+        headers["Content-Type"] = "application/json; charset=utf-8";
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let res: Response;
+      try {
+        res = await this.fetchImpl(this.baseUrl + path, {
+          method,
+          headers,
+          body: bodyInit,
+          signal: controller.signal,
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        // 网络层错误:不算 5xx,按可重试处理(断网/超时)
+        if (attempt >= maxAttempts) throw new Error(`HTTP 请求失败(${method} ${path}):${(e as Error).message}`);
+        await sleep(backoffMs(attempt, undefined, this.opts.maxBackoffMs));
+        continue;
+      }
+      clearTimeout(timer);
+
+      if (res.ok) return res;
+
+      const err = await this.toHttpError(res);
+      // 401:续期一次(access 2h 到期是常态,不是错误)
+      if (res.status === 401 && !renewed && this.opts.onUnauthorized) {
+        renewed = true;
+        const fresh = await this.opts.onUnauthorized();
+        if (fresh) continue;
+      }
+      const retryable = err.retryable && attempt < maxAttempts;
+      if (!retryable) throw err;
+      await sleep(backoffMs(attempt, err, this.opts.maxBackoffMs));
+    }
+  }
+
+  /** 解析错误信封;非信封响应(5xx 纯文本等)按 fail_human 处理。 */
+  private async toHttpError(res: Response): Promise<HttpError> {
+    const status = res.status;
+    const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
+    let text = "";
+    try {
+      text = await res.text();
+    } catch {
+      /* 空体 */
+    }
+    let envelope: Record<string, unknown> | undefined;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: Record<string, unknown> };
+        if (parsed && typeof parsed === "object") envelope = parsed.error;
+      } catch {
+        /* 非 JSON:见下 */
+      }
+    }
+    if (!envelope || typeof envelope.code !== "string") {
+      return new HttpError({
+        code: status === 401 ? "ERR_NOT_AUTHENTICATED" : "ERR_INTERNAL",
+        message: `HTTP ${status}${text ? `:${text.slice(0, 160)}` : ""}`,
+        status,
+        // 5xx/非信封一律不自动重试(ERRORS.md 硬规矩)
+        retryable: false,
+        afterMs: retryAfter,
+      });
+    }
+    const { code, message, retryable, ...extra } = envelope;
+    const policy = HTTP_ERRORS[String(code)];
+    return new HttpError({
+      code: String(code),
+      message: String(message ?? code),
+      status,
+      // 信封声明优先;信封没写时按码表兜底
+      retryable: typeof retryable === "boolean" ? retryable : Boolean(policy?.retryable),
+      afterMs: retryAfter,
+      extra,
+    });
+  }
+}
+
+/** Retry-After 支持秒数(HTTP 规范)与 HTTP 日期。 */
+export function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const secs = Number(value);
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const at = Date.parse(value);
+  if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+  return undefined;
+}
+
+function backoffMs(attempt: number, err: HttpError | undefined, capMs = 8000): number {
+  if (err?.afterMs !== undefined) return Math.max(0, err.afterMs);
+  return Math.min(capMs, 300 * 2 ** Math.max(0, attempt - 1));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
