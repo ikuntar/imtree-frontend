@@ -28,8 +28,19 @@ export interface OutboxEntry {
   reject: (e: Error) => void;
 }
 
+/** 可持久化的队列条目(不含 Promise;用于刷新页面/重启后继续补发)。 */
+export interface PersistedOutboxEntry {
+  clientMsgId: string;
+  convId: string;
+  kind: string;
+  body: string;
+  attempts: number;
+}
+
 export class Outbox {
   private items: OutboxEntry[] = [];
+  /** 队列变更回调(宿主接持久化:一有入队/出队就把队列写到 IndexedDB)。 */
+  onChange: ((entries: PersistedOutboxEntry[]) => void) | undefined;
 
   /** 入队并返回"发送结果"的 Promise(调用方 await 即可,不必关心重连)。 */
   add(convId: string, body: string, kind = "text", clientMsgId?: string): Promise<SendOutcome> {
@@ -45,7 +56,44 @@ export class Outbox {
         resolve,
         reject,
       });
+      this.notify();
     });
+  }
+
+  /**
+   * 从持久化条目恢复队列(同 client_msg_id 重发是唯一合法重试路径)。
+   * 返回的 Promise 由调用方决定是否等待;恢复项与原条目无差别。
+   */
+  restore(entries: PersistedOutboxEntry[]): Promise<SendOutcome>[] {
+    const out: Promise<SendOutcome>[] = [];
+    for (const e of entries) {
+      const p = this.add(e.convId, e.body, e.kind, e.clientMsgId);
+      const mine = this.items.find((x) => x.clientMsgId === e.clientMsgId);
+      if (mine) mine.attempts = e.attempts;
+      out.push(p);
+    }
+    return out;
+  }
+
+  /** 当前待发/在途条目的持久化形态。 */
+  persisted(): PersistedOutboxEntry[] {
+    return this.items
+      .filter((e) => e.status === "queued" || e.status === "sending")
+      .map((e) => ({
+        clientMsgId: e.clientMsgId,
+        convId: e.convId,
+        kind: e.kind,
+        body: e.body,
+        attempts: e.attempts,
+      }));
+  }
+
+  private notify(): void {
+    try {
+      this.onChange?.(this.persisted());
+    } catch {
+      /* 持久化失败不能影响发送 */
+    }
   }
 
   /** 取下一条待发(标记 sending);没有则返回 undefined。 */
@@ -60,18 +108,21 @@ export class Outbox {
     if (e.status === "sending" || e.status === "queued") {
       e.attempts++;
       e.status = "queued";
+      this.notify();
     }
   }
 
   ack(e: OutboxEntry, out: SendOutcome): void {
     e.status = "acked";
     this.remove(e);
+    this.notify();
     e.resolve(out);
   }
 
   fail(e: OutboxEntry, err: Error): void {
     e.status = "failed";
     this.remove(e);
+    this.notify();
     e.reject(err);
   }
 
@@ -102,5 +153,6 @@ export class Outbox {
       this.remove(e);
       e.reject(err);
     }
+    this.notify();
   }
 }
