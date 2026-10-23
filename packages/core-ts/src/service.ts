@@ -1,0 +1,399 @@
+/**
+ * service.ts:ChatService 门面(M1-⑥⑦)——界面只跟它打交道,不碰帧/rid/seq。
+ *
+ * 它把这几件东西装成一个状态机:
+ *   ImtreeClient(帧面:AUTH/心跳/补拉/outbox/重连)
+ * + ImtreeHttp(HTTP 面:/v1 自助面)
+ * + PersistentStore(写穿持久)+ KvCredentials(凭证)
+ * + ConvDirectory(会话列表/用户名目录)
+ * + 续期策略(S3 实测结论:提前重连 + refresh 轮换;HTTP 401 兜底同一路径)
+ *
+ * 对界面只暴露「状态 + 命令」:
+ *   订阅 subscribe(fn) / 状态 state / 会话 listConvs() / 消息 messages(conv)
+ *   命令 login / openConv / sendText / markRead / edit / revoke / createP2P / createGroup / renameGroup
+ */
+
+import { ImtreeClient } from "./client.ts";
+import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
+import { ImtreeHttp } from "./http.ts";
+import type { FetchLike } from "./http.ts";
+import { ConvDirectory } from "./convs.ts";
+import type { ConvListItem } from "./convs.ts";
+import { PersistentStore } from "./store-persist.ts";
+import { KvCredentials } from "./credentials.ts";
+import { OutboxPersistence } from "./outbox-persist.ts";
+import type { ConvMeta, StoredMessage } from "./store.ts";
+import type { KvBackend } from "./kv.ts";
+import type { Transport } from "./transport.ts";
+import { bareUserId } from "./user.ts";
+
+export interface ChatServiceOptions {
+  /** 造传输(每次重连都调用一次)。 */
+  transport: () => Promise<Transport>;
+  /** HTTP 基址,如 `https://127.0.0.1:8443`。 */
+  httpBaseUrl: string;
+  deviceId: string;
+  /** 持久化后端(Web=IdbKv;Node/测试=MemoryKv)。 */
+  kv: KvBackend;
+  /** 可读设备名(AUTH 的 client_caps.device_name;后端 #7 落地后写进 devices.ua)。 */
+  deviceName?: string;
+  /** 提前多久续期(毫秒),默认 5 分钟。 */
+  renewLeadMs?: number;
+  /** 续期后等待重新上线的最长时间(毫秒),默认 20s。 */
+  renewTimeoutMs?: number;
+  pageSize?: number;
+  fetchImpl?: FetchLike;
+  /** 事件回调(等价于 subscribe,宿主可任选一种)。 */
+  onEvent?: (ev: ServiceEvent) => void;
+}
+
+export type ServiceEvent =
+  | { kind: "state"; state: ClientState }
+  | { kind: "message"; convId: string; message: StoredMessage }
+  | { kind: "convs"; items: ConvListItem[]; names: Record<string, string> }
+  | { kind: "renewed"; expiresAt: string }
+  | { kind: "error"; error: Error };
+
+export interface SelfIdentity {
+  userId: string;
+  name: string;
+  role: string;
+  deviceId: string;
+}
+
+export class ChatService {
+  readonly client: ImtreeClient;
+  readonly http: ImtreeHttp;
+  readonly convs: ConvDirectory;
+  readonly store: PersistentStore;
+  private opts: ChatServiceOptions;
+  private creds: KvCredentials;
+  private outboxPersistence: OutboxPersistence;
+  private listeners = new Set<(ev: ServiceEvent) => void>();
+  private renewTimer: ReturnType<typeof setTimeout> | null = null;
+  private renewing: Promise<void> | null = null;
+  private onlineWaiters: Array<() => void> = [];
+  private started = false;
+  self: SelfIdentity | undefined;
+
+  private constructor(opts: ChatServiceOptions, store: PersistentStore) {
+    this.opts = opts;
+    this.store = store;
+    this.creds = new KvCredentials(opts.kv);
+    this.outboxPersistence = new OutboxPersistence(opts.kv);
+
+    this.client = new ImtreeClient({
+      deviceId: opts.deviceId,
+      deviceName: opts.deviceName,
+      transport: opts.transport,
+      store,
+      credentials: this.creds,
+      onEvent: (ev) => this.onClientEvent(ev),
+    });
+    this.http = new ImtreeHttp({
+      baseUrl: opts.httpBaseUrl,
+      accessToken: () => this.client.auth?.access_token,
+      onUnauthorized: () => this.renewByHttp(),
+      fetchImpl: opts.fetchImpl,
+    });
+    this.convs = new ConvDirectory({ http: this.http, store, pageSize: opts.pageSize });
+  }
+
+  /** 打开服务:先载入本地库(离线也有内容),再把上次没发完的队列接回去。 */
+  static async open(opts: ChatServiceOptions): Promise<ChatService> {
+    const store = await PersistentStore.open(opts.kv);
+    const svc = new ChatService(opts, store);
+    svc.outboxPersistence.attach(svc.client.outbox);
+    await svc.outboxPersistence.restore(svc.client.outbox);
+    return svc;
+  }
+
+  // ---------------------------------------------------------------- 状态订阅
+
+  subscribe(fn: (ev: ServiceEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  get connectionState(): ClientState {
+    return this.client.currentState;
+  }
+
+  get online(): boolean {
+    return this.client.currentState === "online";
+  }
+
+  /** 待发送条数(界面"发送中"角标用)。 */
+  get pendingSends(): number {
+    return this.client.outbox.pending;
+  }
+
+  private emit(ev: ServiceEvent): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(ev);
+      } catch {
+        /* 宿主回调异常不影响服务 */
+      }
+    }
+    try {
+      this.opts.onEvent?.(ev);
+    } catch {
+      /* 同上 */
+    }
+  }
+
+  private onClientEvent(ev: ClientEvent): void {
+    if (ev.kind === "state") {
+      this.emit({ kind: "state", state: ev.state! });
+      if (ev.state === "online") this.wakeOnlineWaiters();
+      if (ev.state === "auth_failed" || ev.state === "closed") this.clearRenewTimer();
+      return;
+    }
+    if (ev.kind === "message" && ev.convId && ev.message) {
+      this.emit({ kind: "message", convId: ev.convId, message: ev.message });
+      return;
+    }
+    if (ev.kind === "error" && ev.error) {
+      this.emit({ kind: "error", error: ev.error });
+    }
+  }
+
+  // ---------------------------------------------------------------- 登录 / 启动
+
+  /**
+   * 启动(带自动重连的主循环),首次鉴权按下述优先级:
+   * 已存 refresh → 用它;否则用给定的用户名口令。
+   */
+  async start(auth: { username?: string; password?: string } = {}): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    void this.client.start(auth).catch((e: unknown) => {
+      this.emit({ kind: "error", error: e instanceof Error ? e : new Error(String(e)) });
+    });
+    await this.waitOnline();
+    await this.bootstrap();
+  }
+
+  /** 只登录一次(不挂重连循环;测试/一次性脚本用)。 */
+  async login(username: string, password: string): Promise<AuthOk> {
+    await this.client.connect();
+    const ok = await this.client.authPassword(username, password);
+    await this.bootstrap();
+    return ok;
+  }
+
+  /** 已登录时拉齐身份 + 会话列表(幂等)。 */
+  async bootstrap(): Promise<void> {
+    const auth = this.client.auth;
+    if (!auth) return;
+    try {
+      const me = await this.http.me();
+      this.self = {
+        userId: bareUserId(me.user_id),
+        name: me.name,
+        role: me.role,
+        deviceId: me.device_id,
+      };
+      this.convs.selfId = this.self.userId;
+    } catch (e) {
+      this.emit({ kind: "error", error: e instanceof Error ? e : new Error(String(e)) });
+    }
+    this.scheduleRenewal(auth);
+    await this.refreshConvs();
+  }
+
+  // ---------------------------------------------------------------- 会话
+
+  /** 重拉会话列表(打开列表/重连后调用;服务端不推会话事件)。 */
+  async refreshConvs(): Promise<ConvListItem[]> {
+    await this.convs.sync();
+    const names = await this.convs.resolveConvMembers();
+    const items = this.convs.list();
+    this.emit({ kind: "convs", items, names });
+    return items;
+  }
+
+  listConvs(): ConvListItem[] {
+    return this.convs.list();
+  }
+
+  /** 打开会话:从本地游标补拉到最新,返回本地全部消息。 */
+  async openConv(convId: string): Promise<StoredMessage[]> {
+    const state = this.store.getConv(convId);
+    const since = state?.cursor ?? 0;
+    try {
+      await this.client.pull(convId, since);
+    } catch (e) {
+      this.emit({ kind: "error", error: e instanceof Error ? e : new Error(String(e)) });
+    }
+    return this.store.messages(convId);
+  }
+
+  messages(convId: string): StoredMessage[] {
+    return this.store.messages(convId);
+  }
+
+  // ---------------------------------------------------------------- 命令
+
+  sendText(convId: string, body: string): Promise<SendResult> {
+    return this.client.sendText(convId, body);
+  }
+
+  async markRead(convId: string, seq: number): Promise<void> {
+    await this.client.markRead(convId, seq);
+    const meta = this.store.getMeta(convId);
+    if (meta) {
+      meta.members_read[this.self?.userId ?? ""] = seq;
+      this.store.putMeta(meta);
+    }
+  }
+
+  async edit(convId: string, seq: number, body: string): Promise<void> {
+    await this.client.editMessage(convId, seq, body);
+  }
+
+  async revoke(convId: string, seq: number): Promise<void> {
+    await this.client.revokeMessage(convId, seq);
+  }
+
+  /** 新建/复用 p2p 会话(同两人幂等),成功后刷新列表。 */
+  async createP2P(peerUserId: string): Promise<string> {
+    const r = await this.http.createConv("p2p", [bareUserId(peerUserId)]);
+    await this.refreshConvs();
+    return r.conv_id;
+  }
+
+  async createGroup(members: string[], name?: string): Promise<string> {
+    const r = await this.http.createConv("grp", members.map(bareUserId));
+    if (name) await this.http.renameConv(r.conv_id, name);
+    await this.refreshConvs();
+    return r.conv_id;
+  }
+
+  async renameGroup(convId: string, name: string): Promise<void> {
+    await this.http.renameConv(convId, name);
+    await this.refreshConvs();
+  }
+
+  async groupAdd(convId: string, members: string[]): Promise<void> {
+    await this.client.groupAdd(convId, members.map(bareUserId));
+    await this.refreshConvs();
+  }
+
+  async groupKick(convId: string, userId: string): Promise<void> {
+    await this.client.groupKick(convId, bareUserId(userId));
+    await this.refreshConvs();
+  }
+
+  async groupLeave(convId: string): Promise<void> {
+    await this.client.groupLeave(convId);
+    await this.refreshConvs();
+  }
+
+  /** 找人(按名字模糊);结果进用户名目录缓存。 */
+  async searchUsers(q: string): Promise<Array<{ userId: string; name: string }>> {
+    const res = await this.http.users({ q });
+    const out = (res.users ?? []).map((u) => ({ userId: bareUserId(u.user_id), name: u.name }));
+    await this.convs.resolveNames(out.map((u) => u.userId));
+    return out;
+  }
+
+  convMeta(convId: string): ConvMeta | undefined {
+    return this.store.getMeta(convId);
+  }
+
+  userName(userId: string): string | undefined {
+    return this.convs.nameOf(userId);
+  }
+
+  // ---------------------------------------------------------------- 续期(S3 结论)
+
+  /**
+   * 计划内续期:access 到期前 `renewLeadMs` 主动重连,重连的 AUTH 用 refresh 轮换。
+   *
+   * 为什么重连而不是原地续期:后端对已鉴权连接再发 AUTH 回 `ERR_PROTOCOL_STATE`;
+   * S3 实测确认顶号窗口安全(旧连接先收到在飞消息的 ACK,再收 ERR_SESSION_SUPERSEDED),
+   * 所以"提前主动重连"是当前最干净的方案,且不丢消息。
+   */
+  private scheduleRenewal(auth: AuthOk): void {
+    this.clearRenewTimer();
+    const expMs = Date.parse(auth.expires_at);
+    if (!Number.isFinite(expMs)) return;
+    const lead = this.opts.renewLeadMs ?? 5 * 60 * 1000;
+    const delay = Math.max(5_000, expMs - Date.now() - lead);
+    this.renewTimer = setTimeout(() => {
+      void this.renew("access 到期前主动续期").catch(() => {});
+    }, delay);
+  }
+
+  private clearRenewTimer(): void {
+    if (this.renewTimer) clearTimeout(this.renewTimer);
+    this.renewTimer = null;
+  }
+
+  /** 主动续期(single-flight):重连 → 重新 AUTH(refresh 轮换)→ 重新上线。 */
+  async renew(reason: string): Promise<void> {
+    if (this.renewing) return this.renewing;
+    this.renewing = (async () => {
+      if (!this.online) return; // 离线时由 start() 的退避循环自己接上
+      if (!this.started) {
+        // 单次登录模式(login 而非 start):没有重连循环,自己换一条连接
+        this.client.close();
+        await this.client.connect();
+        await this.client.authenticate();
+      } else {
+        this.client.reconnect(reason);
+        await this.waitOnline(this.opts.renewTimeoutMs ?? 20_000);
+      }
+      const auth = this.client.auth;
+      if (auth) {
+        this.scheduleRenewal(auth);
+        this.emit({ kind: "renewed", expiresAt: auth.expires_at });
+      }
+    })().finally(() => {
+      this.renewing = null;
+    });
+    return this.renewing;
+  }
+
+  /** HTTP 401 兜底:走同一条续期路径,成功后把新 access 交回给调用方重试。 */
+  private async renewByHttp(): Promise<string | undefined> {
+    try {
+      await this.renew("HTTP 401 触发续期");
+    } catch {
+      /* 续期失败:交给上层按 errors.ts 的 action 处理(refresh/relogin) */
+    }
+    return this.client.auth?.access_token;
+  }
+
+  private waitOnline(timeoutMs = 15_000): Promise<void> {
+    if (this.client.currentState === "online") return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.onlineWaiters = this.onlineWaiters.filter((w) => w !== onUp);
+        reject(new Error(`等待上线超时(${timeoutMs}ms)`));
+      }, timeoutMs);
+      const onUp = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.onlineWaiters.push(onUp);
+    });
+  }
+
+  private wakeOnlineWaiters(): void {
+    const ws = this.onlineWaiters;
+    this.onlineWaiters = [];
+    for (const w of ws) w();
+  }
+
+  // ---------------------------------------------------------------- 收尾
+
+  async dispose(): Promise<void> {
+    this.clearRenewTimer();
+    this.client.stop();
+    await this.store.close();
+    this.listeners.clear();
+  }
+}

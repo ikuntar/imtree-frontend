@@ -58,6 +58,11 @@ export interface ClientEvent {
 export interface ClientOptions {
   transport: () => Promise<Transport>;
   deviceId: string;
+  /**
+   * 可读设备名(如 `Web · Chrome · Windows`)。随 AUTH 的 `client_caps.device_name`
+   * 上送;后端请求 #7 落地前服务端忽略该字段(不报错),落地后会写进 devices.ua。
+   */
+  deviceName?: string;
   store?: Store;
   credentials?: CredentialStore;
   onEvent?: (ev: ClientEvent) => void;
@@ -278,7 +283,13 @@ export class ImtreeClient {
   }
 
   private async authWith(payload: Record<string, unknown>): Promise<AuthOk> {
-    const ok = (await this.request(Type.AUTH, payload, Type.AUTH_OK, 15000)) as unknown as AuthOk;
+    const caps = this.opts.deviceName ? { device_name: this.opts.deviceName } : undefined;
+    const ok = (await this.request(
+      Type.AUTH,
+      caps ? { ...payload, client_caps: caps } : payload,
+      Type.AUTH_OK,
+      15000,
+    )) as unknown as AuthOk;
     // 先落盘、后使用:落盘失败即视为本轮鉴权失败(宁可断开,也不带着未持久化的 refresh 继续跑)
     if (ok.refresh_token) {
       await this.creds.save({

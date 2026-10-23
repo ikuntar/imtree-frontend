@@ -1,0 +1,253 @@
+/**
+ * service.test.ts:ChatService 门面(登录装配 / 会话列表 / 发送 / 补拉 / 续期 / 401 兜底)。
+ *
+ * 用 FakeServer(帧面)+ 假 fetch(HTTP 面):测的是门面的编排语义,
+ * 真链行为由 scripts/e2e-core.py 覆盖。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { ChatService } from "../src/service.ts";
+import { MemoryKv } from "../src/kv.ts";
+import { FakeServer } from "./fake.ts";
+import { Type } from "../src/frame.ts";
+import type { FetchLike } from "../src/http.ts";
+
+interface Harness {
+  svc: ChatService;
+  auths: Array<Record<string, unknown>>;
+  kv: MemoryKv;
+  httpCalls: string[];
+  conns: FakeServer[];
+}
+
+const HOUR = 3600_000;
+
+/** 造一个服务:帧面用 FakeServer(每次连新建),HTTP 面用按脚本作答的假 fetch。 */
+async function harness(fetchImpl: FetchLike, opts: { deviceName?: string } = {}): Promise<Harness> {
+  const kv = new MemoryKv();
+  const auths: Array<Record<string, unknown>> = [];
+  const conns: FakeServer[] = [];
+  const httpCalls: string[] = [];
+
+  const wrappedFetch: FetchLike = async (url, init) => {
+    httpCalls.push(url);
+    return fetchImpl(url, init);
+  };
+
+  const transport = async (): Promise<FakeServer> => {
+    const server: FakeServer = new FakeServer((frame, reply) => {
+      const payload = JSON.parse(new TextDecoder().decode(frame.payload)) as Record<string, unknown>;
+      if (frame.header.type === Type.AUTH) {
+        auths.push(payload);
+        reply(Type.AUTH_OK, {
+          session_id: `sess-${auths.length}`,
+          user_id: "user:u-alice",
+          access_token: `access-${auths.length}`,
+          refresh_token: `refresh-${auths.length}`,
+          expires_at: new Date(Date.now() + 2 * HOUR).toISOString(),
+          server_time: Date.now(),
+          max_frame_bytes: 16 * 1024 * 1024,
+          heartbeat_interval: 15,
+        });
+        return;
+      }
+      if (frame.header.type === Type.PULL) {
+        reply(Type.PULL_RESP, {
+          conv_id: payload.conv_id,
+          messages: [
+            { conv_id: payload.conv_id, seq: 1, kind: "text", body: "拉到的第 1 条", sender_id: "user:u-bob", msg_ts: 1000 },
+          ],
+          max_seq: 1,
+          has_more: false,
+          last_read_seq: 0,
+          members: ["u-alice", "u-bob"],
+        });
+        return;
+      }
+      if (frame.header.type === Type.MSG) {
+        reply(Type.MSG_ACK, { client_msg_id: payload.client_msg_id, seq: 7, status: "ok", msg_ts: 7000 });
+        return;
+      }
+      if (frame.header.type === Type.NOTE || frame.header.type === Type.GRP_ADD) {
+        reply(Type.ACK, { status: "ok" });
+        return;
+      }
+      reply(Type.PONG, { nonce: payload.nonce ?? "" });
+    });
+    conns.push(server);
+    return server;
+  };
+
+  const svc = await ChatService.open({
+    transport,
+    httpBaseUrl: "https://h",
+    deviceId: "dev-test",
+    deviceName: opts.deviceName,
+    kv,
+    fetchImpl: wrappedFetch,
+  });
+  return { svc, auths, kv, httpCalls, conns };
+}
+
+const json = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+/** 标准 HTTP 面:/v1/me、/v1/convs、/v1/users。 */
+const stdApi: FetchLike = async (url) => {
+  if (url.endsWith("/v1/me")) return json({ user_id: "u-alice", name: "alice", role: "member", device_id: "dev-test" });
+  if (url.includes("/v1/convs")) {
+    return json({
+      convs: [
+        {
+          conv_id: "c-1",
+          type: "p2p",
+          name: "",
+          members: ["u-alice", "u-bob"],
+          members_read: { "u-alice": 0, "u-bob": 3 },
+          max_seq: 5,
+          last_read_seq: 0,
+          updated_ts: 1000,
+        },
+      ],
+      has_more: false,
+    });
+  }
+  if (url.includes("/v1/users")) return json({ users: [{ user_id: "u-bob", name: "bob" }] });
+  return json({ error: { code: "ERR_BAD_REQUEST", message: "unexpected " + url } }, 400);
+};
+
+test("登录后装配身份 + 会话列表(未读/对端已读/用户名)", async () => {
+  const { svc } = await harness(stdApi);
+  await svc.login("alice", "alicepw");
+  assert.equal(svc.self?.userId, "u-alice");
+  assert.equal(svc.self?.role, "member");
+  const list = svc.listConvs();
+  assert.equal(list.length, 1);
+  assert.equal(list[0]!.convId, "c-1");
+  assert.equal(list[0]!.unread, 5, "未读 = max_seq − last_read_seq");
+  assert.equal(list[0]!.peerReadSeq, 3);
+  assert.equal(svc.userName("u-bob"), "bob");
+  await svc.dispose();
+});
+
+test("AUTH 带 client_caps.device_name(后端 #7 未落地时被忽略)", async () => {
+  const { svc, auths } = await harness(stdApi, { deviceName: "Web · Chrome · Windows" });
+  await svc.login("alice", "alicepw");
+  assert.deepEqual(auths[0]!.client_caps, { device_name: "Web · Chrome · Windows" });
+  await svc.dispose();
+});
+
+test("发送走 outbox:ACK 后落库并进消息列表", async () => {
+  const { svc } = await harness(stdApi);
+  await svc.login("alice", "alicepw");
+  const r = await svc.sendText("c-1", "你好");
+  assert.equal(r.seq, 7);
+  const rows = svc.messages("c-1");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.body, "你好");
+  assert.equal(svc.pendingSends, 0, "发送成功后队列应清空");
+  await svc.dispose();
+});
+
+test("openConv 从本地游标补拉,返回落地消息", async () => {
+  const { svc } = await harness(stdApi);
+  await svc.login("alice", "alicepw");
+  const rows = await svc.openConv("c-1");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.body, "拉到的第 1 条");
+  assert.equal(svc.store.getConv("c-1")?.cursor, 1, "游标前进到 max_seq");
+  await svc.dispose();
+});
+
+test("续期:用 refresh 换新 access(S3 方案:重连 + 轮换)", async () => {
+  const { svc, auths } = await harness(stdApi);
+  await svc.login("alice", "alicepw");
+  assert.equal(auths.length, 1);
+  assert.equal(auths[0]!.method, "password");
+
+  const renewed: string[] = [];
+  svc.subscribe((ev) => {
+    if (ev.kind === "renewed") renewed.push(ev.expiresAt);
+  });
+  await svc.renew("测试主动续期");
+  assert.equal(auths.length, 2, "续期要重新 AUTH 一次");
+  assert.equal(auths[1]!.method, "access_token", "第二次必须用 refresh,不是口令");
+  assert.equal(auths[1]!.token, "refresh-1", "用的还是第一轮拿到的 refresh");
+  assert.equal(svc.client.auth?.access_token, "access-2");
+  assert.equal(renewed.length, 1, "应发出 renewed 事件");
+  await svc.dispose();
+});
+
+test("HTTP 401 → 自动续期一次并用新 access 重试", async () => {
+  let meCalls = 0;
+  const flaky: FetchLike = async (url, init) => {
+    if (url.endsWith("/v1/me")) {
+      meCalls++;
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (meCalls === 1) return json({ error: { code: "ERR_NOT_AUTHENTICATED", message: "过期", retryable: false } }, 401);
+      return auth === "Bearer access-2"
+        ? json({ user_id: "u-alice", name: "alice", role: "member", device_id: "dev-test" })
+        : json({ error: { code: "ERR_NOT_AUTHENTICATED", message: "仍旧无效" } }, 401);
+    }
+    if (url.includes("/v1/convs")) return json({ convs: [], has_more: false });
+    if (url.includes("/v1/users")) return json({ users: [] });
+    return json({ error: { code: "ERR_BAD_REQUEST", message: "unexpected" } }, 400);
+  };
+  const { svc, auths } = await harness(flaky);
+  await svc.login("alice", "alicepw");
+  assert.equal(meCalls, 2, "第一次 401,续期后重试成功");
+  assert.equal(auths.length, 2, "401 应触发一次续期");
+  assert.equal(svc.self?.userId, "u-alice");
+  await svc.dispose();
+});
+
+test("刷新页面不丢待发消息(服务重启后队列按原 client_msg_id 恢复)", async () => {
+  const kv = new MemoryKv();
+  // 第一轮:只登录 + 入队,不让 ACK 回来(用不应答的帧面)
+  const silent = async (): Promise<FakeServer> =>
+    new FakeServer((frame, reply) => {
+      if (frame.header.type === Type.AUTH) {
+        reply(Type.AUTH_OK, {
+          session_id: "s1",
+          user_id: "user:u-alice",
+          access_token: "a1",
+          refresh_token: "r1",
+          expires_at: new Date(Date.now() + HOUR).toISOString(),
+          server_time: Date.now(),
+          max_frame_bytes: 1 << 24,
+          heartbeat_interval: 15,
+        });
+      }
+      // MSG 不应答:模拟断网
+    });
+
+  const svc1 = await ChatService.open({
+    transport: silent,
+    httpBaseUrl: "https://h",
+    deviceId: "dev-x",
+    kv,
+    fetchImpl: async () => json({ convs: [], has_more: false }),
+  });
+  await svc1.client.connect();
+  await svc1.client.authPassword("alice", "alicepw");
+  const pending = svc1.sendText("c-1", "断网时发的");
+  pending.catch(() => {});
+  const id = svc1.client.outbox.snapshot()[0]!.clientMsgId;
+  await new Promise((r) => setTimeout(r, 10)); // 等写穿
+  svc1.client.stop();
+
+  // 第二轮(模拟刷新):同一 kv,队列应恢复
+  const svc2 = await ChatService.open({
+    transport: silent,
+    httpBaseUrl: "https://h",
+    deviceId: "dev-x",
+    kv,
+    fetchImpl: async () => json({ convs: [], has_more: false }),
+  });
+  assert.equal(svc2.pendingSends, 1, "刷新后待发消息不应丢");
+  assert.equal(svc2.client.outbox.snapshot()[0]!.clientMsgId, id, "必须沿用原 client_msg_id");
+  svc2.client.stop();
+  await svc1.dispose();
+  await svc2.dispose();
+});

@@ -24,20 +24,21 @@
 - [ ] npm workspaces 配置;`apps/web` 空骨架 + dev/build 脚本
 - [ ] S1 ECS 公网 IP 证书连通:手机移动网络访问 80 → Certbot 申请 IP 证书 → 手机/电脑浏览器零安装访问 + wss + CORS → 回填 DESIGN §5;失败退路=自签 CA
 - [x] S2 `WebSocketTransport` 对真链跑现有集成(19 项 × TCP/WS 双传输全过)
-- [ ] S3 续期与顶号窗口实测 → 回填 DESIGN,定后端请求 #11 方案
+- [x] S3 续期与顶号窗口实测(结论:S3 实测见 DESIGN §5;续期=到期前主动重连+refresh 轮换,顶号不丢消息)
 - [ ] S4 Playwright 双上下文跑通"A 发 B 收"
 - [ ] 核对候选依赖(`@noble/hashes` 吞吐、二维码库、Playwright)的可用性
 
 ## M1 核心补齐
 - [x] WebSocketTransport(浏览器 + Node)
 - [x] HTTP 客户端:Bearer、错误信封、两层 retryable、`Retry-After`、401 触发续期;`/v1/*` 自助面已覆盖(`/files/*` 分片待 M3)
-- [ ] IndexedDB:内存热缓存 + 按会话增量写穿;凭证库;**发送队列持久化**
+- [x] 持久化:键值后端抽象(IndexedDB `IdbKv` + `MemoryKv`)、写穿存储(`PersistentStore`,只写脏键)、`KvCredentials`、**发送队列持久化**(重启按原 client_msg_id 恢复)
 - [x] 更新感知存储:同 seq 且 `head.edited_at` 更大 → 覆盖;墓碑 → 覆盖且不许旧正文复活
 - [x] 会话同步服务:`/v1/convs` 分页合并、本地排序、未读、用户名目录缓存
-- [ ] 续期策略(按 S3 结论)
-- [ ] `ChatService` 门面(状态订阅 + 命令)
-- [ ] AUTH 带 `client_caps.device_name`
-- [x] 单测 44 项(新增 http/convs/存储更新语义);真链集成待随门面扩充
+- [x] 续期策略(按 S3 结论):到期前 5 分钟主动重连 + refresh 轮换,HTTP 401 兜底同一路径(single-flight)
+- [x] `ChatService` 门面(状态订阅 + 命令:登录/会话列表/打开会话/发送/已读/编辑/撤回/建会话/群管理/找人)
+- [x] AUTH 带 `client_caps.device_name`(后端 #7 落地前被忽略)
+- [x] 单测 58 项 + 真链集成 26 项 × TCP/WS 双传输全过(含门面 7 项)
+- [ ] 浏览器真 IndexedDB 路径的实测(留到 M2 的 Playwright;Node 侧已用同语义 `MemoryKv` 覆盖)
 
 ## M2 Web 聊天主路径
 - [ ] 布局草图 2–3 案,由你一句话选定

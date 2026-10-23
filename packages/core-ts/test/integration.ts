@@ -18,9 +18,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ImtreeClient } from "../src/client.ts";
+import { ChatService } from "../src/service.ts";
+import { MemoryKv } from "../src/kv.ts";
 import { FileBackedStore } from "../src/store-node.ts";
 import { NodeTcpTransport } from "../src/transport.ts";
 import { WebSocketTransport } from "../src/ws.ts";
+import type { FetchLike } from "../src/http.ts";
 import type { Transport } from "../src/transport.ts";
 import { bareUserId } from "../src/user.ts";
 
@@ -59,6 +62,42 @@ function mkClient(deviceId: string, tag: string): ImtreeClient {
       if (ev.kind === "state") console.log(`    [${tag}] state=${ev.state}`);
       if (ev.kind === "error") console.log(`    [${tag}] error=${ev.error?.message}`);
     },
+  });
+}
+
+/** Node 侧 fetch 垫片(带自签 CA;浏览器里用全局 fetch)。 */
+function nodeFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const u = new URL(input);
+  const headers = (init.headers ?? {}) as Record<string, string>;
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        host: u.hostname,
+        port: Number(u.port || 443),
+        path: u.pathname + u.search,
+        method: init.method ?? "GET",
+        ca: caBuf,
+        servername: u.hostname,
+        rejectUnauthorized: false,
+        headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () =>
+          resolve(
+            new Response(Buffer.concat(chunks), {
+              status: res.statusCode ?? 0,
+              headers: new Headers(res.headers as Record<string, string>),
+            }),
+          ),
+        );
+      },
+    );
+    req.on("error", reject);
+    const body = init.body;
+    if (typeof body === "string") req.write(body);
+    req.end();
   });
 }
 
@@ -241,6 +280,51 @@ async function main(): Promise<void> {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+
+  // ---------------------------------------------------------------- ChatService 门面(真链)
+  const kv = new MemoryKv();
+  const svc = await ChatService.open({
+    transport: mkTransport,
+    httpBaseUrl: `https://${HTTP}`,
+    deviceId: "int-svc-alice",
+    deviceName: "Node · 集成测试",
+    kv,
+    fetchImpl: nodeFetch as FetchLike,
+  });
+  await svc.login("alice", "alicepw");
+  check("门面登录后拿到身份(/v1/me)", svc.self?.userId === "u-alice", JSON.stringify(svc.self));
+
+  await svc.refreshConvs();
+  const listed = svc.listConvs();
+  const listedConv = listed.find((c) => c.convId === convId);
+  check("门面同步会话列表(/v1/convs)", Boolean(listedConv), `共 ${listed.length} 个会话`);
+  check("会话列表本地排序与未读可用", listed.length > 0 && listed[0]!.unread >= 0,
+    `首项=${listed[0]?.convId} unread=${listed[0]?.unread}`);
+
+  const opened = await svc.openConv(convId);
+  check("门面打开会话:补拉到最新并落地", opened.length >= queued.seq,
+    `本地 ${opened.length} 条,cursor=${svc.store.getConv(convId)?.cursor}`);
+
+  const svcSent = await svc.sendText(convId, "门面发的消息");
+  check("门面发送走 outbox 并拿到 seq", svcSent.seq > opened[opened.length - 1]!.seq, `seq=${svcSent.seq}`);
+
+  const cachedName = svc.userName("u-bob");
+  if (!cachedName) await svc.convs.resolveNames(["u-bob"]);
+  check("门面用户名目录可用(bootstrap 已解析或按需解析)", svc.userName("u-bob") === "bob", String(svc.userName("u-bob")));
+  await svc.dispose();
+
+  // 重开(同一持久后端):不登录也能列出本地会话与消息(离线首屏)
+  const svc2 = await ChatService.open({
+    transport: mkTransport,
+    httpBaseUrl: `https://${HTTP}`,
+    deviceId: "int-svc-alice",
+    kv,
+    fetchImpl: nodeFetch as FetchLike,
+  });
+  check("门面重开后本地库仍在(离线首屏)",
+    svc2.listConvs().some((c) => c.convId === convId) && svc2.messages(convId).length > 0,
+    `会话 ${svc2.listConvs().length} 个,消息 ${svc2.messages(convId).length} 条`);
+  await svc2.dispose();
 
   alice.stop();
   bob.close();
