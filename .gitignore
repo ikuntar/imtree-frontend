@@ -1,2 +1,6 @@
 node_modules/
 workspace/**/probe
+workspace/fixcheck/
+*.exe
+state*.json
+dist/

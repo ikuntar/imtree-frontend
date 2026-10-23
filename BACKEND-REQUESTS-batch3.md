@@ -1,0 +1,192 @@
+# 前端 → 后端:第三批建议(缺陷 + 前端实现期缺口)
+
+日期:2026-10-22 · 基线:后端 `74ebd82` · 取代前端仓库里的 `BACKEND-BUGS-2026-10-22.md`
+惯例同前:文档即契约;每条给证据、期望、验收;**优先级是"前端要做哪个功能就卡在哪"**,不是后端工作量。
+本文自包含:后端读它就够。前两批(G/E 系列、第二批 6 条)已全部处置,见后端 `docs/BACKEND-GAPS.md`、`docs/BACKEND-CHANGES-2026-10-22.md`。
+
+## 总览
+
+| # | 优先级 | 条目 | 卡住的前端功能 |
+|---|---|---|---|
+| 1 | P0 | BUG-EDIT-AUTHZ:编辑落库却回「无权限」(**根因读码推断为漏置 `author=true`**) | 消息编辑 |
+| 2 | P1 | BUG-OFFLINE-UPDATE:离线期间的编辑/撤回补拉不到 | 撤回对离线方生效、编辑同步 |
+| 3 | P1 | 云盘额度与上限不可见 | 上传前提示、配额条 |
+| 4 | P1 | 没有「我的文件」列表与删除 | 云盘页 |
+| 5 | P1 | 会话列表缺「我的群角色」 | 群管理按钮显隐(改名/踢人/加人) |
+| 6 | P1(自用可降 P3) | 管理端缺读接口(用户/邀请/会话列表、停用账号) | 管理员页 |
+| 7 | P2 | 设备列表 `ua` 恒为空 | 「我的设备」页无法区分设备 |
+| 8 | P2 | `AUTH_OK.heartbeat_interval` 报 25,实际 15 | 无害,但自相矛盾 |
+| 9 | P2 | `sender_id` 两种写法未成文 | 文档卫生 |
+| 10 | P1(Web 零操作前提)+ P2 | HTTPS 口加载外部证书并热加载(ECS 公网 IP 证书);根 CA 发现入口 | Web 不装 CA 就能访问 |
+| 11 | P1(待 spike 证实) | 已鉴权连接内无法续期 access(HTTP 面 2h 后 401) | 长开标签页的云盘/控制面请求 |
+
+---
+
+## 1. BUG-EDIT-AUTHZ(P0):编辑已落库,客户端却收到 `ERR_SCOPE_DENIED`
+
+**现象**:作者编辑自己的消息 → 数据库里正文、`edited_at`、`edit_count` 都已更新,**应答却是 `ERR_SCOPE_DENIED`「仅原发送者可编辑该消息」**。
+后果:用户看到"编辑失败"但内容其实改了;重试会再次计数;其他在线成员**不会**收到重投(handler 在回错后 return)。
+
+**证据**(2026-10-22 在 `74ebd82` 重跑,单链路,`workspace/verify/diag_sender.py`):
+```
+edit rid 3
+  收到帧 type=0x03 {"code":"ERR_SCOPE_DENIED", ... "rid_ref":3, "retryable":false}
+DB after edit: [(1, 'u-alice', '改后', 1792664199455, 1), (2, 'u-bob', 'bob 发的', None, 0)]
+```
+
+**根因(读码推断,尚未在副本上跑修复验证,请以后端复测为准;修正了前端此前的猜测)**:`internal/store/messages.go` 的 `EditMessage`
+签名是命名返回值 `(found, author bool, editCount int64, err error)`:
+- 通过"存在性"检查后只执行了 `found = true`;
+- 通过"作者比对"后**没有 `author = true`**;
+- 唯一对 `author` 的赋值是 `RowsAffected()==0` 时的 `found, author = true, false`;
+- 末尾 `return found, author, editCount, nil` → `author` 永远是零值 `false`。
+
+于是 UPDATE 照常执行(落库成功),`internal/api/handlers.go:151` 的 `if !author` 必然命中,回 `ERR_SCOPE_DENIED` 并 return,后面的 MSG_ACK 与重投永远走不到。
+(前端此前怀疑 `RowsAffected` 误判,不对:UPDATE 确实影响了 1 行。)
+
+**修复**:在作者比对通过之后补一行 `author = true`(其余逻辑不动)。
+
+**为什么单测没拦住**:`internal/api` 的测试用 `stubStore`(`api_test.go:315`),不经过真实 SQL 层;`internal/store` 层看起来没有"作者编辑成功"的正向断言。
+
+**期望行为**:
+- 作者编辑 → `MSG_ACK(seq=目标 seq, status=ok)`,并向其他在线成员重投 `MSG(kind=edit, seq, body)`;
+- 非作者/系统消息 → `ERR_SCOPE_DENIED`;目标不存在 → `ERR_MSG_NOT_FOUND`(这两种现状正确,别改坏)。
+
+**验收**:
+1. `internal/store` 加两条用例:作者编辑返回 `(found=true, author=true, count=1)`;他人编辑返回 `(true, false, 0)` 且**库内正文未变**。
+2. `scripts/e2e` 加一例:作者编辑 → ACK;他人编辑 → `ERR_SCOPE_DENIED`;编辑后 PULL 拿到新正文且 `head.edited_at` 存在;对端在线连接收到 `kind=edit` 重投。
+3. 前端集成测试里已有"编辑"断言挂着 SKIP(`packages/core-ts/test/integration.ts`),修好后跑 `npm run e2e` 会自动转强断言。
+
+**顺带自查同类**:凡是"命名返回值 + 分支提前 `return nil`"的鉴权函数,都值得扫一遍有没有漏置位(撤回路径 `RevokeTarget` 的授权在别处判,实测正常)。
+
+---
+
+## 2. BUG-OFFLINE-UPDATE(P1):离线期间的编辑/撤回,补拉永远拿不到
+
+**现象**:`PULL` 只返回 `since_seq < seq ≤ since_seq+limit` 的区间(PROTOCOL §4.4);编辑/撤回是**原地更新旧 seq**、不产生新 seq。
+离线期间别人撤回/编辑了你已经拉过的旧消息 → 你重连补拉得到 0 条,**本地永远保留原文**,没有任何提示。
+
+**证据**(2026-10-22 重跑,`workspace/verify/probe_offline_revoke.py`):
+```
+alice 首拉: [(1, 'text', '要撤回的')] max_seq= 1
+撤回应答: 0x11 ... status ok
+重连补拉消息数: 0 max_seq= 1
+补拉是否带回墓碑: False
+结论: 无法同步(离线方看到的仍是原文,且无任何提示)
+```
+这是产品语义问题:撤回的意义是"对方看不到了",对离线方失效等于撤回功能打折;而本产品无推送,**离线是常态**,不是边角。
+
+**补充观察(读码,请核对)**:`RevokeMessage(ctx, convID, targetSeq, revokedAt)` 的 UPDATE 语句没有把 `revokedAt` 落列,撤回时刻目前不留痕;`messages` 表只有 `edited_at`,没有"最近一次变更"的统一时间/版本。要做增量变更同步,需要先有这个"变更戳"。
+
+**建议方案(任选,前端都能接;推荐 A)**:
+
+- **A(推荐):会话级变更计数 `rev`**
+  - `conversations` 加 `rev INTEGER`;`messages` 加 `rev INTEGER`。编辑/撤回在同一事务内 `conversations.rev += 1` 并把新值写进该消息行的 `rev`(插入新消息不动 rev)。
+  - 新端点 `GET /v1/convs/{id}/changes?since_rev=N&limit=200`,返回 `rev > N` 的消息行(含墓碑形态)+ 当前会话 `rev`。`GET /v1/convs` 的列表项附 `rev`,客户端对比本地即知"有无变更",无需逐会话探测。
+  - 优点:不依赖时钟,单写连接下天然单调;游标是整数,幂等应用。
+- B:`messages.updated_at`(毫秒)+ `GET .../changes?since_ts=`,客户端用 `>=` 并幂等应用(同毫秒可能重复返回,无害)。实现更小,但吃时钟精度。
+- C(不改后端的兜底):前端重连后重拉"最近 N 条"比对。**可行**(PULL 对已存在行返回其当前内容,含墓碑与编辑后正文),但窗口外的更新仍丢,且编辑无时限,所以只能当过渡。**前端会先做 C,等后端落地 A/B 后切换。**
+
+**验收**:`probe_offline_revoke.py` 改为:离线期间撤回 + 编辑 → 重连后通过变更接口拿到 `seq=1` 的墓碑与 `seq=2` 的新正文;再次以新游标请求返回空。
+
+---
+
+## 3. 云盘额度与上限不可见(P1)
+
+**现状**:`POST /files` 才会因超限回 413/507;客户端**事先无法知道**:单文件上限(默认 100MiB,管理员可调)、硬顶(4GiB)、本人配额(`user_quota_bytes`)与已用量。`AUTH_OK` 只有 `max_frame_bytes`;`GET /v1/me` 无相关字段。
+**影响**:选了个 300MB 的文件,要等 initiate 被拒才知道;配额条/"还能传多少"做不出;前端若硬编码 100MiB,管理员一改就错。
+**期望(最小形态)**:`GET /v1/me` 增补只增字段:
+```json
+{ "user_id": "u1", "name": "alice", "role": "member", "device_id": "dev-1",
+  "storage": { "used_bytes": 123456, "quota_bytes": 2147483648,
+               "max_file_bytes": 104857600, "hard_cap_bytes": 4294967296 } }
+```
+`used_bytes` 口径与 initiate 预检一致(含 `uploading`,不含缩略图)。
+**验收**:`contract_controlplane.py` 加一例:上传一个文件后 `used_bytes` 增加该文件 size;配置改 `max_file_size_bytes` 后 `max_file_bytes` 随之变。
+
+## 4. 没有「我的文件」列表与删除(P1)
+
+**现状**(API §0.6 端点总览可核对):`/files` 只有 initiate/分片/complete/hold/release/下载/缩略图;**没有列表,没有 DELETE**。文件只能经消息附件间接找到。
+**影响**:DESIGN 把云盘当独立平面("云盘发文件"),但客户端做不出"我的文件"页,也没法主动释放配额;配额满了(`ERR_QUOTA_EXCEEDED`)用户无路可走,只能等 GC。
+**期望**:
+- `GET /files?status=ready|linked&limit=&cursor=` 只列**本人**文件:`id,name,size,mime,status,conv_id?,created_at(ms),hold_until?,thumb_status`;
+- `DELETE /files/{id}`:仅属主;已被消息引用(`linked`)时的语义请后端裁决(建议:拒绝并回 409 带引用提示,或允许删除并让消息附件变"文件已删除"——前端两种都能接,但需写进文档)。
+**若不做**:前端把云盘页降级为"最近发送的附件"(从本地消息里聚合),并在文档里明示"无法主动释放配额"。请给结论。
+
+## 5. 会话列表缺「我的群角色」(P1)
+
+**现状**:`GET /v1/convs` 的 `members` 是按角色排序的 id 数组,**不带角色**;改群名限 owner/群 admin,加人/踢人限 owner。
+**影响**:前端不知道"我能不能改名/踢人",只能先点后被 403,或从排序顺序去猜 owner(脆弱)。
+**期望**:列表项增补只增字段 `my_role: "owner|admin|member"`;可选 `roles: {user_id: role}`(与 `members_read` 同形)。
+**验收**:contract 脚本里建群者 `my_role=owner`,被加入者 `member`。
+
+## 6. 管理端缺读接口(P1;若管理员只用 CLI/SQL 则降 P3)
+
+**现状**:Admin 端点只有:建号、建会话、签发邀请、吊销邀请、审计查询。**没有**:用户列表、邀请列表(看状态/是否已核销)、会话列表、停用/删除账号、重置口令。
+**影响**:管理员页只能做"新建",做不了"查看和管理已有";忘了吊销哪张邀请码、想停用离职成员都无从下手。
+**期望(按价值排序,可分批)**:
+1. `GET /v1/admin/users`(id,name,role,created_at,last_seen,disabled);
+2. `GET /v1/admin/invites`(id,note,status,created_at,expires_at,redeemed_by);
+3. `POST /v1/admin/users/{id}/disable|enable`(停用=吊销全部设备 + 拒绝登录,落审计);
+4. `GET /v1/admin/convs`(分页)。
+**说明**:这是"自用"取舍点——请后端按真实使用方式裁决;前端先不做对应页面,只做建号/邀请/审计。
+
+## 7. 设备列表 `ua` 恒为空(P2)
+
+**证据**:`internal/adapters/auth_adapter.go:209`:`a.Svc.UpsertDevice(ctx, uid, deviceID, "", "")`,`ua` 参数传了空串;API §1.2 的示例是 `"ua":"imtree-cli/1"`,但真实登录路径不会写入。
+**影响**:"我的设备"页只有一串 `device_id`(浏览器是随机串、引擎是 `eng-<hex16>`),用户无法分辨哪台是哪台,也就不敢放心吊销。
+**期望**:`AUTH.client_caps` 增只增字段 `device_name`(或 `ua`),登录时写入 `devices.ua`;客户端不给就退回 WS 升级请求的 `User-Agent`。前端会在 AUTH 里带上「Web · Chrome · Windows」之类的可读名。
+**验收**:登录后 `GET /v1/devices` 的 `ua` 非空。
+
+## 8. `AUTH_OK.heartbeat_interval` 与实际心跳不一致(P2)
+
+`internal/api/server.go:23` 常量 `heartbeatSeconds = 25` 填进 AUTH_OK(2026-10-22 集成测试观察到 `hb=25s`),而 `internal/api/heartbeat.go` 的实际 PING 间隔是 15s;PROTOCOL 写"固定 15、以 AUTH_OK 下发值为准"。文档与实现自相矛盾。
+**期望**:AUTH_OK 直接下发真实间隔。前端按下发值/收到 PING 即回 PONG 处理,不依赖此值,故无害。
+
+## 9. `sender_id` 形态未成文(P2,文档)
+
+线上载荷(MSG 投递、PULL_RESP)的 `sender_id` 是 principal(`user:u-alice`);库内 `messages.sender_id`、会话 `members`、`/v1/users?ids=` 是裸 id(`u-alice`)。前端已提供 `bareUserId()` 归一。**请在 PROTOCOL §2.3/§4 与 API 里明写**,或统一一种。
+
+## 10. HTTPS 口加载外部证书并热加载(P1,Web「零操作」的前提);根 CA 发现入口(P2)
+
+**背景(用户拍板)**:不买域名,且客户端不做任何额外操作。方案:ECS 公网 IP 使用 Let's Encrypt 的 IP 地址证书(2026-01-15 正式开放;须 shortlived 档,有效期约 6 天,只能 http-01/tls-alpn-01 验证;Certbot ≥5.4 `--ip-address`)。浏览器默认信任,无需装根 CA。以上来自官方公告,前端 spike S1 将在 ECS 上实测,后端不必等结论即可开工。
+**现状**:`cmd/imtreed/main.go:91` `serverTLS` 只用自带 CA 现签叶证书,叶证书 DNSNames 仅 `localhost`/主机名、IP 仅回环;没有配置项加载外部证书,节点口 `nodeTLS := tlsCfg.Clone()` 与 HTTP/帧口共用同一证书。
+**期望**:
+- a) 配置项(config.json 或环境变量)指定外部证书与私钥路径,**只作用于浏览器访问的 HTTPS 口**;未配置时行为不变。
+- b) **热加载**:证书文件变化(或收到信号)后,不重启进程即换用新证书(`tls.Config.GetCertificate` 读最新文件);6 天证书每 2–3 天换一次,重启会断全部长连接。
+- c) **帧口 8444 与节点口 8445 保持自带 CA**:原生端固定根 CA 的 SPKI,节点口还要 mTLS,二者不能换成公共证书。
+- d) 请核对:有没有**原生端直连 HTTPS 口并固定自带 CA** 的路径(前端在 `pkg/imtreeclient` 里只看到帧口 TLS 拨号固定 CA,未见 http.Client,但没有逐条确认);有则换证书后会断。
+- e) 文档(RUNBOOK)补「ECS 上用 Certbot 申请 IP 证书并续期」的步骤与安全组需开放的端口(验证用 80 或 443;`listen_addr` 默认仅回环,需显式对外)。
+- f)(可选,P2)静态托管 `web_root`:网页与 API 同源,免 CORS;若 S1 里发现跨端口源的 CORS 麻烦再提。
+- g)(P2)`GET /v1/ca` 返回根证书 PEM,`/healthz` 附 `ca_spki_sha256`:给原生端/脚本带外核对指纹用;**不是**解决浏览器首次信任(那已由公共证书解决)。
+**若后端实际仍在 WSL 经 frp 暴露、ECS 上用反代终止 TLS**:则另需「仅信任指定反代地址的 `X-Forwarded-For`」——当前后端按 IP 做登录限速(连错 5 次冷却 15 分钟)且故意不信该头,放在反代后所有人来源都是 127.0.0.1,一人输错会锁住全体。
+**验收**:自带 CA 的原生端(帧口/节点口)不受影响;浏览器用 `https://203.0.113.10:<端口>` 无需装任何 CA 即可 fetch + wss;替换证书文件后 ≤N 秒新连接用新证书、已有连接不断。
+
+## 11. 已鉴权连接内无法续期 access,HTTP 面 2h 后失效(P1,待前端 spike 证实)
+
+**现状**:HTTP 面只认 access(2h),access 只能经 WS 的 `AUTH` 帧换取;而 `internal/api/server.go:268` 对已鉴权连接再发 `AUTH` 回 `ERR_PROTOCOL_STATE`。API 里没有 HTTP 刷新端点。
+**推断后果(读码,未实测)**:常开的网页标签,access 到期后 `/v1/*`、`/files/*` 全部 401,而 WS 连接可能还活着;续期只能**新开一条连接、用 refresh 做 AUTH**,同 device_id 会顶掉旧连接(旧连接收 `ERR_SESSION_SUPERSEDED`),在飞请求要重试。可行,但每 2h 一次"断线重连式续期"很难看,且与"同 device_id 顶号"语义纠缠。
+**期望(任选)**:
+- a) 允许已鉴权连接再发 `AUTH(method=access_token, token=refresh)` 做**原地续期**(同 device_id、同连接,返回新 access/refresh;旧 refresh 仍一次性);
+- b) 新增 `POST /v1/token/refresh`(用 refresh 作凭证),语义同帧面续期;
+- c) 不改后端:前端在 access 到期前 5 分钟主动"新连接 + refresh 续期 + 切换"。前端会先按 c 做,spike S3 实测顶号窗口内是否丢消息。
+**验收**:连接保持在线、不重连的前提下,2h 后 HTTP 请求仍 200;或文档明确"续期=重连"并给出推荐时序。
+
+---
+
+## 不追的条目(供追溯,避免重复讨论)
+
+- `updated_ts` 秒精度 → 前端本地按 `msg_ts`(毫秒)+`seq` 排序覆盖。
+- 无推送/不推会话事件 → 产品非目标;前端靠"打开/重连时重拉列表"。
+- `/proxy/*` 不给浏览器用 → 已定"引擎映射 127.0.0.1"。
+- module 路径不改、`go.work + replace` → 前端 CI checkout 后端,已定。
+
+## 验收怎么跑
+
+脚本在前端仓库 `workspace/verify/`,依赖后端的 `scripts/e2e/journeys.py`;**必须从后端仓库根目录启动**(imtreed 从 cwd 读 `db/schema.sql`):
+```bash
+cd ~/project/imtree
+python3 ../imtree-frontend/workspace/verify/diag_sender.py          # 期望修复后:edit 应答是 0x11,不是 0x03
+python3 ../imtree-frontend/workspace/verify/probe_offline_revoke.py # 期望(方案 A/B 落地后):变更接口带回墓碑
+cd ../imtree-frontend && python3 scripts/e2e-core.py                # 前端整体(18 项,编辑一项转强断言)
+```

@@ -1,74 +1,96 @@
 # imtree-frontend 待办
 
-状态约定:[ ] 待办 · [~] 进行中 · [x] 完成。顶层设计见 DESIGN-FRONTEND.md;给后端的请求见 BACKEND-GAPS.md(编号 G-*/E-* 与之对应)。
+状态约定:[ ] 待办 · [~] 进行中 · [x] 完成。路线与验收见 `PLAN-FRONTEND.md`(M0–M8);结构与不变量见 `DESIGN-FRONTEND.md`;给后端的请求见 `BACKEND-REQUESTS-batch3.md`(编号 #1–#11)。
 
-## 待拍板(阻塞项)
-- [x] 把 BACKEND-GAPS.md 交给后端项目,取回 4 项决定 —— 2026-10-22 已裁决并实现(见 VERIFY-2026-10-22.md)
-- [x] G-7 CORS + WS Origin 白名单 —— 已实现,实测通过
-- [ ] 确认技术栈默认值:Web=Svelte、桌面=Wails、Android=Kotlin+Compose
+## 待你拍板(默认值见 PLAN §1,无回复按默认走)
+- [ ] D1 验收部署:后端部署到 ECS(我按「主要后端在 ECS」理解);开发期本机 WSL + Playwright
+- [ ] D2 Web 零操作方案:ECS 公网 IP + Let's Encrypt IP 证书(shortlived,自动续期);需阿里云开放 80 做验证;未实测
+- [ ] D3 技术栈:Svelte 5 + Vite + TS
+- [ ] D4 Android 路线改为「原生壳 + Web 界面 + 引擎前台服务」(取消 Kotlin 聊天核心)
+- [x] D6 Web 访问局域网资源节点一律经云端转发(已拍板);局域网直连只给桌面壳/Android
+- [ ] D5 后端请求 #4(我的文件/删除)、#6(管理端读接口)要不要后端做
 
-## 已由后端解决(2026-10-22 验收)
-- [x] G-1 会话列表 / G-2 用户目录 / G-3 自助建会话 / G-6 对端已读 / G-8 current / G-18 登出 / G-4 群名 / G-5 服务清单
-- [x] G-10/G-11/G-13/G-19 文档口径;G-12 OPEN-QUESTIONS 已随快照同步
-- [x] G-14 撤回授权(含真实安全缺口修复)/ G-16 注册流程 / G-17 用户名唯一
-- [x] G-20 自助 L1;E-1~E-5、E-7、E-8 引擎改造
-- [x] 第二批改动已交付并验收(74ebd82):rid=0、Map 端口、schema 注释、module 路径定档不改、--parent-pid、android/arm64 产物、安卓回环可见性落档 —— 见 VERIFY-2026-10-22.md 第二批
-- [ ] 安卓真机三件事待做:lib*.so 形式 exec、FGS 拉起+父进程自退、息屏 30min 存活
-  (原 `updated_ts` 秒精度:前端本地按 msg_ts 排序覆盖,判定不追,见 VERIFY)
+## 已完成(协议核心,`packages/core-ts`)
+- [x] 帧编解码(半包/粘包、TV-11 逐字节)、连接序 0x49、AUTH(口令/refresh)、心跳(PONG 回填)
+- [x] refresh 串行 + 先落盘后使用;自动重连退避;发送队列(同 client_msg_id 补发,仅内存)
+- [x] MSG 幂等、MSG_ACK、NOTE(read)、群管理、编辑/撤回、PULL 补拉 + 空洞检测、墓碑游标
+- [x] 本地存储:内存仓 + 快照落盘(Node 原子写)
+- [x] 夹具 `conformance/`(frames / errors)、真链集成 `scripts/e2e-core.py`(18 项,编辑 1 项因后端缺陷跳过)
+- [x] 后端 G-1~G-20、E-1~E-5/E-7/E-8、第二批 6 条均已交付并验收(归档:`archive/VERIFY-2026-10-22.md`)
+- [x] 外部 module 能导入 `pkg/imtreeclient`(go.work + replace);后端定档不改 module 路径,前端 CI 需 checkout 后端
 
-## 阶段 0 契约与 spike
-- [x] 后端 docs 快照更新到 0e7aa27(含 OPEN-QUESTIONS/BACKEND-GAPS/MODULES 等)(`交付说明.md` 提交号同步),并补入 OPEN-QUESTIONS.md(G-12)
-- [ ] conformance/:TV-01~TV-12、帧字节样本(含 TV-11)、ERRORS 表驱动处理表(JSON)
-- [ ] spike:浏览器(前端域名)→ 自签 CA 后端的 wss + fetch 连通性(混合内容/私网访问限制),结论写入 DESIGN §5
-- [ ] spike:Android OkHttp 钉根 CA SPKI(TOFU)+ WebSocket 连通
-- [x] 外部模块能否导入 pkg/imtreeclient —— 已验证(go.work+replace 编译通过)
-- [ ] spike:Android 守护模式真机验证(Go 二进制 exec、FGS、socket;E-6 取消后的新路线)
-- [ ] spike:Wails 壳内嵌 clid(本地 replace),验证聊天(webview 内 TS)与引擎并存、两个 device_id 互不顶号
-- [ ] 本地起 imtreed(bootstrap→邀请→核销)作为集成测试夹具,脚本化
+## M0 连通 spike 与环境
+- [ ] 仓库配 Gitea 远端(当前无 remote)并 push 一次
+- [ ] npm workspaces 配置;`apps/web` 空骨架 + dev/build 脚本
+- [ ] S1 ECS 公网 IP 证书连通:手机移动网络访问 80 → Certbot 申请 IP 证书 → 手机/电脑浏览器零安装访问 + wss + CORS → 回填 DESIGN §5;失败退路=自签 CA
+- [ ] S2 `WebSocketTransport` 对真链跑现有 18 项集成
+- [ ] S3 续期与顶号窗口实测 → 回填 DESIGN,定后端请求 #11 方案
+- [ ] S4 Playwright 双上下文跑通"A 发 B 收"
+- [ ] 核对候选依赖(`@noble/hashes` 吞吐、二维码库、Playwright)的可用性
 
-## 阶段 1 协议核心(TS 已完成首刀;Kotlin 待开始,同一套夹具)
-- [x] 帧编解码(半包/粘包、长度前缀含头不含己、大端、rid 规则)—— `test/frame.test.ts` 对拍 TV-11
-- [x] 连接序(0x49)、AUTH(password/access_token)、AUTH_OK 参数 —— 真链通过
-- [x] 心跳(PING→PONG 回填 nonce/rid)、自动重连退避循环(start/stop)
-- [x] refresh 串行 + 先持久化后使用 —— `credentials.ts` single-flight;测试覆盖并发/落盘失败(TV-07 不重放)
-- [x] 发送队列(断网不丢、联网自动补发、重启保留待做)、自动重连退避、主动 reconnect()
-- [x] MSG 发送 + client_msg_id 幂等重发、MSG_ACK(ok/duplicate)—— 真链 duplicate 同 seq 通过
-- [x] NOTE(read)、GRP_ADD/KICK/LEAVE、edit/revoke —— 真链通(编辑受后端 BUG-EDIT-AUTHZ 阻塞,已挂跳过断言)
-- [x] 本地存储:快照序列化 + 落盘实现(原子写),重启后消息/游标仍在
-- [x] PULL 补拉、seq 空洞检测(二次仍缺→ERR_SEQ_GAP、游标不前进)、墓碑游标越过
-- [ ] (已并入上一行)
-- [ ] HTTP 客户端:Bearer、错误信封、两层 retryable、Retry-After、/files 分片上传(自记 idx)/下载/缩略图
-- [x] 对真实 imtreed 的集成测试:`scripts/e2e-core.py`(11 项:登录/建会话/发消息幂等/断线/补拉)
+## M1 核心补齐
+- [ ] WebSocketTransport(浏览器 + Node)
+- [ ] HTTP 客户端:Bearer、错误信封、两层 retryable、`Retry-After`、401 触发续期;覆盖 `/v1/*`、`/files/*`
+- [ ] IndexedDB:内存热缓存 + 按会话增量写穿;凭证库;**发送队列持久化**
+- [ ] 更新感知存储:同 seq 且 `head.edited_at` 更大 → 覆盖;撤回墓碑 → 覆盖(现仓会丢弃补拉带回的已编辑正文)
+- [ ] 会话同步服务:`/v1/convs` 合并、本地排序、未读、用户名目录缓存
+- [ ] 续期策略(按 S3 结论)
+- [ ] `ChatService` 门面(状态订阅 + 命令)
+- [ ] AUTH 带 `client_caps.device_name`
+- [ ] 单测 + 真链集成扩充
 
-## 阶段 2 聊天主路径(Web / Android 并行)
-- [ ] 邀请核销注册(始终带 username/password)、登录、登出(本地,G-18 前)、改密、设备列表/吊销
-- [ ] 会话列表/聊天页/未读/已读、断网发送队列、重连补拉
-- [ ] Web:多标签页单连接(Web Locks leader + BroadcastChannel)
-- [ ] Android:连接归 Service 单实例
-- [x] mock 层不再需要(G-1/2/3 已落地)
+## M2 Web 聊天主路径
+- [ ] 布局草图 2–3 案,由你一句话选定
+- [ ] 邀请码注册 / 登录 / 登出 / 改密 / 连接状态条
+- [ ] 会话列表(未读、预览、排序)、新建单聊、建群
+- [ ] 聊天页(分页、发送三态、已读、对端已读)
+- [ ] 群管理(改名/加人/踢人/退群);撤回;编辑(等后端 #1,入口先隐藏)
+- [ ] 单活动标签 + 接管(Web Locks)
+- [ ] PWA(manifest + 仅静态壳的 Service Worker)
+- [ ] 安全面:纯文本渲染、严格 CSP
+- [ ] Playwright 旅程:双用户收发、断网补拉恰得 N 条、刷新不丢待发
+- [ ] 手机验收(需 D1 的可达部署)
 
-## 阶段 3 转发与数据面
-- [ ] 引擎宿主:StateStore(系统凭据库实现)、事件桥(E-1~E-5 已交付)
-- [ ] go.work 接入后端本地克隆(module 仍为 imtree;CI 需 checkout 后端)
-- [ ] 桌面壳 Windows:Wails 工程、套 apps/web、引擎嵌入、托盘、开机自启(默认关)、WebDAV 挂载(复用 clid 挂载函数)、装根 CA
-- [ ] Platform 接口定稿(Mount/Unmount/TrustRootCA/SecretStore/Autostart/Tray)
-- [ ] Web:发 L1 口令页(文本+二维码,依赖 G-20)、服务列表(依赖 G-5)、授权单人(2h)、转发到群、撤销、"打开本地映射"
-- [ ] 云盘:选文件→分片上传(并发 2-4,续传)→消息附件;缩略图;下载(fetch 流)
-- [ ] 大文件分流提示:>50MB 云盘分片、>100MB 引导共享目录、>4GB 仅共享目录
-- [ ] Android:守护模式接入(前台服务拉起引擎、绑 127.0.0.1)、息屏 30min 存活验证、SAF DocumentsProvider
+## M3 云盘与附件
+- [ ] 流式 sha256 → 分片上传(并发 2–4、自记 idx 续传、`bad_chunks` 重传)
+- [ ] 附件消息、缩略图(Blob URL 缓存与回收)、下载(流式写盘/退化 Blob)
+- [ ] 大文件分流提示(>50MB / >100MB / >4GB)
+- [ ] 云盘页(依赖后端 #4;未落地先做"我发送过的附件")
+- [ ] 配额/上限提示(依赖后端 #3;未落地按错误码事后提示)
+- [ ] 错误体验:配额满、磁盘满、文件已回收、上传过期
+- [ ] Playwright:20MB 文件中途断网 → 只补传未成功分片,sha256 一致
 
-## 阶段 4 管理员与硬化
-- [ ] 管理员页:建号、建会话、邀请签发/吊销、审计查询
-- [ ] 限速/退避/磁盘满/配额等错误体验
-- [ ] 证书信任引导(装根 CA,Firefox/iOS 说明)
-- [ ] 本地搜索(Web wa-sqlite+OPFS / Android FTS5),覆盖率披露
-- [ ] Linux 桌面适配:WebKitGTK 支持范围、Platform 的 Linux 实现(gio/davfs2/rclone 选型;系统+NSS 装 CA;托盘降级)
+## M4 服务控制面
+- [ ] 服务清单页、发口令(文本 + 二维码 + 倒计时)
+- [ ] 授权单人(2h)/ 转发到群 / 撤销
+- [ ] 共享目录页 + 挂载指引
+- [ ] 设备与账号页(吊销、改密、登出)
+- [ ] "打开本地映射"占位(M6 前显示需要桌面端)
+
+## M5 管理员页
+- [ ] 建号、建会话、邀请签发/吊销、审计查询(含 chain_ok)
+- [ ] 用户/邀请列表、停用账号(依赖后端 #6)
+
+## M6 桌面壳(Windows)
+- [ ] S5:Wails 在 WSL 交叉编译 + go.work/replace + WebView Origin 入白名单
+- [ ] 套 `apps/web`;内嵌引擎(独立 device_id);凭据库 StateStore;配对流程
+- [ ] 映射管理(指定端口)、挂载、装根 CA、托盘、开机自启(默认关)
+- [ ] Platform 接口(Windows 实现)
+- [ ] 验收:旅程三(共享目录挂载 + 跨局域网取文件)
+
+## M7 Android(spike 门槛后)
+- [ ] 真机 spike:`lib*.so` exec 引擎 / 前台服务 + 父进程自退 / 息屏 30 分钟存活
+- [ ] 通过 → 原生壳(WebView + 引擎桥)+ SAF DocumentsProvider;不通过 → 手机只用 PWA 并写明
+
+## M8 硬化与可选
+- [ ] 证书信任引导页(仅自签 CA 退路时才做)
+- [ ] 本地搜索(wa-sqlite + OPFS,覆盖率披露)
+- [ ] 完整多标签页代理(BroadcastChannel)
+- [ ] Linux 桌面适配(WebKitGTK 范围、gio/davfs2/rclone 选型、NSS 装 CA、托盘降级)
 - [ ] 验收:后端 DESIGN §9 三旅程 + 安全底线复测
 
-## 待后端修(BACKEND-BUGS-2026-10-22.md)
-- [ ] BUG-EDIT-AUTHZ:编辑落库但回 ERR_SCOPE_DENIED(阻塞编辑功能)
-- [ ] BUG-OFFLINE-UPDATE:离线期间编辑/撤回补拉拿不到(撤回对离线方不生效)
-- [ ] sender_id 裸 id/principal 形态文档化;heartbeat_interval 25 vs 15
-
-## 备胎/挂账
-- [ ] 若 E-1 迟迟无结论:engine/ 内 fork clid(须标注待回归上游,并保留回迁任务)
+## 等后端(`BACKEND-REQUESTS-batch3.md`)
+- [ ] #1 编辑授权 bug(P0)· #2 离线编辑/撤回补拉(P1)· #11 access 续期(P1,待 S3)
+- [ ] #3 额度可见 · #4 文件列表/删除 · #5 群角色 · #6 管理端读接口(均 P1,可降级)
+- [ ] #7 设备名 · #8 心跳值 · #9 sender_id 成文 · #10 外部证书加载(P1,Web 零操作的前提)+ 根 CA 发现入口(P2)
+- [ ] 安卓真机三件事(见 M7)属前端验证项,不等后端
