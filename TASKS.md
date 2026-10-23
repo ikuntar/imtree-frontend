@@ -15,15 +15,15 @@
 - [x] refresh 串行 + 先落盘后使用;自动重连退避;发送队列(同 client_msg_id 补发,仅内存)
 - [x] MSG 幂等、MSG_ACK、NOTE(read)、群管理、编辑/撤回、PULL 补拉 + 空洞检测、墓碑游标
 - [x] 本地存储:内存仓 + 快照落盘(Node 原子写)
-- [x] 夹具 `conformance/`(frames / errors)、真链集成 `scripts/e2e-core.py`(18 项,编辑 1 项因后端缺陷跳过)
+- [x] 夹具 `conformance/`(frames / errors)、真链集成 `scripts/e2e-core.py`(19 项;编辑项已由后端修复转为强断言,2026-10-23 实测通过)
 - [x] 后端 G-1~G-20、E-1~E-5/E-7/E-8、第二批 6 条均已交付并验收(归档:`archive/VERIFY-2026-10-22.md`)
 - [x] 外部 module 能导入 `pkg/imtreeclient`(go.work + replace);后端定档不改 module 路径,前端 CI 需 checkout 后端
 
 ## M0 连通 spike 与环境
-- [ ] 仓库配 Gitea 远端(当前无 remote)并 push 一次
+- [x] 仓库配 Gitea 远端(当前无 remote)并 push 一次
 - [ ] npm workspaces 配置;`apps/web` 空骨架 + dev/build 脚本
 - [ ] S1 ECS 公网 IP 证书连通:手机移动网络访问 80 → Certbot 申请 IP 证书 → 手机/电脑浏览器零安装访问 + wss + CORS → 回填 DESIGN §5;失败退路=自签 CA
-- [ ] S2 `WebSocketTransport` 对真链跑现有 18 项集成
+- [x] S2 `WebSocketTransport` 对真链跑现有集成(19 项 × TCP/WS 双传输全过)
 - [ ] S3 续期与顶号窗口实测 → 回填 DESIGN,定后端请求 #11 方案
 - [ ] S4 Playwright 双上下文跑通"A 发 B 收"
 - [ ] 核对候选依赖(`@noble/hashes` 吞吐、二维码库、Playwright)的可用性

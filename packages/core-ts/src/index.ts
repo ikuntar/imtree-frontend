@@ -27,5 +27,7 @@ export { MemoryCredentials } from "./credentials.ts";
 export type { CredentialState, CredentialStore } from "./credentials.ts";
 export { NodeTcpTransport } from "./transport.ts";
 export type { TcpTransportOptions } from "./transport.ts";
+export { WebSocketTransport } from "./ws.ts";
+export type { WsTransportOptions } from "./ws.ts";
 export type { AuthOk, ClientEvent, ClientOptions, ClientState, PullResult, SendResult } from "./client.ts";
 export { bareUserId, asPrincipal, sameUser } from "./user.ts";

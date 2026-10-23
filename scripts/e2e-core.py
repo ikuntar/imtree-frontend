@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """e2e-core.py:起真实 imtreed,跑 TS 协议核心的会话层集成测试。
 
-用法:python3 scripts/e2e-core.py
+同一套断言跑两种传输(M0-S2 的验收):裸 TCP 帧口 与 后端 /ws(WebSocket)。
+用法:python3 scripts/e2e-core.py [tcp|ws|both(默认)]
 后端仓库位置默认 ~/project/imtree,可用 IMTREE_BACKEND 覆盖(前端 CI 需 checkout 后端,见 E-1)。
 """
 import os
@@ -17,31 +18,60 @@ if not os.path.isdir(os.path.join(BACKEND, "cmd", "imtreed")):
 
 import journeys as J  # noqa: E402
 
+CA_FILE = os.path.join(J.BASE, "data", "pki", "root_ca.crt")
+
+
+def run_one(transport, env):
+    print("\n=== 集成测试:传输 = %s ===" % transport, flush=True)
+    rc = subprocess.run(
+        ["node", "--experimental-strip-types", os.path.join(REPO, "packages/core-ts/test/integration.ts")],
+        env=env, cwd=REPO, timeout=240,
+    ).returncode
+    return rc
+
 
 def main():
+    which = sys.argv[1] if len(sys.argv) > 1 else "both"
+    if which not in ("tcp", "ws", "both"):
+        sys.exit("参数只能是 tcp / ws / both")
+
     # imtreed 从 cwd 读 db/schema.sql,必须站在后端仓库根启动
     os.chdir(BACKEND)
     J.build()
     J.start_gateway()
     J.seed_users()
-    env = dict(os.environ)
-    env.update({
+
+    base_env = dict(os.environ)
+    base_env.update({
         "IMTREE_FRAME": "127.0.0.1:%d" % J.PORTS["frame"],
         "IMTREE_HTTP": "127.0.0.1:%d" % J.PORTS["http"],
-        "IMTREE_CA": os.path.join(J.BASE, "data", "pki", "root_ca.crt"),
+        "IMTREE_CA": CA_FILE,
     })
+
+    rc = {}
     try:
-        rc = subprocess.run(
-            ["node", "--experimental-strip-types", os.path.join(REPO, "packages/core-ts/test/integration.ts")],
-            env=env, cwd=REPO, timeout=180,
-        ).returncode
+        if which in ("tcp", "both"):
+            rc["tcp"] = run_one("tcp", dict(base_env))
+        if which in ("ws", "both"):
+            ws_env = dict(base_env)
+            ws_env.update({
+                "IMTREE_TRANSPORT": "ws",
+                "IMTREE_WS": "127.0.0.1:%d" % J.PORTS["http"],
+                # 浏览器之外的 Node 端用系统信任库;自签 CA 经 NODE_EXTRA_CA_CERTS 注入
+                "NODE_EXTRA_CA_CERTS": CA_FILE,
+            })
+            rc["ws"] = run_one("ws", ws_env)
     finally:
         for p in J.PROCS:
             try:
                 p.terminate()
             except Exception:  # noqa: BLE001
                 pass
-    return rc
+
+    print("\n=== 汇总 ===")
+    for k, v in rc.items():
+        print("  %-4s %s" % (k, "PASS" if v == 0 else "FAIL(rc=%d)" % v))
+    return 0 if all(v == 0 for v in rc.values()) else 1
 
 
 if __name__ == "__main__":

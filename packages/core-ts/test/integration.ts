@@ -20,13 +20,28 @@ import { join } from "node:path";
 import { ImtreeClient } from "../src/client.ts";
 import { FileBackedStore } from "../src/store-node.ts";
 import { NodeTcpTransport } from "../src/transport.ts";
+import { WebSocketTransport } from "../src/ws.ts";
+import type { Transport } from "../src/transport.ts";
 import { bareUserId } from "../src/user.ts";
 
 const FRAME = process.env.IMTREE_FRAME ?? "127.0.0.1:28444";
 const HTTP = process.env.IMTREE_HTTP ?? "127.0.0.1:28080";
 const CA_PATH = process.env.IMTREE_CA ?? "";
+const WS = process.env.IMTREE_WS ?? "";
+/** 传输选择:给 IMTREE_WS(host:port)或 IMTREE_TRANSPORT=ws 就走 WS,否则裸 TCP。 */
+const USE_WS = process.env.IMTREE_TRANSPORT === "ws" || WS !== "";
 const caPem = CA_PATH ? new Uint8Array(readFileSync(CA_PATH)) : undefined;
 const caBuf = caPem ? Buffer.from(caPem) : undefined;
+
+/** 按环境变量造传输:两种传输跑同一套断言(WS 由后端 /ws 提供)。 */
+function mkTransport(): Promise<Transport> {
+  if (USE_WS) {
+    const wsHost = WS || HTTP;
+    return WebSocketTransport.create({ url: `wss://${wsHost}/ws` });
+  }
+  const [host, portStr] = FRAME.split(":");
+  return NodeTcpTransport.create({ host: host!, port: Number(portStr), caPem });
+}
 
 const results: Array<{ name: string; ok: boolean; detail?: string }> = [];
 
@@ -36,11 +51,10 @@ function check(name: string, ok: boolean, detail = ""): void {
 }
 
 function mkClient(deviceId: string, tag: string): ImtreeClient {
-  const [host, portStr] = FRAME.split(":");
   return new ImtreeClient({
     deviceId,
     ackTimeoutMs: 8000,
-    transport: () => NodeTcpTransport.create({ host: host!, port: Number(portStr), caPem }),
+    transport: mkTransport,
     onEvent: (ev) => {
       if (ev.kind === "state") console.log(`    [${tag}] state=${ev.state}`);
       if (ev.kind === "error") console.log(`    [${tag}] error=${ev.error?.message}`);
@@ -101,6 +115,7 @@ function waitFor(fn: () => boolean, timeoutMs = 8000, label = ""): Promise<void>
 }
 
 async function main(): Promise<void> {
+  console.log(`  传输 = ${USE_WS ? `WebSocket(${WS || HTTP}/ws)` : `TCP(${FRAME})`}`);
   const alice = mkClient("int-alice-dev", "alice");
   const bob = mkClient("int-bob-dev", "bob");
 
@@ -121,7 +136,10 @@ async function main(): Promise<void> {
 
   const sent: Array<{ seq: number; status: string }> = [];
   for (let i = 1; i <= 3; i++) sent.push(await alice.sendText(convId, `集成消息 ${i}`));
-  check("连发 3 条各得递增 seq", sent.map((s) => s.seq).join(",") === "1,2,3", JSON.stringify(sent));
+  // 同一后端上多次跑(或会话复用)seq 不保证从 1 起:只断言三条相连递增
+  const base = sent[0]!.seq;
+  const expectSeq = [base, base + 1, base + 2].join(",");
+  check("连发 3 条各得递增 seq", sent.map((s) => s.seq).join(",") === expectSeq, JSON.stringify(sent));
 
   // 幂等:同 client_msg_id 重发 → duplicate 且同 seq
   const explicitId = globalThis.crypto.randomUUID();
@@ -205,7 +223,7 @@ async function main(): Promise<void> {
       deviceId: "int-alice-disk",
       store: FileBackedStore.open(storePath),
       ackTimeoutMs: 8000,
-      transport: () => NodeTcpTransport.create({ host: FRAME.split(":")[0]!, port: Number(FRAME.split(":")[1]), caPem }),
+      transport: mkTransport,
     });
     await withDisk.connect();
     await withDisk.authPassword("alice", "alicepw");
