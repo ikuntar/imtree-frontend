@@ -1,6 +1,6 @@
 # imtree-frontend 待办
 
-状态约定:[ ] 待办 · [~] 进行中 · [x] 完成。路线与验收见 `PLAN-FRONTEND.md`(M0–M8);结构与不变量见 `DESIGN-FRONTEND.md`;给后端的请求见 `BACKEND-REQUESTS-batch3.md`(编号 #1–#11)。
+状态约定:[ ] 待办 · [~] 进行中 · [x] 完成。路线与验收见 `PLAN-FRONTEND.md`(M0–M8);结构与不变量见 `DESIGN-FRONTEND.md`;给后端的请求见 `BACKEND-REQUESTS-batch3.md`(编号 #1–#12)。
 
 ## 待你拍板(默认值见 PLAN §1,无回复按默认走)
 - [ ] D1 验收部署:后端部署到 ECS(我按「主要后端在 ECS」理解);开发期本机 WSL + Playwright
