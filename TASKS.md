@@ -21,7 +21,7 @@
 
 ## M0 连通 spike 与环境
 - [x] 仓库配 Gitea 远端(当前无 remote)并 push 一次
-- [ ] npm workspaces 配置;`apps/web` 空骨架 + dev/build 脚本
+- [x] npm workspaces 配置;`apps/web` 骨架 + dev/build 脚本(Svelte 5 + Vite,自托管 Geist/Geist Mono)
 - [ ] S1 ECS 公网 IP 证书连通:手机移动网络访问 80 → Certbot 申请 IP 证书 → 手机/电脑浏览器零安装访问 + wss + CORS → 回填 DESIGN §5;失败退路=自签 CA
 - [x] S2 `WebSocketTransport` 对真链跑现有集成(19 项 × TCP/WS 双传输全过)
 - [x] S3 续期与顶号窗口实测(结论:S3 实测见 DESIGN §5;续期=到期前主动重连+refresh 轮换,顶号不丢消息)
@@ -41,7 +41,10 @@
 - [ ] 浏览器真 IndexedDB 路径的实测(留到 M2 的 Playwright;Node 侧已用同语义 `MemoryKv` 覆盖)
 
 ## M2 Web 聊天主路径
-- [ ] 布局草图 2–3 案,由你一句话选定
+- [x] 布局与视觉方向:按 design-taste-frontend 的 app-screen 流程出稿(`achromatic-ledger`),结果落 `UI-SPEC.md`(用户授权自定,不再等拍板)
+- [x] 界面骨架:三栏/手机单列 + 底栏、会话列表、会话视图、投递账本、登录页、七种状态;演示数据可离线看(`npm run web:dev`)
+- [ ] 真链联调:同一 `ChatService` 门面接真后端(需 S1 的可信 HTTPS,或本机忽略证书的开发开关)
+- [ ] 邀请码注册页(登录页已留入口)
 - [ ] 邀请码注册 / 登录 / 登出 / 改密 / 连接状态条
 - [ ] 会话列表(未读、预览、排序)、新建单聊、建群
 - [ ] 聊天页(分页、发送三态、已读、对端已读)

@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "svelte"],
+    "baseUrl": ".",
+    "paths": {
+      "@imtree/core/browser": ["../../packages/core-ts/src/browser.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.svelte", "vite.config.ts"]
+}

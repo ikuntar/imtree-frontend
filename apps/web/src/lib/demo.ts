@@ -1,0 +1,103 @@
+/**
+ * demo.ts:界面演示数据(没有后端时用;同时是布局与密度的样板)。
+ *
+ * 规矩:数字从行里算,不手写"未读 3";时间有序;内容是这个产品真会遇到的事
+ * (自建服务、挂载、证书、断网补发),不是 lorem。
+ */
+
+export type MsgState = "sent" | "read" | "queued" | "failed";
+
+export interface UiMessage {
+  id: string;
+  seq: number;
+  senderId: string;
+  mine: boolean;
+  body: string;
+  ts: number;
+  state: MsgState;
+  /** 重试次数(仅 queued 时有意义)。 */
+  attempts?: number;
+  tombstone?: boolean;
+}
+
+export interface UiConv {
+  id: string;
+  name: string;
+  kind: "p2p" | "grp";
+  members: number;
+  /** 已读水位序号;未读由消息里 seq > readSeq 且非自己的条数算出。 */
+  readSeq: number;
+  messages: UiMessage[];
+}
+
+const now = Date.now();
+const min = 60_000;
+const hour = 60 * min;
+
+function msg(
+  seq: number,
+  senderId: string,
+  body: string,
+  at: number,
+  state: MsgState,
+  extra: Partial<UiMessage> = {},
+): UiMessage {
+  return {
+    id: `m-${senderId}-${seq}-${at}`,
+    seq,
+    senderId,
+    mine: senderId === "u-me",
+    body,
+    ts: at,
+    state,
+    ...extra,
+  };
+}
+
+export const ME = { id: "u-me", name: "我" };
+
+export function demoConvs(): UiConv[] {
+  const chenMo: UiMessage[] = [
+    msg(1, "u-chen", "文档我放共享目录了,/srv/imtree/docs 下面是编译好的。", now - 26 * hour, "read"),
+    msg(2, "u-me", "拿到了,谢谢。那边机器是跑的 nightly 还是稳定版?", now - 25 * hour, "read"),
+    msg(3, "u-chen", "稳定版,8443 那台。证书是上周换的,你手机不用装根证书就能开。", now - 3 * hour, "read"),
+    msg(4, "u-chen", "顺带问一句,云盘那边 20MB 的那个包能传上去吗?我这边限速看着有点慢。", now - 8 * min, "read"),
+    msg(5, "u-chen", "如果传不上去就先走共享目录,我这边直接读。", now - 2 * min + 40_000, "read"),
+    msg(6, "u-me", "先试云盘,20MB 分三片应该没问题。传完我把 sha256 发你。", now - 90_000, "read"),
+    msg(7, "u-chen", "好。另外提醒一句:你那边要是断网,发出去的消息会排队,重连后自己补发,不用重打。", now - 70_000, "read"),
+    msg(8, "u-me", "知道,我刚在电梯里试过了,上来就补发了。", now - 50_000, "read"),
+    // 断网时发的两条:留在队列里,界面上就是"待发"
+    msg(9, "u-me", "那我先传 20MB 那个包,传完告诉你。", now - 40_000, "queued", { attempts: 1 }),
+    msg(10, "u-me", "另一个 300MB 的走共享目录。", now - 30_000, "queued", { attempts: 0 }),
+  ];
+
+  const nas: UiMessage[] = [
+    msg(1, "u-lin", "挂载点改到 127.0.0.1:28088 了,网页上那个一键打开现在能进。", now - 30 * hour, "read"),
+    msg(2, "u-me", "看到服务清单里在线了。局域网那台呢?", now - 29 * hour, "read"),
+    msg(3, "u-lin", "局域网要走桌面端或手机端直连,网页这边只走云端转发,慢一点但能用。", now - 28 * hour, "read"),
+    msg(4, "u-me", "行,我先把大文件丢共享目录。", now - 27 * hour, "read"),
+  ];
+
+  const alert: UiMessage[] = [
+    msg(1, "u-sys", "磁盘水位 82%,还剩 18.4 GB。", now - 9 * hour, "read"),
+    msg(2, "u-me", "先清回收站,里面有两周前的构建产物。", now - 8 * hour, "read"),
+    msg(3, "u-sys", "已清 6.2 GB,水位 61%。", now - 7 * hour, "read"),
+    msg(4, "u-sys", "另外:8443 的证书还有 4 天到期,续期脚本会在到期前 3 天跑。", now - 6 * hour, "read"),
+  ];
+
+  return [
+    { id: "c-chen", name: "陈墨", kind: "p2p", members: 2, readSeq: 8, messages: chenMo },
+    // 这一条刻意留 2 条未读:列表上要能看到未读的样子
+    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, readSeq: 2, messages: nas },
+    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, readSeq: 4, messages: alert },
+  ];
+}
+
+/** 未读 = 别人发的、seq 超过已读水位的条数(不是手写数字)。 */
+export function unreadOf(c: UiConv): number {
+  return c.messages.filter((m) => !m.mine && m.seq > c.readSeq).length;
+}
+
+export function lastOf(c: UiConv): UiMessage | undefined {
+  return c.messages[c.messages.length - 1];
+}

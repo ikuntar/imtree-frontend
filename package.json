@@ -2,11 +2,19 @@
   "name": "imtree-frontend",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.6" },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.6"
+  },
   "scripts": {
     "test": "node --experimental-strip-types --test packages/core-ts/test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "e2e": "python3 scripts/e2e-core.py"
+    "e2e": "python3 scripts/e2e-core.py",
+    "web:dev": "npm --workspace @imtree/web run dev",
+    "web:build": "npm --workspace @imtree/web run build"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

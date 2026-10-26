@@ -2,7 +2,8 @@
 
 状态:v2(2026-10-22)· 契约快照取自后端 `74ebd82`(见 `交付说明.md`);G/E 系列诉求已全部处置,不再逐条追
 契约来源:`docs/`(后端文档包,只读快照,**不在此处改**)。本文只写前端自己的决定(结构/不变量/假设)。
-开发路线与验收:`PLAN-FRONTEND.md`(M0–M8);任务勾选:`TASKS.md`;给后端的请求:`BACKEND-REQUESTS-batch3.md`。
+开发路线与验收:`PLAN-FRONTEND.md`(M0–M8);任务勾选:`TASKS.md`;给后端的请求:`BACKEND-REQUESTS-batch3.md`;
+界面规范(风格/布局/状态/文案口径):`UI-SPEC.md`。
 前两批诉求的原文与后端裁决:后端仓库 `docs/BACKEND-GAPS.md`;验收记录:`archive/VERIFY-2026-10-22.md`。
 
 ## 1. 范围与形态

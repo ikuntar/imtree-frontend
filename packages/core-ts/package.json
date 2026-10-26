@@ -1,0 +1,11 @@
+{
+  "name": "@imtree/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "imtree 客户端协议核心(零运行时依赖)",
+  "exports": {
+    ".": "./src/index.ts",
+    "./browser": "./src/browser.ts"
+  }
+}
