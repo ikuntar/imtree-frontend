@@ -175,6 +175,15 @@ export class ChatService {
     await this.bootstrap();
   }
 
+  /**
+   * 注册:用邀请码建号,然后**立刻用同一组用户名口令登录**(服务端注册只建号、不发凭证)。
+   * 返回登录结果;失败时抛 HttpError(码见 API §1.1:邀请码无效/重名/限速)。
+   */
+  async register(inviteCode: string, username: string, password: string): Promise<AuthOk> {
+    await this.http.redeemInvite(inviteCode, username.trim(), password);
+    return this.login(username.trim(), password);
+  }
+
   /** 只登录一次(不挂重连循环;测试/一次性脚本用)。 */
   async login(username: string, password: string): Promise<AuthOk> {
     await this.client.connect();

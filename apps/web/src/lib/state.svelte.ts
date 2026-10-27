@@ -60,6 +60,9 @@ class AppState {
   svc: ChatService | null = null;
   /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
   devLog: (brief: string) => void = () => {};
+  /** 另一个标签页已持有连接(同 device_id 会互相顶号,所以这里主动让位)。 */
+  leaderBlocked = $state(false);
+  private releaseLeader: (() => void) | null = null;
 
   get active(): UiConv | undefined {
     return this.convs.find((c) => c.id === this.activeId);
@@ -92,7 +95,75 @@ class AppState {
       if (first) this.select(first);
       return;
     }
+    if (!(await this.claimLeadership())) return;
     await this.connectReal(server);
+  }
+
+  /**
+   * 单活动标签页(Web Locks)。同 device_id 的第二条连接会被服务端判为顶号,
+   * 而两个标签页共用一份 refresh 还会因轮换竞争触发"重放"。
+   * 拿不到锁就让位,由界面提示"已在别处打开",而不是两边都连。
+   */
+  async claimLeadership(force = false): Promise<boolean> {
+    if (force || typeof navigator === "undefined" || !navigator.locks) {
+      this.leaderBlocked = false;
+      return true;
+    }
+    const got = await new Promise<boolean>((resolve) => {
+      navigator.locks
+        .request("imtree:leader", { ifAvailable: true }, async (lock) => {
+          if (!lock) {
+            resolve(false);
+            return;
+          }
+          resolve(true);
+          // 持有到页面关闭/主动释放:用一个不 resolve 的 Promise 占住锁
+          await new Promise<void>((done) => {
+            this.releaseLeader = done;
+          });
+        })
+        .catch(() => resolve(false));
+    });
+    this.leaderBlocked = !got;
+    return got;
+  }
+
+  /** 用户在"已在别处打开"的提示里选择强行在此连接。 */
+  async forceTakeOver(): Promise<void> {
+    this.leaderBlocked = false;
+    this.releaseLeader = null;
+    await this.boot();
+  }
+
+  /** 注册:邀请码建号 + 立刻登录(服务端注册只建号、不发凭证)。 */
+  async register(server: string, inviteCode: string, username: string, password: string): Promise<void> {
+    this.error = null;
+    this.connection = "connecting";
+    try {
+      await this.ensureService(server);
+      await this.svc!.register(inviteCode, username, password);
+      this.meName = this.svc?.self?.name ?? username;
+      this.demo = false;
+      await this.svc!.refreshConvs();
+    } catch (e) {
+      this.connection = "offline";
+      this.error = e instanceof Error ? e.message : String(e);
+      throw e;
+    }
+  }
+
+  /** 建好(或复用)门面实例;登录/注册共用。 */
+  private async ensureService(server: string): Promise<void> {
+    if (this.svc) return;
+    const ep = endpoints(server);
+    this.svc = await ChatService.open({
+      transport: async () => WebSocketTransport.create({ url: ep.ws }),
+      httpBaseUrl: ep.http,
+      deviceId: deviceId(),
+      deviceName: deviceName(),
+      kv: await IdbKv.open("imtree"),
+    });
+    this.svc.subscribe((ev) => this.onServiceEvent(ev));
   }
 
   private async connectReal(server: string): Promise<void> {
@@ -219,18 +290,8 @@ class AppState {
     this.error = null;
     this.connection = "connecting";
     try {
-      if (!this.svc) {
-        const ep = endpoints(server);
-        this.svc = await ChatService.open({
-          transport: async () => WebSocketTransport.create({ url: ep.ws }),
-          httpBaseUrl: ep.http,
-          deviceId: deviceId(),
-          deviceName: deviceName(),
-          kv: await IdbKv.open("imtree"),
-        });
-        this.svc.subscribe((ev) => this.onServiceEvent(ev));
-      }
-      await this.svc.login(username, password);
+      await this.ensureService(server);
+      await this.svc!.login(username, password);
       this.meName = this.svc.self?.name ?? username;
       this.demo = false;
       await this.svc.refreshConvs();

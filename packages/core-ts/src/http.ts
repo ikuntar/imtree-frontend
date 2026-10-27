@@ -196,9 +196,21 @@ export class ImtreeHttp {
     return this.post("/v1/password", { old_password: oldPassword, new_password: newPassword });
   }
 
-  /** POST /v1/invites/redeem(免鉴权;纯核销会因 FK 缺失失败,始终带用户名口令)。 */
-  redeemInvite(code: string, username: string, password: string): Promise<Record<string, unknown>> {
-    return this.request("POST", "/v1/invites/redeem", { code, username, password }, { noRetry: true });
+  /**
+   * POST /v1/invites/redeem(免鉴权;只有"建号+核销"一种模式,必须带用户名口令)。
+   * 字段名是 `invite_code`(API §1.1),不是 `code` —— 写错会被后端按 400 拒。
+   */
+  redeemInvite(
+    inviteCode: string,
+    username: string,
+    password: string,
+  ): Promise<{ status: string; user_id?: string; login_hint?: string }> {
+    return this.request(
+      "POST",
+      "/v1/invites/redeem",
+      { invite_code: inviteCode, username, password },
+      { noRetry: true },
+    );
   }
 
   // ---------------------------------------------------------------- 内部

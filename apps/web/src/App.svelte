@@ -14,7 +14,21 @@
   const view = $derived(app.activeId ? "chat" : "list");
 </script>
 
-{#if app.needLogin}
+{#if app.leaderBlocked}
+  <div class="login">
+    <div class="login__card">
+      <div class="login__brand">已在另一个标签页打开</div>
+      <p class="login__lede">
+        同一个账号在两处同时连接会互相顶号(服务端按设备判定),消息也会重复补拉。
+        建议关掉另一个标签页;确实要在这里用,可以接管。
+      </p>
+      <div class="login__row">
+        <button class="btn" type="button" onclick={() => app.forceTakeOver()}>在这里接管</button>
+        <button class="btn btn--text" type="button" onclick={() => location.reload()}>重新检查</button>
+      </div>
+    </div>
+  </div>
+{:else if app.needLogin}
   <Login />
 {:else if app.screen === "chats"}
   <div class="shell" data-view={view}>

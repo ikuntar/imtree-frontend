@@ -161,3 +161,16 @@ test("Retry-After 支持秒数与 HTTP 日期", () => {
   const ms = parseRetryAfter(at)!;
   assert.ok(ms > 3000 && ms <= 5000, `日期形态应换算成剩余毫秒,实际 ${ms}`);
 });
+
+test("核销邀请码用 invite_code 字段(API §1.1),不是 code", async () => {
+  const { fetchImpl, calls } = fakeFetch([json({ status: "redeemed", user_id: "u9" })]);
+  const http = new ImtreeHttp({ baseUrl: "https://h", accessToken: () => undefined, fetchImpl });
+  const r = await http.redeemInvite("ABC-DEF", "carol2", "pw");
+  assert.equal(r.status, "redeemed");
+  assert.deepEqual(JSON.parse(calls[0]!.body!), {
+    invite_code: "ABC-DEF",
+    username: "carol2",
+    password: "pw",
+  });
+  assert.equal(calls[0]!.headers.Authorization, undefined, "核销免鉴权,不该带 Authorization");
+});

@@ -102,6 +102,20 @@ export class NoCredentialsError extends Error {
   }
 }
 
+/**
+ * 同一个 refresh 值**已经提交过一次,且结果未知**(发送超时/连接中断)。
+ *
+ * 为什么必须停:refresh 是一次性轮换,服务端把"旧值再次出现"当泄露信号 →
+ * 吊销该用户**全部**会话。所以宁可让用户重新登录,也绝不重放同一个值。
+ * 若上一次其实成功(只是响应丢了),盘上会已有新值,下次鉴权会自动用新值。
+ */
+export class RefreshReplayedError extends Error {
+  constructor() {
+    super("refresh 已提交过且结果未知:为免触发全端吊销,不再重放,需要重新登录");
+    this.name = "RefreshReplayedError";
+  }
+}
+
 export class SeqGapError extends Error {
   convId: string;
   expectedAt: number;
@@ -136,6 +150,8 @@ export class ImtreeClient {
   /** 本轮连接是否已拆(onFatal/onClosed 互相调用的重入闸)。 */
   private down = true;
   private refreshInFlight: Promise<AuthOk> | null = null;
+  /** 本进程已提交过的 refresh 值(一次轮换一次提交;结果未知也不许重放)。 */
+  private spentRefresh = new Set<string>();
   private onlineWaiters: Array<() => void> = [];
   private drainRunning = false;
   private creds: CredentialStore;
@@ -244,7 +260,7 @@ export class ImtreeClient {
     const refresh = this.credentials.refreshToken;
     if (refresh) {
       try {
-        return await this.authWith({ proto_version: 1, method: "access_token", token: refresh, device_id: this.opts.deviceId });
+        return await this.submitRefresh(refresh);
       } catch (e) {
         if (this.isFatalAuth(e)) throw e; // 吊销/设备不符:不得回退到口令,也绝不重试
         // 过期等可恢复错误:退回口令登录(若调用方给了)
@@ -279,18 +295,30 @@ export class ImtreeClient {
     });
   }
 
-  /** 手动续期(语义同 authenticate 的 refresh 分支,同样串行)。 */
+  /** 手动续期(语义同 authenticate 的 refresh 分支,同样串行且不重放)。 */
   async authRefresh(refreshToken: string): Promise<AuthOk> {
     if (this.refreshInFlight) return this.refreshInFlight;
-    this.refreshInFlight = this.authWith({
-      proto_version: 1,
-      method: "access_token",
-      token: refreshToken,
-      device_id: this.opts.deviceId,
-    }).finally(() => {
+    this.refreshInFlight = this.submitRefresh(refreshToken).finally(() => {
       this.refreshInFlight = null;
     });
     return this.refreshInFlight;
+  }
+
+  /**
+   * 提交一次 refresh(唯一入口):先看盘上有没有更新的值,再检查是否已提交过。
+   * 规矩:同一个值绝不发第二次 —— 宁可要求重新登录,也不触发服务端的全端吊销。
+   */
+  private async submitRefresh(refresh: string): Promise<AuthOk> {
+    let token = refresh;
+    const stored = await this.creds.load();
+    if (stored?.refreshToken && stored.refreshToken !== token) {
+      // 上一次轮换其实成功了(只是内存没更新/响应迟到):用盘上的新值
+      token = stored.refreshToken;
+      this.credentials = { ...this.credentials, ...stored };
+    }
+    if (this.spentRefresh.has(token)) throw new RefreshReplayedError();
+    this.spentRefresh.add(token);
+    return this.authWith({ proto_version: 1, method: "access_token", token, device_id: this.opts.deviceId });
   }
 
   private async authWith(payload: Record<string, unknown>): Promise<AuthOk> {
@@ -679,7 +707,7 @@ export class ImtreeClient {
   }
 
   private isFatalAuth(e: unknown): boolean {
-    if (e instanceof NoCredentialsError) return true;
+    if (e instanceof NoCredentialsError || e instanceof RefreshReplayedError) return true;
     if (!(e instanceof ErrResponse)) return false;
     return (
       e.code === "ERR_TOKEN_REVOKED" ||
