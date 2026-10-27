@@ -49,7 +49,7 @@ export { WebSocketTransport } from "./ws.ts";
 export type { WsTransportOptions } from "./ws.ts";
 export type { Transport } from "./transport.ts";
 
-export { ImtreeClient, ErrResponse, SeqGapError } from "./client.ts";
+export { ImtreeClient, ErrResponse, SeqGapError, NoCredentialsError } from "./client.ts";
 export type { AuthOk, ClientEvent, ClientState, PullResult, SendResult } from "./client.ts";
 
 export { bareUserId, asPrincipal, sameUser } from "./user.ts";

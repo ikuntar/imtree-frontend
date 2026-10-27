@@ -91,6 +91,17 @@ export class ErrResponse extends Error {
   }
 }
 
+/**
+ * 没有任何可用凭证(既无 refresh,也没给用户名口令)。
+ * 这不是"网络抖动",重试一万次也不会成功 —— 必须立刻进入 auth_failed,让界面去登录页。
+ */
+export class NoCredentialsError extends Error {
+  constructor() {
+    super("缺少可用凭证:既没有 refresh,也没有用户名口令");
+    this.name = "NoCredentialsError";
+  }
+}
+
 export class SeqGapError extends Error {
   convId: string;
   expectedAt: number;
@@ -168,7 +179,7 @@ export class ImtreeClient {
         await this.waitDisconnected();
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
-        if (this.isFatalAuth(err)) {
+        if (this.isFatalAuth(err) || err instanceof NoCredentialsError) {
           this.setState("auth_failed");
           this.emit({ kind: "error", error: err });
           this.outbox.closeAll(err);
@@ -241,7 +252,7 @@ export class ImtreeClient {
       }
     }
     if (!this.username || !this.password) {
-      throw new Error("缺少可用凭证:既没有 refresh,也没有用户名口令");
+      throw new NoCredentialsError();
     }
     return this.authWith({
       proto_version: 1,
@@ -668,6 +679,7 @@ export class ImtreeClient {
   }
 
   private isFatalAuth(e: unknown): boolean {
+    if (e instanceof NoCredentialsError) return true;
     if (!(e instanceof ErrResponse)) return false;
     return (
       e.code === "ERR_TOKEN_REVOKED" ||

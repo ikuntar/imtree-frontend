@@ -112,3 +112,16 @@ it must feel like a precise instrument, not a template" --style achromatic-ledge
 
 未按单重绘任何槽位(shell 的两处落地:桌面用 56px 图标栏而非 256px 文字侧栏,手机折叠为底栏——
 方向单的 inbox 模式允许"230px 侧栏或 55px 图标栏",电话端按 app-screens §12 折叠)。
+
+## 8. 开发期怎么看真数据(不是生产形态)
+
+```bash
+python3 workspace/dev-gateway.py start     # 起本机 imtreed(8443/8444)+ 种子数据,打印它基于的后端提交与脏文件
+npm run web:dev                            # Vite 在 127.0.0.1:5273
+# 打开 http://127.0.0.1:5273/?server=dev   → 用 alice/alicepw 登录
+python3 workspace/bob-send.py "xxx"        # 用另一个身份发一条,验证实时推送
+python3 workspace/dev-gateway.py stop
+```
+
+`?server=dev` = 同源,由 Vite 反代到本机后端(代理层摘掉 `Origin`,走非浏览器客户端分支)。
+生产形态是 `?server=https://<host>:8443`,依赖公共证书 + 后端 `allowed_origins`(S1 之后)。

@@ -2,10 +2,20 @@
   import { app } from "./state.svelte.ts";
   import Mark from "./Mark.svelte";
 
-  let server = $state(new URLSearchParams(location.search).get("server") ?? "");
+  const fromQuery = new URLSearchParams(location.search).get("server");
+  let server = $state(!fromQuery || fromQuery === "dev" ? "dev" : fromQuery);
   let username = $state("");
   let password = $state("");
   let busy = $state(false);
+
+  /** 内部错误翻成人话(界面不把技术措辞丢给用户)。 */
+  function friendly(msg: string): string {
+    if (msg.includes("缺少可用凭证")) return "还没有登录。用用户名和口令登录一次,之后会自动续上。";
+    if (msg.includes("ERR_NOT_AUTHENTICATED")) return "用户名或口令不对。";
+    if (msg.includes("ERR_RATE_LIMITED")) return "试得太频繁了,等一分钟再试。";
+    if (msg.toLowerCase().includes("fetch") || msg.includes("ws ")) return "连不上服务器。确认地址、端口,以及服务器是否在运行。";
+    return msg;
+  }
 
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
@@ -30,7 +40,7 @@
 
     <label class="field">
       <span>服务器地址</span>
-      <input bind:value={server} placeholder="https://你的服务器:8443" autocomplete="url" required />
+      <input bind:value={server} placeholder="dev(本机联调)或 https://你的服务器:8443" autocomplete="url" required />
     </label>
     <label class="field">
       <span>用户名</span>
@@ -53,7 +63,7 @@
     </div>
 
     {#if app.error}
-      <p class="login__err">{app.error}</p>
+      <p class="login__err">{friendly(app.error)}</p>
     {/if}
   </form>
 </div>

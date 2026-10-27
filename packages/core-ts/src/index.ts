@@ -32,7 +32,7 @@ export { KvCredentials } from "./credentials.ts";
 export { OutboxPersistence } from "./outbox-persist.ts";
 export type { PersistedOutboxEntry } from "./outbox.ts";
 export type { Transport } from "./transport.ts";
-export { ImtreeClient, ErrResponse, SeqGapError } from "./client.ts";
+export { ImtreeClient, ErrResponse, SeqGapError, NoCredentialsError } from "./client.ts";
 export { Outbox } from "./outbox.ts";
 export type { OutboxEntry, OutboxStatus, SendOutcome } from "./outbox.ts";
 export { MemoryCredentials } from "./credentials.ts";

@@ -18,6 +18,20 @@ import { preview } from "./format.ts";
 export type Screen = "chats" | "files" | "services" | "me";
 export type Connection = "online" | "connecting" | "offline" | "relogin";
 
+/**
+ * 端点解析。
+ *  - `server=dev`:同源,由 Vite 开发服务器反代到本机 imtreed(免自签证书、免后端 CORS);
+ *  - 其他值:直连(生产形态,需要可信 HTTPS 与 allowed_origins)。
+ */
+function endpoints(server: string): { http: string; ws: string } {
+  if (server === "dev") {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    return { http: location.origin, ws: `${proto}//${location.host}/ws` };
+  }
+  const base = server.replace(/\/+$/, "");
+  return { http: base, ws: base.replace(/^http/, "ws") + "/ws" };
+}
+
 function deviceId(): string {
   const key = "imtree.device";
   const saved = localStorage.getItem(key);
@@ -44,6 +58,8 @@ class AppState {
   error = $state<string | null>(null);
   /** 真实模式下的服务门面。 */
   svc: ChatService | null = null;
+  /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
+  devLog: (brief: string) => void = () => {};
 
   get active(): UiConv | undefined {
     return this.convs.find((c) => c.id === this.activeId);
@@ -81,10 +97,10 @@ class AppState {
 
   private async connectReal(server: string): Promise<void> {
     this.connection = "connecting";
-    const wsUrl = server.replace(/^http/, "ws").replace(/\/+$/, "") + "/ws";
+    const ep = endpoints(server);
     const svc = await ChatService.open({
-      transport: async () => WebSocketTransport.create({ url: wsUrl }),
-      httpBaseUrl: server.replace(/\/+$/, ""),
+      transport: async () => WebSocketTransport.create({ url: ep.ws }),
+      httpBaseUrl: ep.http,
       deviceId: deviceId(),
       deviceName: deviceName(),
       kv: await IdbKv.open("imtree"),
@@ -100,6 +116,7 @@ class AppState {
   }
 
   private onServiceEvent(ev: ServiceEvent): void {
+    this.devLog(ev.kind === "error" ? `ERR ${ev.error.message}` : ev.kind === "convs" ? `convs ${ev.items.length}` : ev.kind);
     if (ev.kind === "state") {
       this.connection =
         ev.state === "online" ? "online" : ev.state === "auth_failed" ? "relogin" : ev.state === "connecting" ? "connecting" : "offline";
@@ -111,13 +128,17 @@ class AppState {
     }
     if (ev.kind === "convs") {
       this.convs = ev.items.map((item) => toUiConv(item, this.svc, ev.names));
-      if (!this.activeId && this.convs[0]) this.activeId = this.convs[0].convId;
+      // 首屏没有选中项时自动打开第一条;已有选中项则重拉它的消息
+      // (登录/重连后 convs 会再发一次,此时旧消息可能还没拉过)
+      const first = this.convs[0];
+      if (!this.activeId && first && this.screen === "chats") this.select(first.id);
+      else void this.reloadActive();
       return;
     }
     if (ev.kind === "message") {
       const conv = this.convs.find((c) => c.id === ev.convId);
       if (!conv) return;
-      const m = toUiMessage(ev.message, this.meName);
+      const m = toUiMessage(ev.message, this.svc?.self?.userId ?? "");
       const i = conv.messages.findIndex((x) => x.seq === m.seq);
       if (i >= 0) conv.messages[i] = m;
       else conv.messages.push(m);
@@ -139,7 +160,7 @@ class AppState {
       void this.svc
         .openConv(id)
         .then((msgs) => {
-          conv.messages = msgs.map((m) => toUiMessage(m, this.meName));
+          conv.messages = msgs.map((m) => toUiMessage(m, this.svc?.self?.userId ?? ""));
         })
         .catch((e: unknown) => {
           this.error = e instanceof Error ? e.message : String(e);
@@ -170,24 +191,26 @@ class AppState {
       return;
     }
 
+    const localId = `local-${ts}-${Math.round(Math.random() * 1e6)}`;
     const local: UiMessage = {
-      id: `local-${ts}`,
+      id: localId,
       seq,
-      senderId: "u-me",
+      senderId: this.svc.self?.userId ?? "me",
       mine: true,
       body: text,
       ts,
       state: "queued",
       attempts: 0,
     };
-    conv.messages.push(local);
+    conv.messages = [...conv.messages, local];
     try {
       const out = await this.svc.sendText(conv.id, text);
-      local.seq = out.seq;
-      local.ts = out.msgTs;
-      local.state = "sent";
+      // 用服务端给的 seq/时间覆盖同一条(按住 id,不产生第二条)
+      conv.messages = conv.messages.map((m) =>
+        m.id === localId ? { ...m, seq: out.seq, ts: out.msgTs, state: "sent" as const } : m,
+      );
     } catch (e) {
-      local.state = "failed";
+      conv.messages = conv.messages.map((m) => (m.id === localId ? { ...m, state: "failed" as const } : m));
       this.error = e instanceof Error ? e.message : String(e);
     }
   }
@@ -197,10 +220,10 @@ class AppState {
     this.connection = "connecting";
     try {
       if (!this.svc) {
-        const wsUrl = server.replace(/^http/, "ws").replace(/\/+$/, "") + "/ws";
+        const ep = endpoints(server);
         this.svc = await ChatService.open({
-          transport: async () => WebSocketTransport.create({ url: wsUrl }),
-          httpBaseUrl: server.replace(/\/+$/, ""),
+          transport: async () => WebSocketTransport.create({ url: ep.ws }),
+          httpBaseUrl: ep.http,
           deviceId: deviceId(),
           deviceName: deviceName(),
           kv: await IdbKv.open("imtree"),
@@ -215,6 +238,20 @@ class AppState {
       this.connection = "offline";
       this.error = e instanceof Error ? e.message : String(e);
       throw e;
+    }
+  }
+
+  /** 重拉当前会话的消息(登录/重连/列表刷新后调用)。 */
+  private async reloadActive(): Promise<void> {
+    const id = this.activeId;
+    if (!id || !this.svc) return;
+    try {
+      const msgs = await this.svc.openConv(id);
+      const conv = this.convs.find((c) => c.id === id);
+      if (!conv) return;
+      conv.messages = msgs.map((m) => toUiMessage(m, this.svc?.self?.userId ?? ""));
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
     }
   }
 
@@ -236,8 +273,8 @@ class AppState {
   }
 }
 
-function toUiMessage(m: StoredMessage, meName: string): UiMessage {
-  const mine = (m.sender_id ?? "").endsWith(`u-me`) || m.sender_id === "u-me";
+function toUiMessage(m: StoredMessage, selfId: string): UiMessage {
+  const mine = Boolean(selfId) && (m.sender_id ?? "").replace(/^user:/, "") === selfId;
   const state: MsgState = mine ? "sent" : "sent";
   return {
     id: `${m.conv_id}-${m.seq}`,
@@ -249,7 +286,6 @@ function toUiMessage(m: StoredMessage, meName: string): UiMessage {
     state,
     tombstone: Boolean(m.tombstone),
   };
-  void meName;
 }
 
 function toUiConv(
@@ -284,3 +320,11 @@ function toUiConv(
 }
 
 export const app = new AppState();
+
+// 开发期把实例挂到 window,便于在浏览器里查内部状态(不进生产构建)
+if (import.meta.env?.DEV) {
+  const g = globalThis as unknown as { __app: AppState; __events?: Array<{ t: number; brief: string }> };
+  g.__app = app;
+  g.__events = [];
+  app.devLog = (brief) => g.__events!.push({ t: Math.round(performance.now()), brief });
+}

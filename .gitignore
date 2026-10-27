@@ -8,3 +8,5 @@ workspace/*.py
 workspace/s3-backend/
 .taste-skill/
 workspace/*.log
+workspace/dev-data/
+workspace/dev-gateway.*
