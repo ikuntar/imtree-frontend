@@ -116,11 +116,11 @@ it must feel like a precise instrument, not a template" --style achromatic-ledge
 ## 8. 开发期怎么看真数据(不是生产形态)
 
 ```bash
-python3 workspace/dev-gateway.py start     # 起本机 imtreed(8443/8444)+ 种子数据,打印它基于的后端提交与脏文件
+python3 scripts/dev/gateway.py start     # 起本机 imtreed(8443/8444)+ 种子数据,打印它基于的后端提交与脏文件
 npm run web:dev                            # Vite 在 127.0.0.1:5273
 # 打开 http://127.0.0.1:5273/?server=dev   → 用 alice/alicepw 登录
-python3 workspace/bob-send.py "xxx"        # 用另一个身份发一条,验证实时推送
-python3 workspace/dev-gateway.py stop
+python3 scripts/dev/bob-send.py "xxx"        # 用另一个身份发一条,验证实时推送
+python3 scripts/dev/gateway.py stop
 ```
 
 `?server=dev` = 同源,由 Vite 反代到本机后端(代理层摘掉 `Origin`,走非浏览器客户端分支)。
