@@ -79,6 +79,10 @@ class AppState {
     createdAt?: number;
   }>>([]);
   cloudLoading = $state(false);
+  /** 已知被删的附件(file_id → true):消息里显示"文件已删除",不再给下载按钮。 */
+  deletedFiles = $state<Record<string, true>>({});
+  /** 大文件下载进度(流式写盘时才出现)。 */
+  download = $state<null | { name: string; done: number; total: number }>(null);
   /** 另一个标签页已持有连接(同 device_id 会互相顶号,所以这里主动让位)。 */
   leaderBlocked = $state(false);
   private releaseLeader: (() => void) | null = null;
@@ -465,10 +469,12 @@ class AppState {
     }
     this.uploading = { name: file.name, phase: "hash", done: 0, total: file.size };
     try {
+      const meta = await imageMeta(file);
       await this.svc.sendAttachment(
         conv.id,
         { name: file.name, size: file.size, mime: file.type, blob: file },
         {
+          meta,
           onProgress: (p) => {
             this.uploading = { name: file.name, phase: p.phase, done: p.done, total: p.total };
           },
@@ -542,14 +548,42 @@ class AppState {
     }
   }
 
-  /** 下载:带 Bearer 取 Blob,再交给浏览器存盘(大文件走内存,上限 100MiB)。 */
+  /**
+   * 下载:带 Bearer。
+   * - 支持 File System Access 且文件 >50MiB → 让用户选位置,边读边写(不整包进内存);
+   * - 否则整包 Blob 交给浏览器(单文件上限 100MiB,内存扛得住)。
+   * - 410(已删/已回收)→ 记下来,消息里改成"文件已删除",不再给下载。
+   */
   async saveAttachment(fileId: string, name: string): Promise<void> {
     if (!this.svc) {
       this.error = "演示模式下没有真实文件。";
       return;
     }
     try {
-      const blob = await this.svc.downloadFile(fileId);
+      const res = await this.svc.openFileStream(fileId);
+      const total = Number(res.headers.get("content-length") ?? 0);
+      const picker = (globalThis as { showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle> })
+        .showSaveFilePicker;
+      if (picker && total > 50 * 1024 * 1024 && res.body) {
+        const handle = await picker({ suggestedName: name || "file" });
+        const writable = await handle.createWritable();
+        const reader = res.body.getReader();
+        let done = 0;
+        this.download = { name: name || "file", done: 0, total };
+        for (;;) {
+          const { done: end, value } = await reader.read();
+          if (end) break;
+          if (value) {
+            await writable.write(value);
+            done += value.byteLength;
+            this.download = { name: name || "file", done, total };
+          }
+        }
+        await writable.close();
+        this.download = null;
+        return;
+      }
+      const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -559,6 +593,10 @@ class AppState {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
+      this.download = null;
+      if (/ERR_FILE_DELETED|ERR_FILE_RECYCLED/.test(e instanceof Error ? e.message : String(e))) {
+        this.deletedFiles = { ...this.deletedFiles, [fileId]: true };
+      }
       this.error = friendlyFileError(e);
     }
   }
@@ -633,6 +671,19 @@ class AppState {
     } else {
       m.state = "sent";
     }
+  }
+}
+
+/** 图片宽高(仅用于占位,失败就算了 —— 不因为解不出尺寸阻断上传)。 */
+async function imageMeta(file: File): Promise<Record<string, number> | undefined> {
+  if (!file.type.startsWith("image/")) return undefined;
+  try {
+    const bmp = await createImageBitmap(file);
+    const meta = { w: bmp.width, h: bmp.height };
+    bmp.close();
+    return meta;
+  } catch {
+    return undefined;
   }
 }
 
@@ -731,6 +782,8 @@ function attachmentsOf(m: StoredMessage): UiMessage["attachments"] {
       mime: a.mime === undefined ? undefined : String(a.mime),
       size: typeof a.size === "number" ? a.size : undefined,
       sha256: a.sha256 === undefined ? undefined : String(a.sha256),
+      w: typeof a.w === "number" ? a.w : undefined,
+      h: typeof a.h === "number" ? a.h : undefined,
     });
   }
   return out.length > 0 ? out : undefined;

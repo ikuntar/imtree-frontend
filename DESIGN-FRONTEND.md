@@ -205,6 +205,14 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 - **云盘列表过滤墓碑**:`GET /files` 会返回 `status=deleted` 的墓碑行(消息里还要显示"已删除"),
   云盘页把这些过滤掉,只留 `ready/linked`。
 - **下载/缩略图都走 Blob + LRU(40 条)**:`<img src>`/`<a href>` 带不了 Bearer;切会话不炸内存。
+- **大图预览单独一档**:256 档进 LRU 列表用,1024 档只给当前打开的那一张(不进 LRU,关掉就释放);
+  预览用 `<dialog>` 的 `showModal`,Esc/点背景关闭免费。
+- **缩略图是异步生成的**:刚发的图 `thumb_status=generating` 时缩略图先回 404 —— 界面按
+  1.2s/3s/6s 重试三次,否则新发的图会停在占位、要刷新页面才出来。
+- **图片宽高由发送方解**(`createImageBitmap` → `head.attachments[].w/h`,失败就算了):
+  对端据此按 `aspect-ratio` 预留占位,历史加载时列表不跳动。服务端不解码也不校验这对值。
+- **大文件下载走 File System Access**:>50MiB 且浏览器支持 `showSaveFilePicker` 就边读边写盘
+  (带进度),否则整包 Blob(单文件上限 100MiB,内存扛得住)。
 
 ### 10.5 验收
 

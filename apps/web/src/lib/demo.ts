@@ -28,6 +28,9 @@ export interface UiMessage {
     mime?: string;
     size?: number;
     sha256?: string;
+    /** 图片原始宽高(发送方解出来带的):用来预留占位,避免列表跳动。 */
+    w?: number;
+    h?: number;
   }>;
 }
 

@@ -1017,3 +1017,69 @@ time,
   display: flex;
   gap: 12px;
 }
+
+/* 图片可点开大图 */
+.att__zoom {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+  width: 240px;
+  max-width: 100%;
+}
+.att__zoom img {
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--raised);
+  display: block;
+}
+
+.att__gone {
+  font-size: 12px;
+  color: var(--negative);
+}
+
+/* 大图预览:全站第二个允许压暗的地方(与对话框一致,不做毛玻璃) */
+.lightbox {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  max-width: 92vw;
+  max-height: 92vh;
+}
+.lightbox::backdrop {
+  background: rgb(10 10 10 / 0.72);
+}
+.lightbox__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lightbox__body img {
+  max-width: 92vw;
+  max-height: 78vh;
+  object-fit: contain;
+  border-radius: var(--radius-card);
+  background: #000;
+}
+.lightbox__wait {
+  width: 40vw;
+  height: 40vh;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 13px;
+}
+.lightbox__bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #fff;
+  font-size: 12px;
+}
+.lightbox__bar .att__size {
+  color: rgb(255 255 255 / 0.6);
+}

@@ -411,14 +411,27 @@ export class ChatService {
   async sendAttachment(
     convId: string,
     src: UploadSource,
-    opts: { caption?: string; onProgress?: (p: UploadProgress) => void } = {},
+    opts: {
+      caption?: string;
+      onProgress?: (p: UploadProgress) => void;
+      /** 附加元数据(图片 w/h、音视频 dur):协议允许,≤4000 字节;对端据此预留占位、不跳动。 */
+      meta?: Record<string, number | string>;
+    } = {},
   ): Promise<{ file: UploadResult; send: SendResult }> {
     const file = await this.uploadFile(src, opts.onProgress);
     const kind = file.mime.startsWith("image/") ? "image" : "file";
     const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
       head: {
         attachments: [
-          { file_id: file.fileId, kind, name: file.name, mime: file.mime, size: file.size, sha256: file.sha256 },
+          {
+            file_id: file.fileId,
+            kind,
+            name: file.name,
+            mime: file.mime,
+            size: file.size,
+            sha256: file.sha256,
+            ...(opts.meta ?? {}),
+          },
         ],
       },
     });
@@ -432,6 +445,17 @@ export class ChatService {
       noRetry: true,
     });
     return res.blob();
+  }
+
+  /**
+   * 打开下载流(不缓冲):大文件走 File System Access 直接写盘,小文件才整包 Blob。
+   * 返回的 Response 由调用方消费(记得读 body)。
+   */
+  async openFileStream(fileId: string): Promise<Response> {
+    return this.http.rawRequest("GET", `/files/${encodeURIComponent(fileId)}`, undefined, {
+      timeoutMs: 600000,
+      noRetry: true,
+    });
   }
 
   /** 缩略图;`thumb_status != ready` 时服务端回 404 → null(界面显示占位,不出破图)。 */
