@@ -160,6 +160,30 @@ try {
   await alice.locator(".msg", { hasText: m2 }).first().waitFor({ timeout: 20000 });
   check("bob → alice 同样实时", true);
 
+  // 附件:上传 → 消息里出现附件卡片 → 对端也看到同一条(云盘 M3)
+  const fileName = `${stamp}-报价.txt`;
+  await alice.locator(".composer input[type=file]").setInputFiles({
+    name: fileName,
+    mimeType: "text/plain",
+    buffer: Buffer.from("hello attachment, this is a small file"),
+  });
+  let attOk = true;
+  try {
+    await alice.locator(".att__name", { hasText: fileName }).first().waitFor({ timeout: 30000 });
+  } catch {
+    attOk = false;
+  }
+  const attText = attOk ? await alice.locator(".att--file").first().innerText() : "";
+  check("alice 上传后消息里出现附件卡片", attOk, attText.replace(/\s+/g, " ").slice(0, 48));
+
+  let attBob = true;
+  try {
+    await bob.locator(".att__name", { hasText: fileName }).first().waitFor({ timeout: 30000 });
+  } catch {
+    attBob = false;
+  }
+  check("bob 收到同一条附件消息", attBob);
+
   // 断网:发送先进队列,账本出现;恢复后自动补发
   await ctxA.setOffline(true);
   const m3 = `${stamp}-queued`;

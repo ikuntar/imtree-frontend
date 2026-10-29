@@ -22,6 +22,8 @@ export interface OutboxEntry {
   convId: string;
   kind: string;
   body: string;
+  /** 附加头(附件/引用回复等):随 MSG 帧原样上送,并随队列一起持久化。 */
+  head?: Record<string, unknown>;
   attempts: number;
   status: OutboxStatus;
   resolve: (v: SendOutcome) => void;
@@ -34,6 +36,7 @@ export interface PersistedOutboxEntry {
   convId: string;
   kind: string;
   body: string;
+  head?: Record<string, unknown>;
   attempts: number;
 }
 
@@ -43,7 +46,13 @@ export class Outbox {
   onChange: ((entries: PersistedOutboxEntry[]) => void) | undefined;
 
   /** 入队并返回"发送结果"的 Promise(调用方 await 即可,不必关心重连)。 */
-  add(convId: string, body: string, kind = "text", clientMsgId?: string): Promise<SendOutcome> {
+  add(
+    convId: string,
+    body: string,
+    kind = "text",
+    clientMsgId?: string,
+    head?: Record<string, unknown>,
+  ): Promise<SendOutcome> {
     const id = clientMsgId ?? globalThis.crypto.randomUUID();
     return new Promise<SendOutcome>((resolve, reject) => {
       this.items.push({
@@ -51,6 +60,7 @@ export class Outbox {
         convId,
         kind,
         body,
+        head,
         attempts: 0,
         status: "queued",
         resolve,
@@ -67,7 +77,7 @@ export class Outbox {
   restore(entries: PersistedOutboxEntry[]): Promise<SendOutcome>[] {
     const out: Promise<SendOutcome>[] = [];
     for (const e of entries) {
-      const p = this.add(e.convId, e.body, e.kind, e.clientMsgId);
+      const p = this.add(e.convId, e.body, e.kind, e.clientMsgId, e.head);
       const mine = this.items.find((x) => x.clientMsgId === e.clientMsgId);
       if (mine) mine.attempts = e.attempts;
       out.push(p);
@@ -84,6 +94,7 @@ export class Outbox {
         convId: e.convId,
         kind: e.kind,
         body: e.body,
+        head: e.head,
         attempts: e.attempts,
       }));
   }

@@ -15,7 +15,9 @@
 
 import { ImtreeClient, NoCredentialsError, RefreshReplayedError } from "./client.ts";
 import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
-import { ImtreeHttp } from "./http.ts";
+import { HttpError, ImtreeHttp } from "./http.ts";
+import { FileUploader } from "./files.ts";
+import type { UploadProgress, UploadResult, UploadSource } from "./files.ts";
 import type { FetchLike } from "./http.ts";
 import { ConvDirectory } from "./convs.ts";
 import type { ConvListItem } from "./convs.ts";
@@ -91,6 +93,7 @@ export class ChatService {
   private listeners = new Set<(ev: ServiceEvent) => void>();
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
   private renewing: Promise<void> | null = null;
+  private uploader: FileUploader | null = null;
   private onlineWaiters: Array<() => void> = [];
   private started = false;
   self: SelfIdentity | undefined;
@@ -388,6 +391,76 @@ export class ChatService {
   }
 
   /** 群主解散群(p2p 不可解散;不可逆:成员关系清空、历史保留但一律 404)。 */
+  // ---------------------------------------------------------------- 云盘(M3)
+
+  /** 上传器:复用同一 HTTP 客户端与 KV(账本落盘,刷新/断网后能续传)。 */
+  private fileUploader(): FileUploader {
+    if (!this.uploader) this.uploader = new FileUploader({ http: this.http, kv: this.opts.kv });
+    return this.uploader;
+  }
+
+  /** 只上传、不发消息(云盘页用)。 */
+  uploadFile(src: UploadSource, onProgress?: (p: UploadProgress) => void): Promise<UploadResult> {
+    return this.fileUploader().upload(src, onProgress);
+  }
+
+  /**
+   * 上传并作为附件消息发出(界面唯一入口)。
+   * 附件形如 API §4.1:`head.attachments=[{file_id, kind, name, mime, size}]`,`kind` 取 image/file。
+   */
+  async sendAttachment(
+    convId: string,
+    src: UploadSource,
+    opts: { caption?: string; onProgress?: (p: UploadProgress) => void } = {},
+  ): Promise<{ file: UploadResult; send: SendResult }> {
+    const file = await this.uploadFile(src, opts.onProgress);
+    const kind = file.mime.startsWith("image/") ? "image" : "file";
+    const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
+      head: {
+        attachments: [
+          { file_id: file.fileId, kind, name: file.name, mime: file.mime, size: file.size, sha256: file.sha256 },
+        ],
+      },
+    });
+    return { file, send };
+  }
+
+  /** 下载:必须带 Bearer → 一律 fetch 成 Blob(`<a href>` 带不了头)。 */
+  async downloadFile(fileId: string): Promise<Blob> {
+    const res = await this.http.rawRequest("GET", `/files/${encodeURIComponent(fileId)}`, undefined, {
+      timeoutMs: 120000,
+      noRetry: true,
+    });
+    return res.blob();
+  }
+
+  /** 缩略图;`thumb_status != ready` 时服务端回 404 → null(界面显示占位,不出破图)。 */
+  async thumbnail(fileId: string, size: 256 | 1024 = 256): Promise<Blob | null> {
+    try {
+      const res = await this.http.rawRequest(
+        "GET",
+        `/files/${encodeURIComponent(fileId)}/thumb?size=${size}`,
+        undefined,
+        { noRetry: true },
+      );
+      return await res.blob();
+    } catch (e) {
+      if (e instanceof HttpError && (e.status === 404 || e.code === "ERR_NOT_FOUND")) return null;
+      throw e;
+    }
+  }
+
+  /** 我的文件列表(云盘页)。 */
+  async listFiles(params: { status?: "ready" | "linked" | "deleted"; limit?: number; cursor?: string } = {}) {
+    const r = await this.http.files(params);
+    return r.files ?? [];
+  }
+
+  /** 删除文件(仅属主;被引用的消息会显示"文件已删除")。 */
+  async deleteFile(fileId: string): Promise<{ id: string; status: string; freed_bytes: number }> {
+    return this.http.deleteFile(fileId);
+  }
+
   async dissolveGroup(convId: string): Promise<void> {
     await this.http.dissolveConv(convId);
     await this.refreshConvs();

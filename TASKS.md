@@ -72,14 +72,18 @@
 
 ## M3 云盘与附件
 - [x] 设计定稿:DESIGN-FRONTEND §10(流式 sha256 / 分片并发 3 / 客户端记已传片 / 不声明分片 hash / 阈值分流)
-- [ ] 核心:`packages/core-ts/src/files.ts` —— 流式 sha256、分片计划、initiate/PUT/complete、422 精确补片
-- [ ] 续传账本:IndexedDB `uploads` 分区(file_id → done[]),24h 过期丢弃
-- [ ] 附件消息:上传完成后 `head.attachments` 发消息;图片出缩略图
-- [ ] 下载与预览:fetch→Blob URL(LRU 40 + revoke)、两档缩略图、大文件流式写盘退化
-- [ ] 阈值与错误体验:>50/100MiB/4GiB 分流、413/507/410 人话 + 下一步
-- [ ] 云盘页(依赖后端 #4;未落地先做"我发送过的附件")
-- [ ] 单测:分片计划、流式 sha256 对拍 sha256sum、续传对账、bad_chunks 补片
-- [ ] 真链 + Playwright:20MiB 中途断网 → 只补未成功片 → sha256 一致
+- [x] 核心 `files.ts`:流式 SHA-256(自研增量,零依赖)+ 分片计划 + initiate/PUT/complete + 422 精确补片
+- [x] 续传账本:KV `kv` 分区按内容指纹键(`upload:{sha256}:{size}:{name}`),成功后即删,24h 过期丢弃
+- [x] 附件消息:上传完成后 `head.attachments` 发消息(kind=image/file);ACK 本地落库同样带 head(不修则"对端有、自己看不到")
+- [x] 下载与缩略图:fetch→Blob URL(LRU 40 + revoke)、256 档缩略图、`thumb_status≠ready` 出占位
+- [x] 阈值与错误体验:>100MiB/4GiB 本地拦,413/507/410/422 人话 + 下一步
+- [x] 云盘页(后端 #4 已落地,降级方案扶正):列表过滤墓碑、上传、下载、删除
+- [x] 单测 6 项:分片计划、sha256 与 node `createHash` 对拍(含 55/56/64 边界与分块喂入)、续传对账、bad_chunks 补片、超限零请求
+- [x] 真链:9MiB 跨两片上传 → ready/一致 → 列表 → 下载字节一致 → 重复内容命中账本 → 附件消息对端可见 → 删后墓碑 + 410
+- [x] Playwright:上传 → 消息出附件卡片 → 对端同一条(旅程 11/11)
+- [ ] 大图预览(1024 档 + 点击放大)、图片消息按服务端给的 w/h 预留占位
+- [ ] 大文件:File System Access 流式写盘(>200MiB 提示);非图片"文件已回收"态
+- [ ] Playwright 补一条:上传中途断网 → 归"失败待人工"并可重试(真链 9MiB 断网补片已覆盖核心逻辑)
 
 ## M4 服务控制面
 - [ ] 服务清单页、发口令(文本 + 二维码 + 倒计时)

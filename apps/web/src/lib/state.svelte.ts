@@ -14,6 +14,7 @@ import type { ServiceEvent, StoredMessage } from "@imtree/core/browser";
 import { demoConvs, unreadOf } from "./demo.ts";
 import type { MsgState, UiConv, UiMessage } from "./demo.ts";
 import { preview } from "./format.ts";
+import { blobUrls } from "./blobs.ts";
 
 export type Screen = "chats" | "files" | "services" | "me";
 export type Connection = "online" | "connecting" | "offline" | "relogin";
@@ -65,6 +66,19 @@ class AppState {
   /** 新建对话时的用户搜索结果(裸 id + 名字)。 */
   searchResults = $state<Array<{ userId: string; name: string }>>([]);
   searching = $state(false);
+  /** 正在上传的文件(界面只显示一条进度,不做多任务排队)。 */
+  uploading = $state<null | { name: string; phase: string; done: number; total: number }>(null);
+  /** 云盘页的文件列表(真链才有;演示模式为空)。 */
+  cloud = $state<Array<{
+    id: string;
+    name: string;
+    size: number;
+    mime: string;
+    status: string;
+    thumbStatus?: string;
+    createdAt?: number;
+  }>>([]);
+  cloudLoading = $state(false);
   /** 另一个标签页已持有连接(同 device_id 会互相顶号,所以这里主动让位)。 */
   leaderBlocked = $state(false);
   private releaseLeader: (() => void) | null = null;
@@ -182,6 +196,8 @@ class AppState {
       kv: await IdbKv.open("imtree"),
     });
     this.svc = svc;
+    // 缩略图/下载都要 Bearer:统一交给 blob URL 缓存(带 LRU,切会话不炸内存)
+    blobUrls.use((fileId, size) => svc.thumbnail(fileId, size));
     svc.subscribe((ev) => this.onServiceEvent(ev));
     // 有 refresh 就直接续上;没有(或已吊销)会转 auth_failed,界面据此切登录页
     void svc.start().catch(() => {});
@@ -433,6 +449,120 @@ class AppState {
     }
   }
 
+  // ---------------------------------------------------------------- 云盘
+
+  /** 发附件:上传 → 以附件消息发出。演示模式只提示,不假装成功。 */
+  async attachFile(file: File): Promise<void> {
+    const conv = this.active;
+    if (!conv) return;
+    if (!this.svc) {
+      this.error = "演示模式下不能上传文件:用 ?server=dev 连本机后端再试。";
+      return;
+    }
+    if (conv.frozen) {
+      this.error = "这个群被冻结了,不能发文件。";
+      return;
+    }
+    this.uploading = { name: file.name, phase: "hash", done: 0, total: file.size };
+    try {
+      await this.svc.sendAttachment(
+        conv.id,
+        { name: file.name, size: file.size, mime: file.type, blob: file },
+        {
+          onProgress: (p) => {
+            this.uploading = { name: file.name, phase: p.phase, done: p.done, total: p.total };
+          },
+        },
+      );
+      this.uploading = null;
+      await this.reloadActive();
+      if (this.screen === "files") void this.loadFiles();
+    } catch (e) {
+      this.uploading = null;
+      this.error = friendlyFileError(e);
+    }
+  }
+
+  async loadFiles(): Promise<void> {
+    if (!this.svc) {
+      this.cloud = [];
+      return;
+    }
+    this.cloudLoading = true;
+    try {
+      const rows = await this.svc.listFiles({ limit: 100 });
+      this.cloud = rows
+        .filter((r) => String((r as Record<string, unknown>).status ?? "") !== "deleted")
+        .map((r) => ({
+        id: String((r as Record<string, unknown>).file_id ?? (r as Record<string, unknown>).id ?? ""),
+        name: String((r as Record<string, unknown>).name ?? "未命名"),
+        size: Number((r as Record<string, unknown>).size ?? 0),
+        mime: String((r as Record<string, unknown>).mime ?? ""),
+        status: String((r as Record<string, unknown>).status ?? ""),
+        thumbStatus:
+          (r as Record<string, unknown>).thumb_status === undefined
+            ? undefined
+            : String((r as Record<string, unknown>).thumb_status),
+        createdAt: Number((r as Record<string, unknown>).created_at ?? 0) || undefined,
+      }));
+    } catch (e) {
+      this.error = friendlyFileError(e);
+    } finally {
+      this.cloudLoading = false;
+    }
+  }
+
+  /** 只上传(不进会话):云盘页的"上传到云盘"。 */
+  async uploadToCloud(file: File): Promise<void> {
+    if (!this.svc) {
+      this.error = "演示模式下不能上传文件:用 ?server=dev 连本机后端再试。";
+      return;
+    }
+    this.uploading = { name: file.name, phase: "hash", done: 0, total: file.size };
+    try {
+      await this.svc.uploadFile(
+        { name: file.name, size: file.size, mime: file.type, blob: file },
+        { onProgress: (p) => (this.uploading = { name: file.name, phase: p.phase, done: p.done, total: p.total }) },
+      );
+      this.uploading = null;
+      await this.loadFiles();
+    } catch (e) {
+      this.uploading = null;
+      this.error = friendlyFileError(e);
+    }
+  }
+
+  async removeFile(fileId: string): Promise<void> {
+    if (!this.svc) return;
+    try {
+      await this.svc.deleteFile(fileId);
+      this.cloud = this.cloud.filter((f) => f.id !== fileId);
+    } catch (e) {
+      this.error = friendlyFileError(e);
+    }
+  }
+
+  /** 下载:带 Bearer 取 Blob,再交给浏览器存盘(大文件走内存,上限 100MiB)。 */
+  async saveAttachment(fileId: string, name: string): Promise<void> {
+    if (!this.svc) {
+      this.error = "演示模式下没有真实文件。";
+      return;
+    }
+    try {
+      const blob = await this.svc.downloadFile(fileId);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name || "file";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      this.error = friendlyFileError(e);
+    }
+  }
+
   /** 群主解散(不可逆):成员关系清空、历史保留但此后一律 404。 */
   async dissolveGroup(): Promise<void> {
     const conv = this.active;
@@ -506,6 +636,19 @@ class AppState {
   }
 }
 
+function friendlyFileError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/ERR_FILE_TOO_LARGE/.test(msg)) return "文件超过上限:100MiB 以内可直接上传,更大的请走共享目录。";
+  if (/ERR_QUOTA_EXCEEDED/.test(msg)) return "你的空间不够了:清一清云盘,或找管理员加额度。";
+  if (/ERR_STORAGE_FULL/.test(msg)) return "服务器磁盘快满了,暂时不能上传;请联系管理员。";
+  if (/ERR_UPLOAD_EXPIRED/.test(msg)) return "这次上传会话过期了(超过 24 小时),重新选文件再传一次即可。";
+  if (/ERR_FILE_DELETED|ERR_FILE_RECYCLED/.test(msg)) return "这个文件已被删除。";
+  if (/ERR_FILE_NOT_READY/.test(msg)) return "文件还没传完或不被允许引用。";
+  if (/ERR_HASH_MISMATCH/.test(msg)) return "文件校验没过(传输中损坏),再传一次试试。";
+  if (/ERR_EMPTY_FILE/.test(msg)) return "这个文件是空的,发不了。";
+  return msg;
+}
+
 function friendlyGroupError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   if (msg.includes("ERR_SCOPE_DENIED")) return "只有群主能做这个操作(群管理员角色 v1 还没开放)。";
@@ -567,7 +710,30 @@ function toUiMessage(m: StoredMessage, selfId: string): UiMessage {
     ts: m.msg_ts ?? Date.now(),
     state,
     tombstone: Boolean(m.tombstone),
+    kind: m.kind,
+    attachments: attachmentsOf(m),
   };
+}
+
+/** 从 `head.attachments` 取出附件(容错:脏数据不炸界面)。 */
+function attachmentsOf(m: StoredMessage): UiMessage["attachments"] {
+  const raw = (m.head as { attachments?: unknown } | undefined)?.attachments;
+  if (!Array.isArray(raw)) return undefined;
+  const out: NonNullable<UiMessage["attachments"]> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const a = item as Record<string, unknown>;
+    if (typeof a.file_id !== "string") continue;
+    out.push({
+      file_id: a.file_id,
+      kind: a.kind === undefined ? undefined : String(a.kind),
+      name: a.name === undefined ? undefined : String(a.name),
+      mime: a.mime === undefined ? undefined : String(a.mime),
+      size: typeof a.size === "number" ? a.size : undefined,
+      sha256: a.sha256 === undefined ? undefined : String(a.sha256),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function toUiConv(

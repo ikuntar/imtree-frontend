@@ -76,6 +76,8 @@ export interface RequestOptions {
   raw?: boolean;
   /** 放弃内置重试(调用方自己编排,如分片上传)。 */
   noRetry?: boolean;
+  /** 额外请求头(分片上传要按片声明 Content-Type;信封错误时仍按码表处理)。 */
+  headers?: Record<string, string>;
 }
 
 export class ImtreeHttp {
@@ -229,6 +231,42 @@ export class ImtreeHttp {
     return this.get(`/files${q ? `?${q}` : ""}`);
   }
 
+  /** POST /files —— initiate(未知字段被忽略;`chunks` 恒空 → 续传账在客户端,见 files.ts)。 */
+  initiateUpload(body: {
+    name: string;
+    size: number;
+    sha256: string;
+    chunk_size?: number;
+    mime?: string;
+    expect_message?: boolean;
+  }): Promise<{ file_id: string; upload_url: string; chunk_size: number; chunk_total: number; chunks: unknown[] }> {
+    // 429 KindUpload(10/分钟)不该被自动重放:重试只会更慢,交给界面提示
+    return this.post("/files", body, { noRetry: true });
+  }
+
+  /** PUT /files/{id}/chunks/{idx} —— 裸字节(不是 multipart);同 idx 重传=断点续传。 */
+  uploadChunk(
+    fileId: string,
+    idx: number,
+    bytes: Uint8Array,
+    mime?: string,
+  ): Promise<{ file_id: string; idx: number; size: number; received: boolean }> {
+    const headers: Record<string, string> = {};
+    if (mime) headers["Content-Type"] = mime;
+    return this.request("PUT", `/files/${encodeURIComponent(fileId)}/chunks/${idx}`, bytes, {
+      timeoutMs: 120000,
+      headers,
+    });
+  }
+
+  /** POST /files/{id}/complete —— 不声明分片 hash(服务端自己算);422 带 bad_chunks。 */
+  completeUpload(
+    fileId: string,
+    body: { sha256?: string; chunks?: Array<{ idx: number; hash: string }> } = {},
+  ): Promise<{ file_id: string; status: string; size?: number; thumb_status?: string }> {
+    return this.post(`/files/${encodeURIComponent(fileId)}/complete`, body, { noRetry: true, timeoutMs: 120000 });
+  }
+
   /** DELETE /files/{id} —— 删自己的文件(释放配额;历史消息里留"已删除"墓碑)。 */
   deleteFile(fileId: string): Promise<{ id: string; status: string; freed_bytes: number }> {
     return this.del(`/files/${encodeURIComponent(fileId)}`);
@@ -296,7 +334,7 @@ export class ImtreeHttp {
     for (;;) {
       attempt++;
       const token = this.opts.accessToken();
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = { ...(opts.headers ?? {}) };
       if (token) headers.Authorization = `Bearer ${token}`;
       let payload: string | undefined;
       let bodyInit: BodyInit | undefined;

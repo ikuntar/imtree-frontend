@@ -18,6 +18,17 @@ export interface UiMessage {
   /** 重试次数(仅 queued 时有意义)。 */
   attempts?: number;
   tombstone?: boolean;
+  /** 消息类型(text/image/file/…):文字气泡与附件卡片的分支依据。 */
+  kind?: string;
+  /** 附件(≤8):服务端 `head.attachments` 原样透传。 */
+  attachments?: Array<{
+    file_id: string;
+    kind?: string;
+    name?: string;
+    mime?: string;
+    size?: number;
+    sha256?: string;
+  }>;
 }
 
 export interface UiConv {

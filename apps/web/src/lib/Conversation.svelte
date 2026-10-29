@@ -1,10 +1,23 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { app } from "./state.svelte.ts";
+  import Attachments from "./Attachments.svelte";
   import { clockTime, dayLabel } from "./format.ts";
   import type { UiMessage } from "./demo.ts";
 
   let draft = $state("");
+  let fileInput: HTMLInputElement | undefined = $state();
+
+  function pickFile(): void {
+    fileInput?.click();
+  }
+
+  async function onPickFile(e: Event): Promise<void> {
+    const el = e.currentTarget as HTMLInputElement;
+    const f = el.files?.[0];
+    el.value = "";
+    if (f) await app.attachFile(f);
+  }
   // 手机上 "Shift+Enter" 没有意义,提示按输入设备切换
   let coarse = $state(false);
   $effect(() => {
@@ -148,7 +161,12 @@
             </div>
           </div>
         {:else}
-          <div class="msg__body">{row.m.body}</div>
+          {#if row.m.attachments?.length}
+            <Attachments items={row.m.attachments} onsave={(id, name) => app.saveAttachment(id, name)} />
+          {/if}
+          {#if row.m.body}
+            <div class="msg__body">{row.m.body}</div>
+          {/if}
         {/if}
 
         <div class="msg__meta">
@@ -182,7 +200,31 @@
   </p>
 {/if}
 
+{#if app.uploading}
+  <div class="progress progress--inline" role="status">
+    <div class="progress__row">
+      <span class="progress__name">{app.uploading.name}</span>
+      <span class="progress__pct">
+        {app.uploading.phase === "hash" ? "准备(算指纹)" : app.uploading.phase === "chunk" ? "上传分片" : "校验"}
+        {Math.min(100, Math.round((app.uploading.done / Math.max(1, app.uploading.total)) * 100))}%
+      </span>
+    </div>
+    <div class="progress__bar">
+      <i style={`width:${Math.min(100, Math.round((app.uploading.done / Math.max(1, app.uploading.total)) * 100))}%`}></i>
+    </div>
+  </div>
+{/if}
+
 <form class="composer" onsubmit={(e) => { e.preventDefault(); submit(); }}>
+  <button
+    class="btn btn--quiet btn--sm composer__att"
+    type="button"
+    title="发送文件"
+    aria-label="发送文件"
+    disabled={!conv || conv.frozen}
+    onclick={() => pickFile()}
+  >+</button>
+  <input bind:this={fileInput} type="file" hidden onchange={onPickFile} aria-label="选择要发送的文件" />
   <textarea
     bind:value={draft}
     {onkeydown}

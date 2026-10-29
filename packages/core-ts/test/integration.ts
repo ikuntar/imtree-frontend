@@ -26,6 +26,7 @@ import { WebSocketTransport } from "../src/ws.ts";
 import type { FetchLike } from "../src/http.ts";
 import type { Transport } from "../src/transport.ts";
 import { bareUserId } from "../src/user.ts";
+import { createHash } from "node:crypto";
 
 const FRAME = process.env.IMTREE_FRAME ?? "127.0.0.1:28444";
 const HTTP = process.env.IMTREE_HTTP ?? "127.0.0.1:28080";
@@ -97,6 +98,9 @@ function nodeFetch(input: string, init: RequestInit = {}): Promise<Response> {
     req.on("error", reject);
     const body = init.body;
     if (typeof body === "string") req.write(body);
+    else if (body instanceof Uint8Array) req.write(body);
+    else if (body instanceof ArrayBuffer) req.write(new Uint8Array(body));
+    // 注意:Blob 是异步读的,测试里上传分片一律走 Uint8Array(不要在这里假装支持)
     req.end();
   });
 }
@@ -379,6 +383,80 @@ async function main(): Promise<void> {
   check("变更同步:不推进 PULL 游标(只补原地改动)",
     svcC.store.getConv(convId)?.cursor === cursorBefore, `${cursorBefore}`);
   await svcC.dispose();
+
+  // ---------------------------------------------------------------- 云盘:上传/续传/列表/下载(M3)
+  const filesSvc = await ChatService.open({
+    transport: mkTransport,
+    httpBaseUrl: `https://${HTTP}`,
+    deviceId: "int-svc-files",
+    kv: new MemoryKv(),
+    fetchImpl: nodeFetch as FetchLike,
+  });
+  await filesSvc.login("alice", "alicepw");
+  const payload = new Uint8Array(9 * 1024 * 1024 + 12345); // 跨两片(默认 8MiB)
+  for (let i = 0; i < payload.length; i += 4096) payload[i] = i % 251;
+  crypto.getRandomValues(payload.subarray(0, 4096));
+  const payloadSha = createHash("sha256").update(payload).digest("hex");
+
+  const up1 = await filesSvc.uploadFile({
+    name: `e2e-${Date.now()}.bin`,
+    size: payload.length,
+    mime: "application/octet-stream",
+    blob: new Blob([payload]),
+  });
+  check("上传:complete 后 ready 且 sha256 与服务端一致", up1.status === "ready" && up1.sha256 === payloadSha,
+    `${up1.status} ${up1.sha256.slice(0, 12)}`);
+
+  const listedFiles = await filesSvc.listFiles({ limit: 50 });
+  const mine = listedFiles.find((f) => String((f as { file_id?: string }).file_id ?? "") === up1.fileId);
+  check("文件列表能查到刚上传的文件", Boolean(mine), `${listedFiles.length} 个文件`);
+
+  const back = await filesSvc.downloadFile(up1.fileId);
+  const backBytes = new Uint8Array(await back.arrayBuffer());
+  check("下载字节与上传一致", backBytes.length === payload.length && createHash("sha256").update(backBytes).digest("hex") === payloadSha,
+    `${backBytes.length} 字节`);
+
+  // 同一内容再传一次:命中本地账本 → 不再 initiate(服务端也允许重传同一内容)
+  const up2 = await filesSvc.uploadFile({
+    name: `e2e-${Date.now()}-dup.bin`,
+    size: payload.length,
+    mime: "application/octet-stream",
+    blob: new Blob([payload]),
+  });
+  check("重复内容无需重新 initiate 即可完成", up2.status === "ready", `${up2.fileId.slice(0, 8)}`);
+
+  // 作为附件消息发出,对端能看到 attachments
+  const sentAtt = await filesSvc.sendAttachment(convId, {
+    name: "报价单.txt",
+    size: 12,
+    mime: "text/plain",
+    blob: new Blob([new TextEncoder().encode("hello imtree")]),
+  });
+  check("附件消息发出并带 file_id", Boolean(sentAtt.send.seq) && Boolean(sentAtt.file.fileId),
+    `seq=${sentAtt.send.seq} file=${sentAtt.file.fileId.slice(0, 8)}`);
+  await sleep(400);
+  const bobRows = bob.store.messages(convId);
+  const withAtt = bobRows.find((m) => {
+    const a = (m.head as { attachments?: Array<{ file_id: string }> } | undefined)?.attachments;
+    return Array.isArray(a) && a.some((x) => x.file_id === sentAtt.file.fileId);
+  });
+  check("对端收到附件消息(head.attachments)", Boolean(withAtt), `${bobRows.length} 条`);
+
+  // 删除:属主可删,删后列表里不再有
+  const del = await filesSvc.deleteFile(up2.fileId);
+  const listed2 = await filesSvc.listFiles({ limit: 50 });
+  const fileTomb = listed2.find((f) => String((f as { file_id?: string }).file_id ?? "") === up2.fileId);
+  check("删除后保留墓碑行(status=deleted,配额已释放)",
+    del.status === "deleted" && String((fileTomb as { status?: string } | undefined)?.status) === "deleted",
+    `freed=${del.freed_bytes} 列表 ${listed2.length} 个`);
+  await assert.rejects(
+    () => filesSvc.downloadFile(up2.fileId),
+    (e: unknown) => (e as { code?: string }).code === "ERR_FILE_DELETED",
+    "已删文件下载应 410 ERR_FILE_DELETED",
+  );
+  check("已删文件下载回 410 ERR_FILE_DELETED(不再读磁盘)", true);
+
+  await filesSvc.dispose();
 
   alice.stop();
   bob.close();

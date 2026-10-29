@@ -357,9 +357,9 @@ export class ImtreeClient {
     convId: string,
     body: string,
     kind = "text",
-    opts: { clientMsgId?: string } = {},
+    opts: { clientMsgId?: string; head?: Record<string, unknown> } = {},
   ): Promise<SendResult> {
-    const p = this.outbox.add(convId, body, kind, opts.clientMsgId);
+    const p = this.outbox.add(convId, body, kind, opts.clientMsgId, opts.head);
     void this.drain();
     return p;
   }
@@ -499,7 +499,14 @@ export class ImtreeClient {
         try {
           const ack = await this.request(
             Type.MSG,
-            { conv_id: e.convId, client_msg_id: e.clientMsgId, kind: e.kind, body: e.body, ts_client: Date.now() },
+            {
+              conv_id: e.convId,
+              client_msg_id: e.clientMsgId,
+              kind: e.kind,
+              body: e.body,
+              ...(e.head ? { head: e.head } : {}),
+              ts_client: Date.now(),
+            },
             Type.MSG_ACK,
           );
           const seq = Number(ack.seq);
@@ -511,6 +518,9 @@ export class ImtreeClient {
               sender_id: this.authOk?.user_id,
               kind: e.kind,
               body: e.body,
+              // 附件等头信息必须跟着本地行落库:否则自己发的附件消息在本地是一条空正文,
+              // 只有等下一次全量补拉才会"突然出现"(实测:上传成功但对端有、自己看不到)
+              head: e.head,
               msg_ts: msgTs,
               client_msg_id: e.clientMsgId,
             },

@@ -4,6 +4,7 @@
   import Rail from "./lib/Rail.svelte";
   import ChatList from "./lib/ChatList.svelte";
   import Conversation from "./lib/Conversation.svelte";
+  import FilesPane from "./lib/FilesPane.svelte";
   import TabBar from "./lib/TabBar.svelte";
   import Login from "./lib/Login.svelte";
   import NewChat from "./lib/NewChat.svelte";
@@ -53,6 +54,11 @@
       <header class="chat__head">
         <h1 class="chat__name">{app.screen === "files" ? "文件" : app.screen === "services" ? "服务" : "我的"}</h1>
       </header>
+      {#if app.screen === "files"}
+        <div class="chat__pane">
+          <FilesPane />
+        </div>
+      {:else}
       <div class="msgs">
         <div class="empty">
           <h2>{app.screen === "files" ? "文件在 M3 接入" : app.screen === "services" ? "服务在 M4 接入" : "账号与设备在 M4 接入"}</h2>
@@ -65,6 +71,7 @@
           </p>
         </div>
       </div>
+      {/if}
     </section>
   </div>
   <TabBar />
