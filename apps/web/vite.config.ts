@@ -15,17 +15,46 @@ const BACKEND = process.env.IMTREE_DEV_BACKEND ?? "https://127.0.0.1:8443";
 
 type Req = { removeHeader: (name: string) => void };
 const stripOrigin = {
-  configure: (proxy: {
-    on: (event: string, fn: (req: Req) => void) => void;
-  }) => {
+  configure: (proxy: { on: (event: string, fn: (req: Req) => void) => void }) => {
     const strip = (req: Req) => req.removeHeader("origin");
     proxy.on("proxyReq", strip);
     proxy.on("proxyReqWs", strip);
   },
 };
 
+/**
+ * 生产构建注入严格 CSP(meta 形态,静态托管也能生效;正式部署应同时由反代下发同名头)。
+ * 开发期不注入:Vite 的 HMR 需要内联脚本与 ws 连接。
+ * 注意 `style-src 'unsafe-inline'`:Svelte 会给组件样式注入 <style>,但**没有**任何内联脚本。
+ */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self' https: wss:",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+].join("; ");
+
+const injectCsp = {
+  name: "imtree-inject-csp",
+  apply: "build" as const,
+  transformIndexHtml(html: string) {
+    return html.replace(
+      "</head>",
+      `    <meta http-equiv="Content-Security-Policy" content="${CSP}" />\n  </head>`,
+    );
+  },
+};
+
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), injectCsp],
   server: {
     port: 5273,
     host: "127.0.0.1",
