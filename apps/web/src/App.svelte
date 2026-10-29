@@ -7,6 +7,7 @@
   import FilesPane from "./lib/FilesPane.svelte";
   import ServicesPane from "./lib/ServicesPane.svelte";
   import AccountPane from "./lib/AccountPane.svelte";
+  import AdminPane from "./lib/AdminPane.svelte";
   import PairCodeDialog from "./lib/PairCodeDialog.svelte";
   import GrantDialog from "./lib/GrantDialog.svelte";
   import TabBar from "./lib/TabBar.svelte";
@@ -56,9 +57,15 @@
     <Rail />
     <section class="chat" aria-label={app.screen}>
       <header class="chat__head">
-        <h1 class="chat__name">{app.screen === "files" ? "文件" : app.screen === "services" ? "服务" : "我的"}</h1>
+        <h1 class="chat__name">
+          {app.screen === "files" ? "文件" : app.screen === "services" ? "服务" : app.screen === "admin" ? "管理台" : "我的"}
+        </h1>
       </header>
-      {#if app.screen === "files"}
+      {#if app.screen === "admin"}
+        <div class="chat__pane">
+          <AdminPane />
+        </div>
+      {:else if app.screen === "files"}
         <div class="chat__pane">
           <FilesPane />
         </div>

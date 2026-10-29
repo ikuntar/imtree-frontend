@@ -1,0 +1,278 @@
+<script lang="ts">
+  /**
+   * AdminPane.svelte:管理台(DESIGN §12)。
+   *
+   * 只对 role=admin 渲染(入口本身在 Rail/TabBar 里按 isAdmin 决定)。
+   * 三处护栏必须在前端置灰,不靠服务端 400 兜底:①不能对自己停用/降级;②
+   * `meta.admin_count<=1` 时不能动最后一个管理员;③重置口令的明文只显示一次。
+   */
+  import { app } from "./state.svelte.ts";
+  import { clockTime, shortTime } from "./format.ts";
+
+  let tab = $state<"users" | "invites" | "convs" | "audit">("users");
+  let query = $state("");
+  let newName = $state("");
+  let newPwd = $state("");
+  let newRole = $state<"member" | "admin">("member");
+  let note = $state("");
+  let busy = $state(false);
+  let copied = $state<string | null>(null);
+  let showCreate = $state(false);
+
+  const meId = $derived(app.meId);
+
+  $effect(() => {
+    if (!app.isAdmin) return;
+    if (tab === "users") void app.loadAdminUsers();
+    else if (tab === "invites") void app.loadInvites();
+    else if (tab === "convs") void app.loadAdminConvs();
+    else void app.loadAudit();
+  });
+
+  /** 停用/降级都禁用的两种情形。 */
+  function guard(u: { id: string; role: string; disabled: boolean }): string | null {
+    if (u.id === meId) return "不能对自己做这个操作";
+    if (u.role === "admin" && !u.disabled && app.adminAdminCount <= 1) return "这是最后一个管理员";
+    return null;
+  }
+
+  async function copy(text: string, key: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = key;
+      setTimeout(() => (copied = null), 2000);
+    } catch {
+      app.error = "浏览器不让复制:请手动选中。";
+    }
+  }
+
+  async function createUser(): Promise<void> {
+    busy = true;
+    const ok = await app.adminCreateUser(newName.trim(), newPwd, newRole);
+    busy = false;
+    if (ok) {
+      newName = "";
+      newPwd = "";
+      newRole = "member";
+      showCreate = false;
+    }
+  }
+
+  async function issueInvite(): Promise<void> {
+    busy = true;
+    await app.createInvite(note.trim());
+    busy = false;
+    note = "";
+  }
+
+  const STATUS_LABEL: Record<string, string> = {
+    pending: "待使用",
+    redeemed: "已核销",
+    expired: "已过期",
+    revoked: "已撤销",
+  };
+</script>
+
+<div class="admin">
+  <div class="seg admin__tabs">
+    <button class="seg__i" class:seg__i--on={tab === "users"} type="button" onclick={() => (tab = "users")}>用户</button>
+    <button class="seg__i" class:seg__i--on={tab === "invites"} type="button" onclick={() => (tab = "invites")}>邀请</button>
+    <button class="seg__i" class:seg__i--on={tab === "convs"} type="button" onclick={() => (tab = "convs")}>会话</button>
+    <button class="seg__i" class:seg__i--on={tab === "audit"} type="button" onclick={() => (tab = "audit")}>审计</button>
+  </div>
+
+  {#if tab === "users"}
+    <div class="admin__bar">
+      <input
+        class="input"
+        bind:value={query}
+        placeholder="按名字前缀搜索"
+        aria-label="搜索用户"
+        oninput={() => { app.adminQuery = query; app.loadAdminUsers(); }}
+      />
+      <button class="btn btn--sm" type="button" onclick={() => (showCreate = !showCreate)}>
+        {showCreate ? "收起" : "建号"}
+      </button>
+    </div>
+
+    {#if showCreate}
+      <div class="admin__form">
+        <input class="input" bind:value={newName} placeholder="用户名" aria-label="新用户名" />
+        <input class="input" type="password" bind:value={newPwd} placeholder="初始口令" aria-label="初始口令" />
+        <div class="seg">
+          <button class="seg__i" class:seg__i--on={newRole === "member"} type="button" onclick={() => (newRole = "member")}>成员</button>
+          <button class="seg__i" class:seg__i--on={newRole === "admin"} type="button" onclick={() => (newRole = "admin")}>管理员</button>
+        </div>
+        <button class="btn btn--sm" type="button" disabled={busy || !newName.trim() || !newPwd} onclick={createUser}>创建</button>
+      </div>
+      <p class="admin__hint">重名会被拒绝(用户名唯一)。口令以 argon2id 存储。</p>
+    {/if}
+
+    <ul class="flist">
+      {#each app.adminUsers as u (u.id)}
+        {@const why = guard(u)}
+        <li class="frow" class:frow--dim={u.disabled}>
+          <div class="frow__meta">
+            <span class="frow__name">
+              {u.name}
+              {#if u.role === "admin"}<span class="badge badge--own">管理员</span>{/if}
+              {#if u.disabled}<span class="badge">已停用</span>{/if}
+              {#if u.id === meId}<span class="badge">我</span>{/if}
+            </span>
+            <span class="frow__sub">
+              {u.device_count} 台设备 · {u.last_seen ? `最后活跃 ${shortTime(u.last_seen)}` : "从未活跃"}
+            </span>
+          </div>
+          <div class="frow__act">
+            <button class="link" type="button" title={why ?? ""} disabled={Boolean(why) || u.id === meId} onclick={() => app.adminResetUserPassword(u)}>重置口令</button>
+            <button class="link" type="button" title={why ?? ""} disabled={Boolean(why)} onclick={() => app.adminToggleRole(u)}>
+              {u.role === "admin" ? "降为成员" : "设为管理员"}
+            </button>
+            <button class="link" type="button" disabled={u.id === meId} onclick={() => app.adminKickUser(u)}>踢线</button>
+            <button
+              class="link"
+              class:link--danger={!u.disabled}
+              type="button"
+              title={why ?? ""}
+              disabled={Boolean(why) || u.id === meId || busy}
+              onclick={() => app.adminToggleDisabled(u)}
+            >{u.disabled ? "恢复" : "停用"}</button>
+          </div>
+        </li>
+      {/each}
+    </ul>
+    {#if app.adminUsers.length === 0}
+      <p class="admin__hint">没搜到用户。</p>
+    {/if}
+  {:else if tab === "invites"}
+    <div class="admin__form">
+      <input class="input" bind:value={note} placeholder="备注(可空,例如:给 bob)" aria-label="邀请备注" />
+      <button class="btn btn--sm" type="button" disabled={busy} onclick={issueInvite}>签发邀请码</button>
+    </div>
+    <p class="admin__hint">7 天有效,用一次作废;明文只显示这一次。</p>
+
+    <ul class="flist">
+      {#each app.adminInvites as inv (inv.id)}
+        <li class="frow" class:frow--dim={inv.status !== "pending"}>
+          <div class="frow__meta">
+            <span class="frow__name">
+              {inv.note || "（无备注）"}
+              <span class="badge">{STATUS_LABEL[inv.status] ?? inv.status}</span>
+            </span>
+            <span class="frow__sub">
+              {inv.issuer} · 签发 {shortTime(inv.created_at)} ·
+              {inv.status === "redeemed" ? `核销于 ${shortTime(inv.redeemed_at ?? 0)}` : `到期 ${shortTime(inv.expires_at)}`}
+            </span>
+          </div>
+          <div class="frow__act">
+            {#if inv.status === "pending"}
+              <button class="link link--danger" type="button" onclick={() => app.revokeInvite(inv.id)}>吊销</button>
+            {:else}
+              <span class="frow__sub">不可吊销</span>
+            {/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+    {#if app.adminInvites.length === 0}
+      <p class="admin__hint">还没有签发过邀请码。</p>
+    {/if}
+  {:else if tab === "convs"}
+    <ul class="flist">
+      {#each app.adminConvs as c (c.conv_id)}
+        <li class="frow">
+          <div class="frow__meta">
+            <span class="frow__name">
+              {c.name || "未命名群"}
+              <span class="badge">{c.type === "grp" ? "群" : "单聊"}</span>
+            </span>
+            <span class="frow__sub">
+              owner {c.owner || "—"} · {c.member_count} 人 · max_seq {c.max_seq} · {shortTime(c.updated_ts)}
+            </span>
+          </div>
+          <div class="frow__act">
+            {#if c.type === "grp"}
+              <button class="link" type="button" onclick={() => app.freezeConv(c.conv_id, true)}>冻结</button>
+              <button class="link" type="button" onclick={() => app.freezeConv(c.conv_id, false)}>解冻</button>
+            {/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+    <p class="admin__hint">这里只读 + 冻结/解冻;解散是群主的事,管理员不解散别人的群。</p>
+  {:else}
+    <div class="admin__bar">
+      <div class="seg">
+        {#each [1, 7, 30] as d (d)}
+          <button class="seg__i" class:seg__i--on={app.adminAuditDays === d} type="button" onclick={() => { app.adminAuditDays = d; app.loadAudit(); }}>
+            {d === 1 ? "24 小时" : `${d} 天`}
+          </button>
+        {/each}
+      </div>
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.loadAudit()}>刷新</button>
+    </div>
+
+    {#if app.adminAudit}
+      <div class="chain" class:chain--bad={!app.adminAudit.chain_ok}>
+        {#if app.adminAudit.chain_ok}
+          哈希链完整({app.adminAudit.entries.length} 条在这个窗口里)
+        {:else}
+          链在 seq {app.adminAudit.chain_broken_at} 断裂:{app.adminAudit.chain_reason || "未知原因"}
+        {/if}
+      </div>
+      <ul class="flist">
+        {#each app.adminAudit.entries as e (e.seq)}
+          <li class="frow">
+            <div class="frow__meta">
+              <span class="frow__name">
+                #{e.seq} {e.action}
+                {#if e.is_security_event}<span class="badge badge--warn">安全事件</span>{/if}
+              </span>
+              <span class="frow__sub">{clockTime(e.ts * 1000)} · {e.actor.replace(/^user:/, "")} → {e.target || "—"}</span>
+            </div>
+          </li>
+        {/each}
+      </ul>
+      {#if app.adminAudit.entries.length === 0}
+        <p class="admin__hint">这个时间窗里没有记录。</p>
+      {/if}
+    {/if}
+  {/if}
+</div>
+
+{#if app.inviteCode}
+  <dialog open class="dlg" aria-label="邀请码">
+    <div class="dlg__head">
+      <h2>邀请码(只显示这一次)</h2>
+      <button class="dlg__x" type="button" aria-label="关闭" onclick={() => app.clearInviteCode()}>×</button>
+    </div>
+    <div class="pair__code" style="letter-spacing:.08em">{app.inviteCode.code}</div>
+    <p class="dlg__foot">7 天有效,用一次作废。关掉就看不到了,现在复制给对方。</p>
+    <div class="dlg__actions">
+      <button class="btn btn--quiet" type="button" onclick={() => copy(app.inviteCode!.code, app.inviteCode!.id)}>
+        {copied === app.inviteCode.id ? "已复制" : "复制"}
+      </button>
+      <button class="btn btn--text" type="button" onclick={() => app.clearInviteCode()}>关闭</button>
+    </div>
+  </dialog>
+{/if}
+
+{#if app.resetPwd}
+  <dialog open class="dlg" aria-label="临时口令">
+    <div class="dlg__head">
+      <h2>{app.resetPwd.name} 的新口令</h2>
+      <button class="dlg__x" type="button" aria-label="关闭" onclick={() => app.clearResetPassword()}>×</button>
+    </div>
+    <div class="pair__code">{app.resetPwd.password}</div>
+    <p class="dlg__foot">
+      {#if app.resetPwd.generated}这是系统生成的临时口令{:else}口令已设为上面这串{/if},
+      只显示这一次;对方所有会话已强制重新登录。
+    </p>
+    <div class="dlg__actions">
+      <button class="btn btn--quiet" type="button" onclick={() => copy(app.resetPwd!.password, app.resetPwd!.id)}>
+        {copied === app.resetPwd.id ? "已复制" : "复制"}
+      </button>
+      <button class="btn btn--text" type="button" onclick={() => app.clearResetPassword()}>关闭</button>
+    </div>
+  </dialog>
+{/if}

@@ -45,6 +45,20 @@
     </svg>
   </button>
   <span class="rail__spacer"></span>
+  {#if app.isAdmin}
+    <button
+      class="rail__item"
+      type="button"
+      aria-label="管理"
+      aria-current={app.screen === "admin" ? "page" : undefined}
+      title="管理"
+      onclick={() => (app.screen = "admin")}
+    >
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M10 3.2 15.5 5v4.6c0 3.3-2.2 5.6-5.5 7.2-3.3-1.6-5.5-3.9-5.5-7.2V5z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+      </svg>
+    </button>
+  {/if}
   <button
     class="rail__item"
     type="button"

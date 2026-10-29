@@ -9,14 +9,22 @@
  */
 
 import { ChatService, IdbKv, WebSocketTransport } from "@imtree/core/browser";
-import type { GrantRow, ServiceEvent, StoredMessage } from "@imtree/core/browser";
+import type {
+  AdminAuditResp,
+  AdminConvRow,
+  AdminInviteRow,
+  AdminUserRow,
+  GrantRow,
+  ServiceEvent,
+  StoredMessage,
+} from "@imtree/core/browser";
 
 import { demoConvs, unreadOf } from "./demo.ts";
 import type { MsgState, UiConv, UiMessage } from "./demo.ts";
 import { preview } from "./format.ts";
 import { blobUrls } from "./blobs.ts";
 
-export type Screen = "chats" | "files" | "services" | "me";
+export type Screen = "chats" | "files" | "services" | "me" | "admin";
 export type Connection = "online" | "connecting" | "offline" | "relogin";
 
 /**
@@ -102,6 +110,24 @@ class AppState {
   devices = $state<Array<{ id: string; ua: string; lastSeen: number; current: boolean }>>([]);
   /** 刚签发的配对口令(明文只留内存,关掉对话框即清)。 */
   pair = $state<{ code: string; expiresAt: number } | null>(null);
+  /** 我的角色(admin 才渲染管理台入口)。 */
+  role = $state<string>("member");
+  get isAdmin(): boolean {
+    return this.role === "admin";
+  }
+  /** 管理台当前标签页。 */
+  adminTab = $state<"users" | "invites" | "convs" | "audit">("users");
+  adminUsers = $state<AdminUserRow[]>([]);
+  adminAdminCount = $state(0);
+  adminQuery = $state("");
+  adminInvites = $state<AdminInviteRow[]>([]);
+  adminConvs = $state<AdminConvRow[]>([]);
+  adminAudit = $state<AdminAuditResp | null>(null);
+  adminAuditDays = $state(7);
+  /** 刚签发的邀请码(明文只留内存)。 */
+  inviteCode = $state<{ id: string; code: string } | null>(null);
+  /** 刚重置出的口令(明文只留内存)。 */
+  resetPwd = $state<{ id: string; name: string; password: string; generated: boolean } | null>(null);
   /** 正在给哪个服务发授权。 */
   grantFor = $state<{ serviceId: string; name: string } | null>(null);
   /** 大文件下载进度(流式写盘时才出现)。 */
@@ -196,6 +222,7 @@ class AppState {
       this.meName = this.svc?.self?.name ?? username;
       this.demo = false;
       await this.svc!.refreshConvs();
+      await this.loadRole();
     } catch (e) {
       this.connection = "offline";
       this.error = e instanceof Error ? e.message : String(e);
@@ -244,6 +271,13 @@ class AppState {
     if (ev.kind === "state") {
       this.connection =
         ev.state === "online" ? "online" : ev.state === "auth_failed" ? "relogin" : ev.state === "connecting" ? "connecting" : "offline";
+      // 冷启动(缓存凭证直接续上)不会走 login(),角色要在这里补取一次,
+      // 否则管理员刷新页面后"管理"入口凭空消失(实测踩到)。
+      if (ev.state === "online" && this.svc) {
+        const name = this.svc.self?.name;
+        if (name) this.meName = name;
+        void this.loadRole();
+      }
       return;
     }
     if (ev.kind === "error") {
@@ -348,6 +382,7 @@ class AppState {
       this.meName = this.svc.self?.name ?? username;
       this.demo = false;
       await this.svc.refreshConvs();
+      await this.loadRole();
     } catch (e) {
       this.connection = "offline";
       this.error = e instanceof Error ? e.message : String(e);
@@ -629,6 +664,154 @@ class AppState {
     }
   }
 
+  // ---------------------------------------------------------------- 管理台(M5)
+
+  /** 取一次角色(失败不影响主流程:管理入口只是不出现)。 */
+  async loadRole(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const me = await this.svc.myProfile();
+      this.role = me.role;
+    } catch {
+      this.role = "member";
+    }
+  }
+
+  async loadAdminUsers(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const r = await this.svc.adminListUsers({ q: this.adminQuery.trim() || undefined, limit: 100 });
+      // 自己置顶,其余按最后活跃倒序(管理员找人时最常看"最近谁在动")
+      this.adminUsers = (r.items ?? []).slice().sort((a, b) => {
+        if (a.id === this.meId) return -1;
+        if (b.id === this.meId) return 1;
+        return Number(b.last_seen ?? 0) - Number(a.last_seen ?? 0);
+      });
+      this.adminAdminCount = Number(r.meta?.admin_count ?? 0);
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async adminCreateUser(name: string, password: string, role: "admin" | "member"): Promise<boolean> {
+    if (!this.svc) return false;
+    try {
+      await this.svc.adminCreateUser(name, password, role);
+      await this.loadAdminUsers();
+      return true;
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+      return false;
+    }
+  }
+
+  async adminToggleDisabled(u: AdminUserRow): Promise<void> {
+    if (!this.svc) return;
+    try {
+      if (u.disabled) await this.svc.adminEnableUser(u.id);
+      else await this.svc.adminDisableUser(u.id);
+      await this.loadAdminUsers();
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async adminResetUserPassword(u: AdminUserRow): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const r = await this.svc.adminResetPassword(u.id);
+      this.resetPwd = { id: u.id, name: u.name, password: r.password, generated: r.generated };
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  clearResetPassword(): void {
+    this.resetPwd = null;
+  }
+
+  async adminToggleRole(u: AdminUserRow): Promise<void> {
+    if (!this.svc) return;
+    try {
+      await this.svc.adminSetRole(u.id, u.role === "admin" ? "member" : "admin");
+      await this.loadAdminUsers();
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async adminKickUser(u: AdminUserRow): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const r = await this.svc.adminKick(u.id);
+      this.error = r.kicked > 0 ? `已断开 ${r.kicked} 个连接(凭证仍有效)` : "这个人当前不在线。";
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async loadInvites(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      this.adminInvites = await this.svc.adminListInvites();
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async createInvite(note: string): Promise<void> {
+    if (!this.svc) return;
+    try {
+      this.inviteCode = await this.svc.adminCreateInvite(note);
+      await this.loadInvites();
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  clearInviteCode(): void {
+    this.inviteCode = null;
+  }
+
+  async revokeInvite(id: string): Promise<void> {
+    if (!this.svc) return;
+    try {
+      await this.svc.adminRevokeInvite(id);
+      await this.loadInvites();
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async loadAdminConvs(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      this.adminConvs = await this.svc.adminListConvs();
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async freezeConv(convId: string, freeze: boolean): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const r = await this.svc.adminFreezeConv(convId, freeze);
+      if (!r.changed) this.error = freeze ? "本来就是冻结状态。" : "本来就是可写状态。";
+      await this.loadAdminConvs();
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  async loadAudit(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      this.adminAudit = await this.svc.adminAudit({ sinceDays: this.adminAuditDays, limit: 200 });
+    } catch (e) {
+      this.error = friendlyAdminError(e);
+    }
+  }
+
   // ---------------------------------------------------------------- 服务控制面(M4)
 
   async loadServices(): Promise<void> {
@@ -790,6 +973,13 @@ class AppState {
     this.shares = [];
     this.devices = [];
     this.pair = null;
+    this.role = "member";
+    this.adminUsers = [];
+    this.adminInvites = [];
+    this.adminConvs = [];
+    this.adminAudit = null;
+    this.inviteCode = null;
+    this.resetPwd = null;
     this.cloud = [];
     this.connection = "offline";
   }
@@ -878,6 +1068,17 @@ async function imageMeta(file: File): Promise<Record<string, number> | undefined
   } catch {
     return undefined;
   }
+}
+
+function friendlyAdminError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const code = (e as { code?: string }).code ?? "";
+  if (code === "ERR_CONFLICT" || /已存在|CONFLICT/.test(msg)) return "这个用户名已经被占用了。";
+  if (code === "ERR_SCOPE_DENIED" || /最后一个管理员|自己/.test(msg)) return msg;
+  if (/已核销|已使用|redeemed/.test(msg)) return "这枚邀请已经用掉了,撤不回来。";
+  if (code === "ERR_RATE_LIMITED" || /429/.test(msg)) return "操作太频繁了,稍后再试(邀请有每周配额)。";
+  if (code === "ERR_NOT_FOUND") return "目标不存在(可能已被删除)。";
+  return msg;
 }
 
 function friendlyServiceError(e: unknown): string {

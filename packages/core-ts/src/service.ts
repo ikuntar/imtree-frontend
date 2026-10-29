@@ -391,6 +391,71 @@ export class ChatService {
   }
 
   /** 群主解散群(p2p 不可解散;不可逆:成员关系清空、历史保留但一律 404)。 */
+  // ---------------------------------------------------------------- 管理端(M5)
+
+  /** 我是谁(含 role):界面据此决定"管理"入口出不出。 */
+  async myProfile(): Promise<{ userId: string; name: string; role: string; deviceId: string }> {
+    const me = await this.http.me();
+    return { userId: me.user_id, name: me.name, role: me.role, deviceId: me.device_id };
+  }
+
+  async adminListUsers(params: { q?: string; role?: "admin" | "member"; status?: "active" | "disabled"; limit?: number; cursor?: string } = {}) {
+    return this.http.adminUsers(params);
+  }
+
+  adminCreateUser(name: string, password: string, role: "admin" | "member" = "member") {
+    return this.http.adminCreateUser({ name, password, role });
+  }
+
+  adminDisableUser(id: string, reason?: string) {
+    return this.http.adminDisableUser(id, reason);
+  }
+
+  adminEnableUser(id: string) {
+    return this.http.adminEnableUser(id);
+  }
+
+  adminResetPassword(id: string, password?: string) {
+    return this.http.adminResetPassword(id, password);
+  }
+
+  adminSetRole(id: string, role: "admin" | "member") {
+    return this.http.adminSetRole(id, role);
+  }
+
+  adminKick(id: string) {
+    return this.http.adminKick(id);
+  }
+
+  /** 签发邀请码;`code` 明文只出现这一次。 */
+  async adminCreateInvite(note = ""): Promise<{ id: string; code: string }> {
+    const r = await this.http.adminCreateInvite(note);
+    return { id: r.id, code: r.code };
+  }
+
+  async adminListInvites(status?: "pending" | "redeemed" | "expired" | "revoked") {
+    const r = await this.http.adminInvites(status);
+    return r.items ?? [];
+  }
+
+  adminRevokeInvite(id: string) {
+    return this.http.adminRevokeInvite(id);
+  }
+
+  async adminListConvs(type?: "p2p" | "grp") {
+    const r = await this.http.adminConvs(type);
+    return r.items ?? [];
+  }
+
+  adminFreezeConv(convId: string, freeze: boolean) {
+    return this.http.adminFreezeConv(convId, freeze);
+  }
+
+  async adminAudit(params: { sinceDays?: number; limit?: number; action?: string } = {}) {
+    const since_ts = params.sinceDays === undefined ? undefined : Math.floor(Date.now() / 1000) - params.sinceDays * 86400;
+    return this.http.adminAudit({ since_ts, limit: params.limit ?? 100, action: params.action || undefined });
+  }
+
   // ---------------------------------------------------------------- 服务控制面(M4)
 
   /** 我能用的服务清单(来源标签 owner/grant/conv_share/share_acl 由服务端算好)。 */

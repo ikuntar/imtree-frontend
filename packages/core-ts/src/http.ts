@@ -66,6 +66,69 @@ export interface GrantRow {
   created_at?: number;
 }
 
+
+export interface AdminUserRow {
+  id: string;
+  name: string;
+  role: "admin" | "member";
+  disabled: boolean;
+  created_at: number;
+  last_seen: number;
+  device_count: number;
+}
+
+export interface AdminUsersResp {
+  items: AdminUserRow[];
+  next_cursor: string;
+  meta?: { admin_count: number };
+}
+
+export interface AdminUserDetail extends AdminUserRow {
+  disabled_at: number;
+  devices: Array<{ id: string; ua: string; last_seen: number; revoked: boolean }>;
+  conv_count: number;
+  storage?: { used_bytes: number; quota_bytes: number };
+}
+
+export interface AdminInviteRow {
+  id: string;
+  note: string;
+  status: "pending" | "redeemed" | "expired" | "revoked";
+  issuer: string;
+  created_at: number;
+  expires_at: number;
+  redeemed_by?: string;
+  redeemed_at?: number;
+}
+
+export interface AdminConvRow {
+  conv_id: string;
+  type: string;
+  name: string;
+  owner: string;
+  member_count: number;
+  max_seq: number;
+  updated_ts: number;
+}
+
+export interface AdminAuditEntry {
+  seq: number;
+  ts: number;
+  actor: string;
+  action: string;
+  target: string;
+  is_security_event: boolean;
+}
+
+export interface AdminAuditResp {
+  entries: AdminAuditEntry[];
+  chain_ok: boolean;
+  chain_broken_at: number;
+  chain_reason: string;
+  since_ts: number;
+  limit: number;
+}
+
 export interface HttpOptions {
   /** 形如 `https://host:8443`(不带尾斜杠)。 */
   baseUrl: string;
@@ -371,6 +434,98 @@ export class ImtreeHttp {
   /** POST /v1/password —— 改密(副作用:除当前设备外全部凭证吊销)。 */
   changePassword(oldPassword: string, newPassword: string): Promise<{ user_id: string; status: string }> {
     return this.post("/v1/password", { old_password: oldPassword, new_password: newPassword }, { noRetry: true });
+  }
+
+  // ---------------------------------------------------------------- 管理端(M5)
+
+  /** GET /v1/admin/users —— 用户列表;`meta.admin_count` 用来置灰"停用/降级最后一个管理员"。 */
+  adminUsers(params: { q?: string; role?: "admin" | "member"; status?: "active" | "disabled"; limit?: number; cursor?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.role) qs.set("role", params.role);
+    if (params.status) qs.set("status", params.status);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    const tail = qs.toString();
+    return this.get<AdminUsersResp>(`/v1/admin/users${tail ? `?${tail}` : ""}`);
+  }
+
+  adminUser(id: string): Promise<AdminUserDetail> {
+    return this.get(`/v1/admin/users/${encodeURIComponent(id)}`);
+  }
+
+  /** 建号:重名 → 409 ERR_CONFLICT(不建出同名账号)。 */
+  adminCreateUser(body: { name: string; password: string; role?: "admin" | "member" }): Promise<{ user_id: string }> {
+    return this.post("/v1/admin/users", body, { noRetry: true });
+  }
+
+  /** 停用:四处同时生效(库标记 + 凭证吊销 + 设备撤销 + 立即断线)。不能停用自己/最后一个管理员。 */
+  adminDisableUser(id: string, reason?: string) {
+    return this.post<{ id: string; disabled: boolean; revoked_devices: number; revoked_tokens: number; kicked: number }>(
+      `/v1/admin/users/${encodeURIComponent(id)}/disable`,
+      reason ? { reason } : {},
+      { noRetry: true },
+    );
+  }
+
+  adminEnableUser(id: string): Promise<{ id: string; disabled: boolean }> {
+    return this.post(`/v1/admin/users/${encodeURIComponent(id)}/enable`, {}, { noRetry: true });
+  }
+
+  /** 重置口令:不传 password 由服务端生成 16 位临时口令;**明文只在响应里出现一次**。 */
+  adminResetPassword(id: string, password?: string) {
+    return this.post<{ id: string; password: string; generated: boolean }>(
+      `/v1/admin/users/${encodeURIComponent(id)}/password`,
+      password === undefined ? {} : { password },
+      { noRetry: true },
+    );
+  }
+
+  adminSetRole(id: string, role: "admin" | "member"): Promise<{ id: string; role: string }> {
+    return this.post(`/v1/admin/users/${encodeURIComponent(id)}/role`, { role }, { noRetry: true });
+  }
+
+  /** 踢线:只断在线连接,凭证仍有效(排障用;彻底止血用停用)。 */
+  adminKick(id: string): Promise<{ id: string; kicked: number }> {
+    return this.post(`/v1/admin/users/${encodeURIComponent(id)}/kick`, {}, { noRetry: true });
+  }
+
+  adminCreateInvite(note = ""): Promise<{ code: string; id: string }> {
+    // 注意:请求体必须是合法 JSON 对象(空体 400);字段只认 note
+    return this.post("/v1/admin/invites", { note }, { noRetry: true });
+  }
+
+  adminInvites(status?: "pending" | "redeemed" | "expired" | "revoked") {
+    const qs = status ? `?status=${status}` : "";
+    return this.get<{ items: AdminInviteRow[]; next_cursor: string }>(`/v1/admin/invites${qs}`);
+  }
+
+  adminRevokeInvite(id: string): Promise<{ id: string; status: string }> {
+    return this.del(`/v1/admin/invites/${encodeURIComponent(id)}`);
+  }
+
+  adminConvs(type?: "p2p" | "grp") {
+    const qs = type ? `?type=${type}` : "";
+    return this.get<{ items: AdminConvRow[]; next_cursor: string }>(`/v1/admin/convs${qs}`);
+  }
+
+  /** 审计:链校验是整条链重算,不受 since_ts 影响(否则窗口能掩盖断链)。 */
+  adminAudit(params: { since_ts?: number; limit?: number; action?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.since_ts !== undefined) qs.set("since_ts", String(params.since_ts));
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.action) qs.set("action", params.action);
+    const tail = qs.toString();
+    return this.get<AdminAuditResp>(`/v1/admin/audit${tail ? `?${tail}` : ""}`);
+  }
+
+  /** 冻结/解冻会话(只读;管理员冻结、群主解散,授权轴刻意分开)。 */
+  adminFreezeConv(convId: string, freeze: boolean): Promise<{ conv_id: string; frozen: boolean; changed: boolean }> {
+    return this.post(
+      `/v1/admin/convs/${encodeURIComponent(convId)}/${freeze ? "freeze" : "unfreeze"}`,
+      {},
+      { noRetry: true },
+    );
   }
 
   /** POST /v1/logout(只作废当前会话)。 */

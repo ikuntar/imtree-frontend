@@ -11,6 +11,9 @@
 </script>
 
 <nav class="tabbar" aria-label="主导航">
+  {#if app.isAdmin}
+    <button type="button" aria-current={app.screen === "admin" ? "page" : undefined} onclick={() => (app.screen = "admin")}>管理</button>
+  {/if}
   {#each items as item (item.id)}
     <button
       type="button"

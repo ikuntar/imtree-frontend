@@ -232,6 +232,23 @@ try {
   check("恢复网络后自动补发为已发", true);
   await bob.locator(".msg", { hasText: m3 }).first().waitFor({ timeout: 20000 });
   check("补发的消息对端最终也收到", true);
+  // ---- M5 管理台:管理员入口 + 用户列表 + 自身护栏 ----
+  const ctxC = await browser.newContext();
+  const adminPage = await login(ctxC, "admin", "adminpw");
+  await adminPage.locator('.rail__item[aria-label="管理"]').waitFor({ timeout: 15000 });
+  check("管理员登录后出现管理入口", true);
+
+  await adminPage.locator('.rail__item[aria-label="管理"]').click();
+  await adminPage.locator(".admin .frow").first().waitFor({ timeout: 15000 });
+  const userRows = await adminPage.locator(".admin .frow").allInnerTexts();
+  check("管理台用户列表可用", userRows.length >= 2, `${userRows.length} 人`);
+
+  const selfRow = adminPage.locator(".admin .frow", { hasText: "我" }).first();
+  const selfButtons = await selfRow.locator("button").allInnerTexts();
+  const disabled = await selfRow.locator("button:disabled").count();
+  check("自己这一行的停用/降级被置灰", disabled >= 2, `禁用 ${disabled} / 共 ${selfButtons.length}`);
+
+  await ctxC.close();
 } finally {
   await browser.close();
 }
