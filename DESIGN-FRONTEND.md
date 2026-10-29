@@ -124,6 +124,63 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 凭证与发送队列同库持久化(`KvCredentials` / `OutboxPersistence`),重启后待发消息按原 `client_msg_id` 续发。
 ~~已知不足(2026-10-22):补拉带回的已编辑正文会被丢弃~~ **已修**:同 seq 按 `head.edited_at` 覆盖,墓碑为终态。
 
+## 10. 云盘与附件(M3 设计,2026-10-29)
+
+契约面:`docs/API.md` §2(`/files/*`)。下面是前端自己的决定,不改后端契约。
+
+### 10.1 上传:一次哈希、一次 initiate、N 片并发、一次 complete
+
+1. **流式算 sha256**(不整文件进内存):`Blob.slice(0, 8MiB)` 逐块 `crypto.subtle` 之外的分块实现
+   走 `@noble/hashes`(WebCrypto 的 `digest` 不支持增量)。边算边报进度(这是唯一的"准备"阶段)。
+2. `POST /files`:`{name, size, sha256, chunk_size: 8MiB, mime, expect_message: true}`。
+   `expect_message=true` 让服务端自动 hold 30 天——附件消息引用它,不续命会被 GC 回收。
+3. **分片并发 2~4**(自用默认 3):`PUT /files/{id}/chunks/{idx}`,裸字节,不 multipart。
+   并发上限按内存与后端 `KindUpload` 限速(10/分钟 initiate)折中;失败片退避重试 2 次。
+4. `POST /files/{id}/complete`:**不声明分片 hash**(`chunks` 留空),让服务端自己算——
+   声明了只会把"服务端的账"和"客户端的账"混在一起,出错更难定位。
+5. `422 ERR_HASH_MISMATCH` → 按 `bad_chunks` **只重传这些 idx** 再 complete,最多 2 轮;
+   仍失败 → 归"失败待人工",给"重新上传"(新 initiate,不复用旧 file_id)。
+6. 完成后:以 `head.attachments: [{file_id, name, size, mime, sha256}]` 发一条消息。
+
+### 10.2 断点续传:账在客户端
+
+服务端 initiate 返回的 `chunks` **恒为空**(API §2.1 明写),所以"哪些片传过了"只能客户端记:
+
+- IndexedDB 里一条 `upload:{file_id}` 记录:`{fileId, name, size, sha256, chunkSize, done: number[], createdAt}`;
+- 每片成功即写穿(与消息同一套 `PersistentStore` 旁路,单独分区 `uploads`);
+- 失败/刷新/重启后:同一 `file_id` 继续传,跳过 `done` 里的 idx;
+- **24 小时**是服务端上传会话的上限(过期回 `410 ERR_UPLOAD_EXPIRED`):本地记录超过 24h 直接丢弃并重新 initiate。
+
+### 10.3 下载与预览
+
+- `GET /files/{id}` 需要 Bearer → 一律 `fetch` 成 `Blob`(`<img>`/`<a>` 带不了头,这是 DESIGN §3-4 的老坑)。
+- 缩略图两档:`?size=256` 列表用、`?size=1024` 大图预览用;`thumb_status=none|failed` 时显示文件名首字+类型,
+  不显示破图。
+- Blob URL 用 LRU(上限 40 条)持住并及时 `revokeObjectURL`;离开会话即回收该会话的 URL。
+- 大文件:支持 File System Access API 的浏览器流式写盘(`showSaveFilePicker` → `createWritable`);
+  不支持则整包 Blob,并在 >200MB 时先提示"这个尺寸在浏览器里可能占满内存"。
+
+### 10.4 阈值与分流(前后端一致)
+
+| 条件 | 表现 |
+|---|---|
+| `size > 100MiB`(默认单文件上限) | 上传前就拦住:"超过单文件上限,请走共享目录";不发起 initiate |
+| `size > 50MiB` | 允许,但提示"会分 N 片,预计约 X 秒"(按当前实测吞吐估) |
+| `size > 4GiB`(硬顶) | 直接引导共享目录 |
+| 413 `ERR_FILE_TOO_LARGE` | 兜底(管理员调过上限时):同上文案 |
+| 507 `ERR_QUOTA_EXCEEDED` / `ERR_STORAGE_FULL` | "空间不够" + 指出下一步(清云盘 / 找管理员) |
+| 410 `ERR_UPLOAD_EXPIRED` | 上传会话过期 → 重新 initiate |
+| 410 `ERR_FILE_RECYCLED` | 附件已被回收,消息里标"文件已回收",不提供下载按钮 |
+
+配额事先可见要等后端 #3(`/v1/me.storage`);未落地前不预判,只按 413/507 事后提示。
+
+### 10.5 验收
+
+- 单测:分片计划(末片长度/片数)、流式 sha256 与 `sha256sum` 对拍、续传对账(跳过已完成)、
+  422 只重传 bad_chunks、超限直接拦。
+- 真链:上传 20MiB → 中途掐网 → 恢复后只补未成功的片 → `complete` 通过 → 对端下载字节一致。
+- Playwright:上传小文件 → 消息里出缩略图 → 点开大图 → 断网时上传进"失败待人工"并给出重试。
+
 ## 7. 阶段与验收
 
 > **阶段划分已被 `PLAN-FRONTEND.md` 的里程碑 M0–M8 取代**(含工期、验收与降级方案)。下面是原阶段表,仅留作追溯。Android 路线已提议改为“原生壳 + Web 界面”(PLAN §7,待你拍板),此处 Kotlin 核心相关表述随之作废。
