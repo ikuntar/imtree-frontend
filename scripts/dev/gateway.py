@@ -62,6 +62,11 @@ def build() -> pathlib.Path:
 
 
 def start_gateway(bin_path: pathlib.Path) -> None:
+    # 可选:把 access TTL 压短(后端 2026-10-29 起 tokens.* 配置已接线),用来实测续期
+    ttl = os.environ.get("IMTREE_DEV_ACCESS_TTL", "").strip()
+    if ttl:
+        (DATA / "config.json").write_text(json.dumps({"tokens": {"access_ttl": ttl}}))
+        log(f"access_ttl = {ttl}(写进 {DATA}/config.json)")
     env = os.environ.copy()
     env.update({
         "IMTREE_DATA_DIR": str(DATA),

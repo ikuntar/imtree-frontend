@@ -78,3 +78,8 @@
 - scope 词表白名单校验(拒未知):`svc:connect`、`msg:send`、`file:read`、`file:write`、`dav:mount`;禁 admin:*;agent TTL≤1h;jti 黑名单共用;轮换=重走"一次性核销码→首用绑 agent 密钥";限速按 agent_id 独立计
 - SVC_LIST JSON:`{svc_schema:1, services:[{id(稳定), name(可弃), node:{id,online,lan}, proto, http_hints?, required_scope, access, direct_hint:lan|relay, limits:{rps,conns}, desc}]}`;
   原则:id 稳定 name 可弃;机器执行字段全在 spec 区且缺省=最安全;desc 等描述永不参与鉴权;经现有会话帧拉取(带 svc_schema 兼容窗),well-known HTTP 二期且必带鉴权
+
+## TLS 外部证书(2026-10-23)
+- `tls.cert_file` / `tls.key_file`(`IMTREE_TLS_CERT_FILE` / `IMTREE_TLS_KEY_FILE`):
+  只作用于浏览器 HTTPS 口;成对配置,缺一启动失败。热加载靠 `size+mtime` 指纹。
+- 帧口/节点口不受影响,永远用自产 CA 叶证书。

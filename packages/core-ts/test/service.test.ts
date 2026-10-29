@@ -114,6 +114,13 @@ const stdApi: FetchLike = async (url) => {
     });
   }
   if (url.includes("/v1/users")) return json({ users: [{ user_id: "u-bob", name: "bob" }] });
+  if (url.endsWith("/v1/token/refresh")) {
+    return json({
+      access_token: "access-http",
+      refresh_token: "refresh-http",
+      expires_at: new Date(Date.now() + 2 * HOUR).toISOString(),
+    });
+  }
   return json({ error: { code: "ERR_BAD_REQUEST", message: "unexpected " + url } }, 400);
 };
 
@@ -160,22 +167,38 @@ test("openConv 从本地游标补拉,返回落地消息", async () => {
   await svc.dispose();
 });
 
-test("续期:用 refresh 换新 access(S3 方案:重连 + 轮换)", async () => {
-  const { svc, auths } = await harness(stdApi);
+test("续期走 HTTP /v1/token/refresh:不重连、不二次 AUTH、新值先落盘", async () => {
+  const bank: string[] = [];
+  const base = stdApi;
+  const withRefresh: FetchLike = async (url, init) => {
+    if (url.endsWith("/v1/token/refresh")) {
+      bank.push(String(init?.body ?? ""));
+      const body = JSON.parse(String(init?.body ?? "{}")) as { refresh_token?: string };
+      assert.equal(body.refresh_token, "refresh-1", "必须用第一轮拿到的 refresh 去换");
+      return json({
+        access_token: "access-http",
+        refresh_token: "refresh-http",
+        expires_at: new Date(Date.now() + 2 * HOUR).toISOString(),
+      });
+    }
+    return base(url, init);
+  };
+  const { svc, auths, kv } = await harness(withRefresh);
   await svc.login("alice", "alicepw");
-  assert.equal(auths.length, 1);
-  assert.equal(auths[0]!.method, "password");
+  assert.equal(auths.length, 1, "登录只做一次 AUTH");
 
   const renewed: string[] = [];
   svc.subscribe((ev) => {
     if (ev.kind === "renewed") renewed.push(ev.expiresAt);
   });
-  await svc.renew("测试主动续期");
-  assert.equal(auths.length, 2, "续期要重新 AUTH 一次");
-  assert.equal(auths[1]!.method, "access_token", "第二次必须用 refresh,不是口令");
-  assert.equal(auths[1]!.token, "refresh-1", "用的还是第一轮拿到的 refresh");
-  assert.equal(svc.client.auth?.access_token, "access-2");
-  assert.equal(renewed.length, 1, "应发出 renewed 事件");
+  await svc.renew("测试续期");
+
+  assert.equal(bank.length, 1, "续期打了一次 HTTP 端点");
+  assert.equal(auths.length, 1, "**不得**为此重连/重发 AUTH(那会顶号)");
+  assert.equal(svc.client.auth?.access_token, "access-http", "内存里的 access 要同步");
+  const stored = await new (await import("../src/credentials.ts")).KvCredentials(kv).load();
+  assert.equal(stored?.refreshToken, "refresh-http", "新 refresh 必须先落盘");
+  assert.equal(renewed.length, 1);
   await svc.dispose();
 });
 
@@ -190,6 +213,13 @@ test("HTTP 401 → 自动续期一次并用新 access 重试", async () => {
         ? json({ user_id: "u-alice", name: "alice", role: "member", device_id: "dev-test" })
         : json({ error: { code: "ERR_NOT_AUTHENTICATED", message: "仍旧无效" } }, 401);
     }
+    if (url.endsWith("/v1/token/refresh")) {
+      return json({
+        access_token: "access-2",
+        refresh_token: "refresh-2",
+        expires_at: new Date(Date.now() + 2 * HOUR).toISOString(),
+      });
+    }
     if (url.includes("/v1/convs")) return json({ convs: [], has_more: false });
     if (url.includes("/v1/users")) return json({ users: [] });
     return json({ error: { code: "ERR_BAD_REQUEST", message: "unexpected" } }, 400);
@@ -197,7 +227,7 @@ test("HTTP 401 → 自动续期一次并用新 access 重试", async () => {
   const { svc, auths } = await harness(flaky);
   await svc.login("alice", "alicepw");
   assert.equal(meCalls, 2, "第一次 401,续期后重试成功");
-  assert.equal(auths.length, 2, "401 应触发一次续期");
+  assert.equal(auths.length, 1, "401 续期走 HTTP,不应再发 AUTH(不重连)");
   assert.equal(svc.self?.userId, "u-alice");
   await svc.dispose();
 });

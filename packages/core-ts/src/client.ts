@@ -706,11 +706,35 @@ export class ImtreeClient {
     for (const w of ws) w();
   }
 
+  /**
+   * 声明"这个 refresh 值我要提交了":同一值只允许提交一次(结果未知也不许重放)。
+   * 返回 false = 这个值已经提交过,调用方必须放弃并要求重新登录。
+   */
+  claimRefresh(token: string): boolean {
+    if (this.spentRefresh.has(token)) return false;
+    this.spentRefresh.add(token);
+    return true;
+  }
+
+  /** 外部(HTTP 续期)换了新 access 后同步进来:HTTP 面读它,重连时的 AUTH 也要用它。 */
+  applyAccessToken(access: string, expiresAt: string, refresh?: string): void {
+    this.credentials = {
+      ...this.credentials,
+      accessToken: access,
+      expiresAt,
+      ...(refresh ? { refreshToken: refresh } : {}),
+    };
+    if (this.authOk) {
+      this.authOk = { ...this.authOk, access_token: access, expires_at: expiresAt };
+    }
+  }
+
   private isFatalAuth(e: unknown): boolean {
     if (e instanceof NoCredentialsError || e instanceof RefreshReplayedError) return true;
     if (!(e instanceof ErrResponse)) return false;
     return (
       e.code === "ERR_TOKEN_REVOKED" ||
+      e.code === "ERR_ACCOUNT_DISABLED" ||
       e.code === "ERR_DEVICE_MISMATCH" ||
       e.code === "ERR_VERSION_MISMATCH" ||
       e.code === "ERR_NOT_AUTHENTICATED"

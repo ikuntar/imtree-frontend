@@ -13,7 +13,7 @@
  *   命令 login / openConv / sendText / markRead / edit / revoke / createP2P / createGroup / renameGroup
  */
 
-import { ImtreeClient } from "./client.ts";
+import { ImtreeClient, NoCredentialsError, RefreshReplayedError } from "./client.ts";
 import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
 import { ImtreeHttp } from "./http.ts";
 import type { FetchLike } from "./http.ts";
@@ -300,6 +300,12 @@ export class ChatService {
     await this.refreshConvs();
   }
 
+  /** 群主解散群(p2p 不可解散;不可逆:成员关系清空、历史保留但一律 404)。 */
+  async dissolveGroup(convId: string): Promise<void> {
+    await this.http.dissolveConv(convId);
+    await this.refreshConvs();
+  }
+
   /** 找人(按名字模糊);结果进用户名目录缓存。 */
   async searchUsers(q: string): Promise<Array<{ userId: string; name: string }>> {
     const res = await this.http.users({ q });
@@ -341,25 +347,36 @@ export class ChatService {
     this.renewTimer = null;
   }
 
-  /** 主动续期(single-flight):重连 → 重新 AUTH(refresh 轮换)→ 重新上线。 */
+  /**
+   * 主动续期(single-flight):走 **HTTP `POST /v1/token/refresh`**,不重连、不顶号。
+   *
+   * 契约(后端 PROTOCOL §3.1,2026-10-29):长开标签续期必须用这个端点——
+   * 它只轮换凭证;而"新开连接 + refresh 做 AUTH"会登记设备、踢掉同 device_id 的旧连接
+   * (`ERR_SESSION_SUPERSEDED`)。refresh 一次性:提交前先声明,提交后**先落盘再用**。
+   */
   async renew(reason: string): Promise<void> {
     if (this.renewing) return this.renewing;
     this.renewing = (async () => {
-      if (!this.online) return; // 离线时由 start() 的退避循环自己接上
-      if (!this.started) {
-        // 单次登录模式(login 而非 start):没有重连循环,自己换一条连接
-        this.client.close();
-        await this.client.connect();
-        await this.client.authenticate();
-      } else {
-        this.client.reconnect(reason);
-        await this.waitOnline(this.opts.renewTimeoutMs ?? 20_000);
-      }
+      const stored = await this.creds.load();
+      const token = stored?.refreshToken ?? this.client.auth?.refresh_token;
+      if (!token) throw new NoCredentialsError();
+      // 同一个 refresh 值绝不提交第二次(结果未知也不重放,否则触发全端吊销)
+      if (!this.client.claimRefresh(token)) throw new RefreshReplayedError();
+
+      const fresh = await this.http.refreshAccess(token, this.opts.deviceId);
+      // 先落盘、后使用:落盘失败就当本轮续期失败,绝不带着未持久化的值继续
+      await this.creds.save({
+        deviceId: this.opts.deviceId,
+        accessToken: fresh.access_token,
+        refreshToken: fresh.refresh_token,
+        expiresAt: fresh.expires_at,
+      });
+      this.client.applyAccessToken(fresh.access_token, fresh.expires_at, fresh.refresh_token);
+
       const auth = this.client.auth;
-      if (auth) {
-        this.scheduleRenewal(auth);
-        this.emit({ kind: "renewed", expiresAt: auth.expires_at });
-      }
+      if (auth) this.scheduleRenewal({ ...auth, access_token: fresh.access_token, expires_at: fresh.expires_at });
+      this.emit({ kind: "renewed", expiresAt: fresh.expires_at });
+      void reason;
     })().finally(() => {
       this.renewing = null;
     });

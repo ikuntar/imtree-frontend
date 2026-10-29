@@ -90,11 +90,17 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 - **`/proxy/*` 在独立域名下无法由浏览器直接使用**(带不了 Bearer,SW 管不到跨域)。有桌面引擎/Android 后,网页服务访问改为"**引擎映射到 127.0.0.1:端口,网页提供一键打开**",**已定(G-9 选 ③)**:Web 不承载七层代理。
 - **证书路线(待 S1 实测)**:Web 用 ECS 公网 IP 的 Let's Encrypt IP 证书,零操作;风险=80/443 可达性、6 天续期、续期失败的全体故障。退路=自签 CA + 引导页。
 - **Web 不直连局域网节点(D6,已定)**:浏览器连私网地址有混合内容、公共 CA 不给私网 IP 发证、Chrome 本地网络访问权限弹窗三道门槛;Web 一律经云端流式转发,局域网直连只由桌面壳/Android 引擎提供。
-- **续期时序(S3 实测 2026-10-23,对照组是把后端 `accessTTL` 常量改短的副本)**:
-  - access 到期后 HTTP 面 401 `ERR_NOT_AUTHENTICATED`,而 **WS 帧面同时仍可用**(能发消息、拿 ACK)→ 聊天不受影响,只有云盘/控制面请求会失效;
-  - 用 refresh **新开连接**(同 device_id)续期:45ms 完成;**旧连接先收到在飞消息的 ACK,之后才收到 `ERR_SESSION_SUPERSEDED` 并被断开**——顶号窗口不丢消息;
-  - 旧 refresh 重放 → `ERR_TOKEN_REVOKED` 且该用户全部会话立即 401(全端吊销),与 §3.1 一致。
-  - **前端策略**:不依赖后端原地续期(#11 可降级)。access 到期前 5 分钟主动重连,重连的 AUTH 用 refresh 轮换——把不可控的 401 变成计划内重连;必要时由 HTTP 401 兜底触发同一路径(single-flight)。
+- **续期时序(2026-10-29 契约更新后重写)**:
+  - 后端新增 `POST /v1/token/refresh`(API §1.21),PROTOCOL §3.1 明确:**长开标签续期必须用它**;
+    "新开连接 + refresh 做 AUTH"会登记设备、把同 device_id 的旧连接踢掉(`ERR_SESSION_SUPERSEDED`),
+    而该端点**只轮换凭证、不登记设备**。
+  - 前端据此:`ChatService.renew()` 改为 HTTP 续期(不重连);`refresh` 一次性 → 提交前 `claimRefresh` 声明、
+    成功后**先落盘新值再使用**;同一个值绝不发第二次(否则触发服务端全端吊销)。
+  - HTTP 401 兜底触发同一路径(single-flight);`ERR_TOKEN_REVOKED` / `ERR_ACCOUNT_DISABLED` 直接进
+    「需要重新登录」,不自动重试。
+  - 实测(backend `c279384`,`access_ttl=10s`):到期后 WS **连接对象不变**、`expires_at` 前移、
+    状态保持在线、无 `ERR_SESSION_SUPERSEDED`。
+  - S3 早期结论(顶号窗口先到 ACK 再断)仍成立,但现在只在"冷启动 AUTH 用 refresh"这一条路径上出现。
 
 ## 6. 转发引擎(2026-10-22 验收后更新)
 

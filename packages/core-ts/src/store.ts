@@ -47,6 +47,12 @@ export interface ConvMeta {
   members_read: Record<string, number>;
   /** 最后一条非墓碑消息时间(epoch **毫秒**;服务端字段,仅作分页序,本地排序另算)。 */
   updated_ts: number;
+  /** 变更计数(编辑/撤回/改名/成员变动都会 +1);本地存它当"要不要拉 changes"的游标。 */
+  rev?: number;
+  /** 我在该会话的角色(v1 只有 owner/member)。 */
+  myRole?: "owner" | "admin" | "member";
+  /** 被管理员冻结(只读)。 */
+  frozen?: boolean;
 }
 
 export interface Store {

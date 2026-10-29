@@ -24,7 +24,7 @@
 - [x] npm workspaces 配置;`apps/web` 骨架 + dev/build 脚本(Svelte 5 + Vite,自托管 Geist/Geist Mono)
 - [ ] S1 ECS 公网 IP 证书连通:手机移动网络访问 80 → Certbot 申请 IP 证书 → 手机/电脑浏览器零安装访问 + wss + CORS → 回填 DESIGN §5;失败退路=自签 CA
 - [x] S2 `WebSocketTransport` 对真链跑现有集成(19 项 × TCP/WS 双传输全过)
-- [x] S3 续期与顶号窗口实测(结论:S3 实测见 DESIGN §5;续期=到期前主动重连+refresh 轮换,顶号不丢消息)
+- [x] S3 续期与顶号实测 → **2026-10-29 契约变更后改为 HTTP 续期**(`POST /v1/token/refresh`),实测连接不换
 - [ ] S4 Playwright 双上下文跑通"A 发 B 收"
 - [ ] 核对候选依赖(`@noble/hashes` 吞吐、二维码库、Playwright)的可用性
 
@@ -34,11 +34,19 @@
 - [x] 持久化:键值后端抽象(IndexedDB `IdbKv` + `MemoryKv`)、写穿存储(`PersistentStore`,只写脏键)、`KvCredentials`、**发送队列持久化**(重启按原 client_msg_id 恢复)
 - [x] 更新感知存储:同 seq 且 `head.edited_at` 更大 → 覆盖;墓碑 → 覆盖且不许旧正文复活
 - [x] 会话同步服务:`/v1/convs` 分页合并、本地排序、未读、用户名目录缓存
-- [x] 续期策略(按 S3 结论):到期前 5 分钟主动重连 + refresh 轮换,HTTP 401 兜底同一路径(single-flight)
+- [x] 续期策略:到期前 5 分钟 **HTTP 续期**(不重连不顶号)+ refresh 不重放 + 401 兜底 single-flight
 - [x] `ChatService` 门面(状态订阅 + 命令:登录/会话列表/打开会话/发送/已读/编辑/撤回/建会话/群管理/找人)
 - [x] AUTH 带 `client_caps.device_name`(后端 #7 落地前被忽略)
 - [x] 单测 58 项 + 真链集成 26 项 × TCP/WS 双传输全过(含门面 7 项)
 - [ ] 浏览器真 IndexedDB 路径的实测(留到 M2 的 Playwright;Node 侧已用同语义 `MemoryKv` 覆盖)
+
+## 契约变更(后端 2026-10-29 审计批次,快照 c279384)
+- [x] 错误码表:新增 `ERR_CONV_FROZEN` / `ERR_ACCOUNT_DISABLED` / `ERR_FILE_DELETED` / `ERR_METHOD_NOT_ALLOWED`(夹具同步)
+- [x] `GET /v1/convs` 新字段:`my_role`(群管理入口显隐)/ `frozen`(只读)/ `rev`(变更计数)
+- [x] 群主不能退群 → 群管理里群主显示「解散这个群」(`POST /v1/convs/{id}/dissolve`)
+- [x] 文件面:`GET /files` 列表、`DELETE /files/{id}`、写操作仅属主、`ERR_FILE_DELETED` 统一墓碑(见 §10 设计待改)
+- [ ] **变更同步**:`GET /v1/convs/{id}/changes?since_rev=`(后端 #2 已落地)——替换"重连后重拉最近 50 条"的降级做法
+- [ ] L3:冻结态在群管理里也禁用改名/加人/移出(已做),补一条 e2e 断言
 
 ## M2 Web 聊天主路径
 - [x] 布局与视觉方向:按 design-taste-frontend 的 app-screen 流程出稿(`achromatic-ledger`),结果落 `UI-SPEC.md`(用户授权自定,不再等拍板)

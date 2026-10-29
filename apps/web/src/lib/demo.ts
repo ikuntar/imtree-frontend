@@ -27,6 +27,10 @@ export interface UiConv {
   members: number;
   /** 成员裸 id(群管理用;demo 数据里也给,便于看到真实排版)。 */
   memberIds?: string[];
+  /** 我在该会话的角色(v1 只有 owner/member);决定"群管理"入口是否出现。 */
+  myRole?: "owner" | "admin" | "member";
+  /** 被管理员冻结(只读)。 */
+  frozen?: boolean;
   /** 已读水位序号;未读由消息里 seq > readSeq 且非自己的条数算出。 */
   readSeq: number;
   messages: UiMessage[];
@@ -88,10 +92,10 @@ export function demoConvs(): UiConv[] {
   ];
 
   return [
-    { id: "c-chen", name: "陈墨", kind: "p2p", members: 2, memberIds: ["u-me", "u-chen"], readSeq: 8, messages: chenMo },
+    { id: "c-chen", name: "陈墨", kind: "p2p", members: 2, memberIds: ["u-me", "u-chen"], myRole: "member", readSeq: 8, messages: chenMo },
     // 这一条刻意留 2 条未读:列表上要能看到未读的样子
-    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, memberIds: ["u-me", "u-lin", "u-chen", "u-sys"], readSeq: 2, messages: nas },
-    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, memberIds: ["u-me", "u-sys"], readSeq: 4, messages: alert },
+    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, memberIds: ["u-me", "u-lin", "u-chen", "u-sys"], myRole: "owner", readSeq: 2, messages: nas },
+    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, memberIds: ["u-me", "u-sys"], myRole: "owner", frozen: true, readSeq: 4, messages: alert },
   ];
 }
 

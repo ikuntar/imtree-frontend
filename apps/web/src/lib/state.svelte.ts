@@ -433,6 +433,20 @@ class AppState {
     }
   }
 
+  /** 群主解散(不可逆):成员关系清空、历史保留但此后一律 404。 */
+  async dissolveGroup(): Promise<void> {
+    const conv = this.active;
+    if (!conv || !this.svc) return;
+    try {
+      await this.svc.dissolveGroup(conv.id);
+      this.convs = this.convs.filter((c) => c.id !== conv.id);
+      this.activeId = this.convs[0]?.id ?? null;
+      this.dialog = null;
+    } catch (e) {
+      this.error = friendlyGroupError(e);
+    }
+  }
+
   async leaveGroup(): Promise<void> {
     const conv = this.active;
     if (!conv || !this.svc) return;
@@ -494,9 +508,13 @@ class AppState {
 
 function friendlyGroupError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
-  if (msg.includes("ERR_SCOPE_DENIED")) return "只有群主(或群管理员)能做这个操作。";
+  if (msg.includes("ERR_SCOPE_DENIED")) return "只有群主能做这个操作(群管理员角色 v1 还没开放)。";
+  if (msg.includes("ERR_CONV_NOT_FOUND")) return "这个群已经被解散了。";
   if (msg.includes("ERR_NOT_MEMBER")) return "你已不在这个群里。";
-  if (msg.includes("ERR_CONV_FROZEN")) return "这个群被管理员冻结了,暂时不能改。";
+  if (msg.includes("ERR_CONV_FROZEN")) return "这个群被管理员冻结了,只能看和撤回自己的消息。";
+  if (msg.includes("ERR_ACCOUNT_DISABLED")) return "账号已被管理员停用,请联系管理员。";
+  if (msg.includes("ERR_METHOD_NOT_ALLOWED")) return "客户端与服务端版本不匹配(接口方法变了),请刷新页面。";
+  if (msg.includes("ERR_FILE_DELETED") || msg.includes("ERR_FILE_RECYCLED")) return "这个文件已被删除。";
   return msg;
 }
 
@@ -507,6 +525,8 @@ function toUiConvLite(item: {
   name: string;
   members: string[];
   unread: number;
+  myRole?: "owner" | "admin" | "member";
+  frozen?: boolean;
   lastMessage?: StoredMessage;
 }): UiConv {
   const last = item.lastMessage;
@@ -516,6 +536,8 @@ function toUiConvLite(item: {
     kind: item.type === "grp" ? "grp" : "p2p",
     members: item.members.length,
     memberIds: item.members,
+    myRole: item.myRole,
+    frozen: item.frozen,
     readSeq: Math.max(0, (last?.seq ?? 0) - item.unread),
     messages: last
       ? [
@@ -549,7 +571,16 @@ function toUiMessage(m: StoredMessage, selfId: string): UiMessage {
 }
 
 function toUiConv(
-  item: { convId: string; type: string; name: string; members: string[]; unread: number; lastMessage?: StoredMessage },
+  item: {
+    convId: string;
+    type: string;
+    name: string;
+    members: string[];
+    unread: number;
+    myRole?: "owner" | "admin" | "member";
+    frozen?: boolean;
+    lastMessage?: StoredMessage;
+  },
   svc: ChatService | null,
   names: Record<string, string>,
 ): UiConv {
@@ -575,6 +606,8 @@ function toUiConv(
     kind: item.type === "grp" ? "grp" : "p2p",
     members: item.members.length,
     memberIds: item.members,
+    myRole: item.myRole,
+    frozen: item.frozen,
     readSeq: Math.max(0, (last?.seq ?? 0) - item.unread),
     messages: msgs,
   };

@@ -26,6 +26,8 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 
 ## 2. 帧层错误码(`ERR` 帧,0x03)
 
+**结构非法 vs 业务非法(2026-10-29 澄清)**:帧结构非法(缺必填指针/JSON 坏/长度字段不对)=`ERR_BAD_FRAME` 且**服务端断连**(帧边界已不可信);业务非法(kind 未知、body 超长、附件超限、非法成员)=`ERR_BAD_REQUEST`,**不断连**。超限帧(>max_frame_bytes)=`ERR_FRAME_TOO_LARGE` 且断连。
+
 帧层载荷:
 
 ```json
@@ -54,13 +56,17 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | `ERR_MSG_NOT_FOUND` | 404 | false | 否 | 编辑目标 `seq` 不存在 | 刷新消息;不重试 |
 | `ERR_STREAM_TIMEOUT` | 408 | false | 是(随 CLOSE 后拆连接) | 心跳失联(3×15s 无入站/无 PONG) | 重连补拉;流级重开 |
 | `ERR_BAD_REQUEST` | 400 | false | **否** | 业务参数/前置条件不满足;帧边界完好 | 修请求;不要断连重试 |
-| `ERR_SEQ_GAP` | 500 | false | 否 | 补拉两次仍检测到 seq 空洞 | 保留游标不跳过,上报;整会话重同步 |
+| `ERR_SEQ_GAP` | 500 | false | 否 | **服务端不发出**(2026-10-29 明确):seq 空洞只能由客户端从 PULL 结果本地发现;此码保留给客户端上报/上层代理使用 | 客户端保留游标不跳过;整会话重同步 |
 | `ERR_RATE_LIMITED` | 429 | **true** | 否 | 分项限速命中(登录/消息/上传/连接) | 按 `after_ms` 退避重试 |
 | `ERR_QUEUE_FULL` | 429 | **true** | 发送队列超限时是 | 每用户 in-flight bulk >3 且队列满(≥20),或排队 >10min | 展示 `queue_pos`;按 `after_ms` 退避,或改走云盘 |
 | `ERR_FILE_NOT_FOUND` | 404 | false | 否 | 消息引用的 file_id 不存在或非本人可见 | 刷新附件;不重试 |
 | `ERR_FILE_NOT_READY` | 409 | **true(仅一次)** | 否 | 消息引用尚未 `ready` 的文件 | 等 complete 后重试一次;仍失败则放弃 |
 | `ERR_FILE_RECYCLED` | 410 | false | 否 | 补发/outbox 引用已被 GC 回收的文件 | **引导用户重传;禁止死循环自动重试**,outbox 标记失败待人工触发 |
-| `ERR_UPLOAD_EXPIRED` | 410 | false | 否 | `uploading` 超 24h 被 GC | 重新 initiate;旧 `upload_url` 作废 |
+| `ERR_FILE_DELETED` | 410 | false | 否 | 文件被**属主删除**(`DELETE /files/{id}`)或已 GC;任何读取(下载/缩略图/分片/complete/hold/release)一律本码 | 历史消息里按 `name`/`size` 显示「文件已删除」;需重传时重新上传。⚠️ 2026-10-23 起 `ERR_FILE_RECYCLED`/`ERR_UPLOAD_EXPIRED` **不再由数据面返回**(三码语义合一,库里只有 `status=deleted` 一种墓碑,区分不出删除来源),旧码保留仅为兼容常量 |
+| `ERR_METHOD_NOT_ALLOWED` | 405 | false | 否 | 端点存在但方法不对 | 修正方法;不重试 |
+| `ERR_CONV_FROZEN` | 403 | false | 否 | 会话被管理员冻结(只读):发送新消息/加人/踢人/改名被拒 | 提示「该群已被冻结」;不要自动重试;**编辑与撤回仍可用** |
+| `ERR_ACCOUNT_DISABLED` | 403 | false | 否 | 账号被管理员停用(登录/续期/旧 access 一律拒;在线连接被踢时也用它) | **不要重试、不要自动重登**:提示「账号已停用,请联系管理员」。停用会同时吊销全部凭证,重试只会一直失败 |
+| `ERR_UPLOAD_EXPIRED` | 410 | false | 否 | **[已废弃 2026-10-23]** 原:`uploading` 超 24h 被 GC;现统一回 `ERR_FILE_DELETED` | 重新 initiate;旧 `upload_url` 作废 |
 | `ERR_FILE_TOO_LARGE` | 413 | false | 否 | 单文件超 100MB 或 4GB 硬顶(帧层不发此码,仅 `/files`) | 改走共享目录流式/压缩;不重试 |
 | `ERR_STORAGE_FULL` | 507 | false | 否 | 磁盘水位 ≥90% 或剩余 <2GiB(仅云盘写路径) | 提示空间不足,停止上传;**消息写入不受影响** |
 | `ERR_QUOTA_EXCEEDED` | 507 | false | 否 | ① 用户云盘配额超(`/files`);② **群成员数 >50(帧层,借用此码)** | 清理/申请配额;群满则不能加人。不要把 507 一律当磁盘满 |
@@ -71,6 +77,9 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | `ERR_INTERNAL` | 500 | **true(≤3 次)** | 否 | 未分类服务端异常 | 退避重试 ≤3 次后上报;禁止无限重试 |
 
 ## 3. HTTP 层:`/v1/*`(adminapi)
+
+**401 的码口径**:HTTP 面统一 `ERR_NOT_AUTHENTICATED`(不区分"缺失/过期/已吊销",避免泄露原因);
+`ERR_TOKEN_EXPIRED` / `ERR_TOKEN_REVOKED` 只在**帧面 AUTH / HTTP 续期端点**出现。
 
 信封:`{"error":{"code","message","retryable"}}`。码与状态映射来自 `adminapi.statusOf`。
 
@@ -126,7 +135,7 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 1. **`ERR_FRAME_TOO_LARGE` 可能送不到**:声明长度 >16MiB 的帧,当前实现先按长度判断并在读循环收尾时直接断连,客户端往往只看到连接关闭而非 `ERR` 帧(审计 M-4)。客户端应把"未收到 ERR 的连接关闭"也按帧超限/协议错误处理。
 2. **`ERR_QUOTA_EXCEEDED` 一码两义**:帧层群成员超 50 也用它(§7 无"群满"专码);HTTP `/files` 则是用户云盘配额。客户端按所在通道解释。
 3. **`ERR_HASH_MISMATCH` 帧层不会出现**:它是 `/files` 的 HTTP 码;帧层 `retryableFor` 未列入,因此若未来在帧层复用,默认 false。
-4. **405 复用 `ERR_BAD_REQUEST`**:`/v1/*` 方法不符返回 405,但 body 的 `code` 是 `ERR_BAD_REQUEST`;`/files/*` 未知端点/方法返回 **400**。两者都不是 `ERR_METHOD_NOT_ALLOWED`(不存在此码)。
+4. **405 的码**:`/v1/*` 方法不符返回 405 + `ERR_METHOD_NOT_ALLOWED`(2026-10-29 起;此前误用 `ERR_BAD_REQUEST`,与 HTTP 语义混在一起)。`/files/*` 未知端点/方法仍回 400。
 5. **`ERR_NOT_FOUND` / `ERR_CONFLICT` / `ERR_FILE_TOO_LARGE` 是扩展码**:不在 PROTOCOL §7 正表,分别用于"资源不存在(非凭证问题)""唯一键冲突""单文件/单分片超限"。客户端必须按未列码通则(`retryable=false`)兼容。
 6. **`ERR_INTERNAL` 的 message 不保证脱敏**:多数路径已改为通用文案(`internalErrMessage`),但 `POST /v1/admin/users` 落库失败、`/files` 多处 `"…: "+err.Error()` 仍可能带驱动/路径细节。客户端只展示通用文案,原始 message 仅用于日志。
 7. **`ERR_DIRECT_FAILED` 服务端不主动发**:直传失败由客户端探测并自动降级云端中继;该码只用于客户端本地可观测。

@@ -85,7 +85,7 @@
   <h1 class="chat__name">{conv?.name ?? "未选择对话"}</h1>
   {#if conv?.kind === "grp"}<span class="chat__meta">{conv.members} 人</span>{/if}
   <div class="chat__right">
-    {#if conv?.kind === "grp"}
+    {#if conv?.kind === "grp" && conv?.myRole === "owner"}
       <button class="btn btn--quiet btn--sm" type="button" onclick={() => (app.dialog = "group")}>群管理</button>
     {/if}
     <span class="status" class:status--offline={app.connection === "offline"} class:status--error={app.connection === "relogin"}>
@@ -99,6 +99,12 @@
   <div class="notice notice--warn">
     登录已失效,消息暂存本地不会丢。
     <button class="btn btn--text" type="button" onclick={() => location.reload()}>去登录</button>
+  </div>
+{/if}
+
+{#if conv?.frozen}
+  <div class="notice">
+    这个群已被管理员冻结:只能看消息、撤回自己的消息;发新消息与拉人会被拒绝。
   </div>
 {/if}
 
@@ -183,7 +189,7 @@
     rows="1"
     placeholder={coarse ? "发消息" : "发消息,Enter 发送,Shift+Enter 换行"}
     aria-label="消息输入框"
-    disabled={!conv}
+    disabled={!conv || conv.frozen}
   ></textarea>
-  <button class="btn" type="submit" disabled={!conv || !draft.trim()}>发送</button>
+  <button class="btn" type="submit" disabled={!conv || conv.frozen || !draft.trim()}>发送</button>
 </form>

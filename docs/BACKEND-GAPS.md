@@ -318,6 +318,19 @@ Web 前端只做"发口令 / 授权 / 一键打开本地映射",`/proxy/*` 保�
 - **#5b release 增 `android/arm64`(已加)**:矩阵现在 16 件(`imtree-cli` 多出一件 android/arm64;node/certgen 不产安卓件),SHA256SUMS 一同产出。
 - **#6 安卓回环可见性(已落档)**:DESIGN「监听绑定」与 RUNBOOK 明示——映射端口绑 `127.0.0.1`,安卓无按 App 隔离回环,同机任何 App 可连;对策=随机端口(缺省)/用完即 Unmap/界面提示。
 
+## 决定 13:第三批来件(2026-10-22)处置
+- **#1 BUG-EDIT-AUTHZ(P0,已修)**:根因如前端所测 —— `EditMessage` 命名返回值里 `author` 只在防御分支被赋值,作者比对通过后没置 true,于是 UPDATE 落库、上层回 `ERR_SCOPE_DENIED` 且不重投。修法=比对通过后 `author = true`;store 层新增三条正反例(作者编辑/非作者零副作用/目标不存在),api 层原有桩测不到这一层,所以钉在真实 SQL 上。
+- **#2 离线期间编辑/撤回归不上(已实现方案 A)**:`conversations.rev` + `messages.rev`/`messages.updated_at`;编辑/撤回同事务 bump 会话 rev 并把新代次写进消息行(插新消息不动 rev);新端点 `GET /v1/convs/{id}/changes?since_rev&limit` 返回 `rev > N` 的行(含墓碑),`GET /v1/convs` 列表项带 `rev`。撤回的 `revokedAt` 以前根本没落库,现在写进 `updated_at`。**边界**:同一行多次改只返回最终一行;改名/成员变动不 bump;编辑成相同正文仍 bump(幂等应用无害)。
+- **#3 云盘额度(已实现)**:`GET /v1/me` 增 `storage{used_bytes,quota_bytes,max_file_bytes,hard_cap_bytes}`;`used_bytes` 口径同 initiate 预检(含 uploading、不含已删)。
+- **#4 我的文件列表 + 删除(已实现,按用户改判)**:`GET /files`(仅本人,uploading 不入列,keyset 游标)、`DELETE /files/{id}` —— **即使被消息引用也照删**,磁盘立即释放;文件行留墓碑,历史消息仍可显示「文件名 · 已删除」;任何读取已删文件 → `410 ERR_FILE_DELETED`(带 name/size)。副作用:GC 回收与用户删除现在共用同一码(`status=deleted` 区分不出来源),`ERR_FILE_RECYCLED`/`ERR_UPLOAD_EXPIRED` 不再由数据面返回,已在 ERRORS.md 标注废弃。
+- **#5 我的群角色(已实现)**:`GET /v1/convs` 列表项增 `my_role`(owner|admin|member)。
+- **#6 管理端能力(已交付)**:按 `docs/ADMIN-DESIGN.md` 实现(2026-10-26):只读三表+用户详情、停用/恢复/改角色/重置口令/踢线;停用四处同时生效(标志位+凭证 revoked+设备撤销+踢线),API §1.25–§1.33。
+- **#7 设备 ua(已实现)**:`AUTH.client_caps.device_name`(兼容 `ua`)→ `devices.ua`;引擎默认上报 `imtree-cli <GOOS>/<GOARCH>`。未给则空(不回退 HTTP User-Agent —— 帧面 TCP 没有该头,两条路径口径会不一致)。
+- **#8 心跳下发值(已修)**:`AUTH_OK.heartbeat_interval` 改为下发**真实生效**间隔(默认 15),不再硬编码 25。
+- **#9 sender_id 形态(已成文)**:线协议恒为 principal(`user:<id>`),库内与 HTTP 控制面为裸 id;写入 PROTOCOL §2.3,标注为已知契约而非缺陷。
+- **#10 HTTPS 外部证书 + 热加载(已实现 a/b/c/g 的 a/b/c)**:新包 `internal/tlsx`(`Reloader`,size+mtime 指纹热加载、失败保留旧证书、原子替换);配置 `tls.cert_file`/`tls.key_file` 成对校验;只作用于浏览器 HTTPS 口,帧口/节点口仍自产 CA。RUNBOOK 补 Certbot IP 证书步骤与反代 `X-Forwarded-For` 陷阱。(d) 已核对:仓库内只有帧口/节点口用 `RootCAs` 拨号,没有 `http.Client` 直连 HTTPS 口并 pin 自产 CA 的路径。(f) 静态托管与 (g) `GET /v1/ca` 未做。
+- **#11 HTTP 续期(已实现)**:`POST /v1/token/refresh`(refresh 换新对),**只轮换凭证、不登记设备**,因此不会触发同 device_id 顶号踢掉在线 WS 连接;旧 refresh 重放按 TV-07 吊销全部会话。单测钉住「续期后该设备 superseded 计数为 0」。
+
 ## 执行顺序与验收(本批)
 1. 文档:API.md 补 §1.7-§1.11 与 CORS 配置节;ERRORS.md 同步;PROTOCOL.md 补 G-10/G-11/G-13 三处口径
 2. 代码批 A:控制面(决定 1 + 决定 2 + logout)

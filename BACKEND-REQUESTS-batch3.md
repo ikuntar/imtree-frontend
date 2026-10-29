@@ -163,7 +163,7 @@ alice 首拉: [(1, 'text', '要撤回的')] max_seq= 1
 **若后端实际仍在 WSL 经 frp 暴露、ECS 上用反代终止 TLS**:则另需「仅信任指定反代地址的 `X-Forwarded-For`」——当前后端按 IP 做登录限速(连错 5 次冷却 15 分钟)且故意不信该头,放在反代后所有人来源都是 127.0.0.1,一人输错会锁住全体。
 **验收**:自带 CA 的原生端(帧口/节点口)不受影响;浏览器用 `https://203.0.113.10:<端口>` 无需装任何 CA 即可 fetch + wss;替换证书文件后 ≤N 秒新连接用新证书、已有连接不断。
 
-## 11. 已鉴权连接内无法续期 access,HTTP 面 2h 后失效(P1 → **已实测证实,前端可自行规避,可降 P3**)
+## 11. 已鉴权连接内无法续期 access,HTTP 面 2h 后失效(**已由后端解决:新增 `POST /v1/token/refresh`,2026-10-29**)
 **现状**:HTTP 面只认 access(2h),access 只能经 WS 的 `AUTH` 帧换取;而 `internal/api/server.go:268` 对已鉴权连接再发 `AUTH` 回 `ERR_PROTOCOL_STATE`。API 里没有 HTTP 刷新端点。
 **推断后果(读码,未实测)**:常开的网页标签,access 到期后 `/v1/*`、`/files/*` 全部 401,而 WS 连接可能还活着;续期只能**新开一条连接、用 refresh 做 AUTH**,同 device_id 会顶掉旧连接(旧连接收 `ERR_SESSION_SUPERSEDED`),在飞请求要重试。可行,但每 2h 一次"断线重连式续期"很难看,且与"同 device_id 顶号"语义纠缠。
 **期望(任选)**:
@@ -180,13 +180,23 @@ alice 首拉: [(1, 'text', '要撤回的')] max_seq= 1
 - 旧 refresh 重放 → `ERR_TOKEN_REVOKED`,且该用户新换的 access 立刻 401(全端吊销),与 §3.1 一致。
 **前端据此的落地方式(不需要后端改)**:提前(默认 5 分钟)主动重连,并在重连的 AUTH 里用 refresh 轮换 —— 把不可控的 401 变成计划内重连。**#11 可降为 P3/不做**;若后端将来愿意做原地续期(a 或 b),前端改为不重连即可,是纯增益。
 
-## 12. `tokens.access_ttl` 配置字段没有接线(P2)
+## 12. `tokens.access_ttl` 配置字段没有接线(**已修:后端 3d66ab1 接线**,前端实测 10s TTL 生效)
 
 **现状**:`internal/config/config.go:124` 有 `tokens.access_ttl`(默认 2h,注释指向 §3.1),`load.go` 也会从 config.json 读它,但**签发用的不是这个值**:`internal/auth/session.go:15` 是包级常量 `accessTTL = 2 * time.Hour`,`cmd/imtreed/main.go:171` 构造 auth 服务时不读配置。文档写了可配,实际改了不生效。
 **证据(前端 S3,2026-10-23)**:数据目录放 `config.json` 写 `{"tokens":{"access_ttl":"6s"}}` 后登录,解 JWT 载荷 `exp−now = 7200s`(仍是 2h);把常量改成 6s 才生效。
 **影响**:联调与压测无法压短 access 生命周期;运维以为能调、实际不能(比"不支持"更容易踩坑)。前端不受功能影响。
 **期望(任选)**:a) 接线——auth 服务从 `cfg.Tokens.AccessTTL` 取 TTL(推荐,几行);b) 承认不可配——从 config.json 与 PARAMS 里删掉该字段,注释说明固定 2h。
 **验收**:改 config.json 的 `access_ttl` 后新签发的 access 的 `exp` 随之变化(或文档明确写"固定不可配")。
+
+## 状态更新(2026-10-29,后端审计批次后)
+- #1 编辑授权:已修(前端强断言通过)
+- #2 离线编辑/撤回:已落地为 `GET /v1/convs/{id}/changes?since_rev=`(**待前端接入**)
+- #3 额度可见、#4 文件列表/删除、#5 群角色:已落地(`/v1/me.storage`? 以后端文档为准;`GET /files`、`DELETE /files/{id}`、`my_role`)
+- #6 管理端读接口:已落地
+- #7 设备名、#8 心跳、#9 sender_id:已落地
+- #10 外部证书:帧口/节点口保持自带 CA,HTTPS 口加载外部证书 + 热加载 —— 后端已支持
+- #11 续期:后端新增 `POST /v1/token/refresh`(推荐路径),前端已改用它
+- #12 `tokens.access_ttl` 未接线:已修
 
 ## 不追的条目(供追溯,避免重复讨论)
 

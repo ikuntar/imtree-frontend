@@ -23,6 +23,12 @@ export interface ConvListItem {
   /** 群名;p2p 为空串(界面显示对端用户名)。 */
   name: string;
   members: string[];
+  /** 我在该会话的角色(第三批 #5):v1 只会出现 owner/member。 */
+  myRole: "owner" | "admin" | "member";
+  /** 被管理员冻结(只读):发新消息/加人/踢人/改名会被拒,编辑撤回仍可。 */
+  frozen: boolean;
+  /** 会话变更计数(第三批 #2):编辑/撤回/改名/成员变动都会 +1;与本地游标比对决定是否要拉 changes。 */
+  rev: number;
   /** 未读条数 = max_seq − last_read_seq(服务端不另设未读接口)。 */
   unread: number;
   maxSeq: number;
@@ -73,6 +79,9 @@ export class ConvDirectory {
           members: (r.members ?? []).map(bareUserId),
           members_read: normalizeReads(r.members_read),
           updated_ts: Number(r.updated_ts ?? 0),
+          rev: Number((r as { rev?: number }).rev ?? 0),
+          myRole: ((r as { my_role?: string }).my_role ?? "member") as ConvMeta["myRole"],
+          frozen: Boolean((r as { frozen?: boolean }).frozen),
         };
         this.store.putMeta(meta);
         // 服务端水位只升不降;本地游标(cursor)保守取自身
@@ -86,6 +95,7 @@ export class ConvDirectory {
         out.push(meta);
       }
       if (!page.has_more || rows.length === 0) break;
+      if (this.pageSize >= 500) break; // 一次拉完时不必再翻(offset 翻页期间排序会变)
       offset += rows.length;
     }
     return out;
@@ -114,6 +124,9 @@ export class ConvDirectory {
         type: meta?.type ?? "p2p",
         name: meta?.name ?? "",
         members,
+        myRole: meta?.myRole ?? "member",
+        frozen: Boolean(meta?.frozen),
+        rev: meta?.rev ?? 0,
         unread: Math.max(0, maxSeq - lastReadSeq),
         maxSeq,
         lastReadSeq,

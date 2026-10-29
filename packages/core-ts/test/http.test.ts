@@ -174,3 +174,31 @@ test("核销邀请码用 invite_code 字段(API §1.1),不是 code", async () =>
   });
   assert.equal(calls[0]!.headers.Authorization, undefined, "核销免鉴权,不该带 Authorization");
 });
+
+test("HTTP 续期端点:字段是 refresh_token(可选 device_id),且不做内置重试", async () => {
+  const { fetchImpl, calls } = fakeFetch([
+    json({ access_token: "a2", refresh_token: "r2", expires_at: "2026-10-29T00:00:00Z" }),
+  ]);
+  const http = new ImtreeHttp({ baseUrl: "https://h", accessToken: () => "expired", fetchImpl });
+  const r = await http.refreshAccess("r1", "dev-9");
+  assert.equal(r.access_token, "a2");
+  assert.deepEqual(JSON.parse(calls[0]!.body!), { refresh_token: "r1", device_id: "dev-9" });
+  assert.equal(calls.length, 1, "一次性凭证不得内置重试");
+});
+
+test("群主解散群 / 我的文件列表:路径与 query 正确", async () => {
+  const { fetchImpl, calls } = fakeFetch([
+    json({ conv_id: "c-1", dissolved: true, already: false }),
+    json({ files: [], next_cursor: "" }),
+    json({ id: "f1", status: "deleted", freed_bytes: 10 }),
+  ]);
+  const http = new ImtreeHttp({ baseUrl: "https://h", accessToken: () => "t", fetchImpl });
+  await http.dissolveConv("c-1");
+  await http.files({ status: "ready", limit: 20 });
+  await http.deleteFile("f1");
+  assert.equal(calls[0]!.url, "https://h/v1/convs/c-1/dissolve");
+  assert.equal(calls[0]!.method, "POST");
+  assert.equal(calls[1]!.url, "https://h/files?status=ready&limit=20");
+  assert.equal(calls[2]!.method, "DELETE");
+  assert.equal(calls[2]!.url, "https://h/files/f1");
+});

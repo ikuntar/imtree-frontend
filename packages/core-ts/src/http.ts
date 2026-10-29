@@ -186,6 +186,73 @@ export class ImtreeHttp {
     return this.del(`/v1/devices/${encodeURIComponent(deviceId)}`);
   }
 
+  /**
+   * POST /v1/token/refresh —— **HTTP 面续期**(2026-10-29 契约新增,长开标签首选)。
+   *
+   * 与"新开连接 + refresh 做 AUTH"的区别(后端 PROTOCOL §3.1 明写):后者会登记设备、
+   * 把同 device_id 的旧连接踢掉;本端点只轮换凭证,**在线 WS 不受影响**。
+   * refresh 一次性:调用方必须"先落盘新值再使用",且同一个值绝不重发。
+   */
+  refreshAccess(
+    refreshToken: string,
+    deviceId?: string,
+  ): Promise<{ access_token: string; refresh_token: string; expires_at: string }> {
+    return this.request(
+      "POST",
+      "/v1/token/refresh",
+      deviceId ? { refresh_token: refreshToken, device_id: deviceId } : { refresh_token: refreshToken },
+      { noRetry: true },
+    );
+  }
+
+  /** GET /files —— 我的文件列表(只列本人;进行中的上传不出现)。 */
+  files(params: { status?: "ready" | "linked" | "deleted"; limit?: number; cursor?: string } = {}): Promise<{
+    files: Array<{
+      id: string;
+      file_id?: string;
+      name: string;
+      size: number;
+      mime: string;
+      status: string;
+      conv_id?: string;
+      created_at: number;
+      hold_until?: number;
+      thumb_status?: string;
+    }>;
+    next_cursor?: string;
+  }> {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    const q = qs.toString();
+    return this.get(`/files${q ? `?${q}` : ""}`);
+  }
+
+  /** DELETE /files/{id} —— 删自己的文件(释放配额;历史消息里留"已删除"墓碑)。 */
+  deleteFile(fileId: string): Promise<{ id: string; status: string; freed_bytes: number }> {
+    return this.del(`/files/${encodeURIComponent(fileId)}`);
+  }
+
+  /** POST /v1/convs/{id}/dissolve —— 群主解散群(不可逆;p2p 不可解散)。 */
+  dissolveConv(convId: string): Promise<{ conv_id: string; dissolved: boolean; already: boolean }> {
+    return this.post(`/v1/convs/${encodeURIComponent(convId)}/dissolve`, {});
+  }
+
+  /** GET /v1/convs/{id}/changes —— 原地变更同步(离线期间的编辑/撤回靠它拿回来)。 */
+  convChanges(
+    convId: string,
+    sinceRev: number,
+    limit = 200,
+  ): Promise<{
+    conv_id: string;
+    rev: number;
+    has_more: boolean;
+    changes: Array<Record<string, unknown>>;
+  }> {
+    return this.get(`/v1/convs/${encodeURIComponent(convId)}/changes?since_rev=${sinceRev}&limit=${limit}`);
+  }
+
   /** POST /v1/logout(只作废当前会话)。 */
   logout(): Promise<{ status: string }> {
     return this.post("/v1/logout");

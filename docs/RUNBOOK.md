@@ -2,6 +2,20 @@
 
 > 面向自建部署者。安装/构建见 README;协议契约见 PROTOCOL.md + docs/API.md。
 
+## 首次部署:创建第一个管理员(bootstrap)
+
+空库没有任何账号,而注册只经邀请码、邀请只由管理员签发 —— 不引导就永远进不去。
+首次启动前设置两个环境变量,启动一次即可(建成功后每次启动都会因"已有用户"自动跳过):
+
+```bash
+IMTREE_BOOTSTRAP_ADMIN=admin IMTREE_BOOTSTRAP_PASSWORD='至少8位' ./imtreed
+```
+
+- 只认环境变量(不写 config.json:口令不该落进可提交的文件);
+- 只建一个 `role=admin` 账号,口令用 argon2id 存(不是老版 sha256);
+- 库非空时**完全忽略**,不会覆盖/重置任何账号;
+- 忘了做也没关系:启动日志会给出明确 warn 提示"没有管理员将无法签发邀请码"。
+
 ## 日常
 
 | 项 | 命令/位置 |
@@ -82,3 +96,47 @@ imtree-cli daemon --cloud <云端帧地址> --ca <根CA.pem> [--state <状态文
 - 已知行为:引擎掉线后映射监听保留,重连恢复同端口(DESIGN §6 直传/中继不变)。
 - `--parent-pid <宿主 pid>`(unix/Android):父进程消失后引擎 1s 内自行退出,避免安卓上 App 被回收后留下孤儿引擎占着会话与端口。Windows 暂不支持(装配期直接报错,不静默失效)。
 - **安卓回环风险**:映射监听在 `127.0.0.1:<port>`,安卓没有「按 App 隔离回环」——设备上任何 App 都能连该端口访问对应服务。对策:端口随机化(缺省)、不用时 Unmap、映射期间界面明示。
+
+## HTTPS 口使用外部证书(IP 证书 + 热加载)
+
+浏览器要「零操作」访问(不装自产根 CA),就得用公共信任的证书。没有域名时用
+Let's Encrypt 的**IP 地址证书**(2026-01 起正式支持,shortlived 档约 6 天有效,
+只能 http-01/tls-alpn-01 验证,Certbot ≥5.4 用 `--ip-address`)。
+
+### 配置(只影响浏览器访问的 HTTPS 口)
+
+```jsonc
+{ "tls": { "cert_file": "/etc/letsencrypt/live/203.0.113.10/fullchain.pem",
+           "key_file":  "/etc/letsencrypt/live/203.0.113.10/privkey.pem" } }
+```
+
+或环境变量 `IMTREE_TLS_CERT_FILE` / `IMTREE_TLS_KEY_FILE`。**两个都配或都不配**,
+只配一个启动即报错(不静默回落自签)。
+
+- 配了:HTTPS 口用外部证书(浏览器信任);**未配置/加载失败时不自签回退** ——
+  构造期加载失败直接拒绝启动(fail fast,免得线上莫名变成"证书无效")。
+- 帧口 8444 与节点口 8445 **始终**用自产 CA 叶证书(原生端 pin 根 CA;节点口还有
+  mTLS),外部证书不会作用到它们。
+- **热加载**:每次 TLS 握手比对证书/私钥的 `size+mtime`,变了才重载;已有连接不受
+  影响,新连接用新证书。6 天证书建议每 2–3 天续期一次(certbot 走 rename,mtime 必变)。
+- 兜底:重载失败(文件半写/权限不足)继续用上一份可用证书并记日志,不会把服务打挂。
+
+### ECS 上的申请步骤(IP 证书)
+
+```bash
+# 安全组放行 80(或 443,取决于验证方式);imtreed 的 listen_addr 默认只回环,
+# 浏览器直连时需显式对外监听,并让 certbot 用 standalone 短暂占用 80
+certbot certonly --standalone --preferred-challenges http \
+  --ip-address 203.0.113.10 -d 203.0.113.10 --agree-tos -m <邮箱>
+# 续期(certbot.timer 默认已装;IP 证书短周期,建议 12h 检查一次)
+certbot renew --quiet && systemctl reload-or-restart 不需要(本服务热加载)
+```
+
+注意:私钥在 `live/` 下多为 root-only,imtreed 的运行用户要可读(否则启动 fail fast)。
+
+### 若在前面挂反代终止 TLS(frp/nginx)
+
+**必须**处理来源 IP:登录失败限速按 IP 计,后端故意不信 `X-Forwarded-For`;
+放在反代后会所有人都是 127.0.0.1,一人连错 5 次会锁住全体。两种做法:
+①反代透传真实来源 + 后端加"只信任指定反代地址"的白名单后再取该头(需改代码);
+②不用反代,imtreed 直接对外监听 HTTPS(推荐,省掉这一整类问题)。

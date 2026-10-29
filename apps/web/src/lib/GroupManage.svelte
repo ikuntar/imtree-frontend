@@ -32,7 +32,12 @@
       <input bind:value={name} />
     </label>
     <div class="row">
-      <button class="btn" type="button" disabled={!name.trim() || name === conv.name} onclick={() => app.renameGroup(name)}>
+      <button
+        class="btn"
+        type="button"
+        disabled={!name.trim() || name === conv.name || conv.frozen}
+        onclick={() => app.renameGroup(name)}
+      >
         保存群名
       </button>
       <span class="hint">{conv.members} 人</span>
@@ -43,7 +48,7 @@
       {#each conv.memberIds ?? [] as id (id)}
         <li class="person person--static">
           <span class="person__name">{display(id)}</span>
-          <button class="link" type="button" onclick={() => app.kickMember(id)}>移出</button>
+          <button class="link" type="button" disabled={conv.frozen} onclick={() => app.kickMember(id)}>移出</button>
         </li>
       {:else}
         <li class="hint">成员列表还没同步到这个客户端。</li>
@@ -52,7 +57,7 @@
 
     <h3 class="sec">加人</h3>
     <input bind:value={q} oninput={oninput} placeholder="输入用户名" autocomplete="off" class="input" />
-    {#if q && app.searchResults.length > 0}
+    {#if !conv.frozen && q && app.searchResults.length > 0}
       <ul class="people">
         {#each app.searchResults as u (u.userId)}
           <li class="person person--static">
@@ -64,7 +69,12 @@
     {/if}
 
     <div class="row row--danger">
-      <button class="link link--danger" type="button" onclick={() => app.leaveGroup()}>退出这个群</button>
+      {#if conv.myRole === "owner"}
+        <button class="link link--danger" type="button" onclick={() => app.dissolveGroup()}>解散这个群</button>
+        <span class="hint">群主不能直接退出:解散后成员关系清空,历史保留但此后不可访问。</span>
+      {:else}
+        <button class="link link--danger" type="button" onclick={() => app.leaveGroup()}>退出这个群</button>
+      {/if}
     </div>
   {/if}
 </Dialog>
