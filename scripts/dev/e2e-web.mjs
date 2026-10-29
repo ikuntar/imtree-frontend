@@ -1,0 +1,189 @@
+/**
+ * e2e-web.mjs:两个真实浏览器上下文(两个用户)跑一遍聊天主路径。
+ *
+ * 前置(脚本不自己起服务,免得和日常联调抢端口):
+ *   python3 scripts/dev/gateway.py start     # 本机 imtreed 8443/8444 + alice/bob
+ *   npm run web:dev                          # Vite 5273(带 /v1 /ws 反代)
+ *
+ * 跑法:node scripts/dev/e2e-web.mjs
+ * 覆盖:登录 → 收发(实时推送)→ 断网发送进队列(投递账本)→ 恢复后自动补发(待发→已发)
+ */
+import { chromium } from "playwright";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * 用本机已缓存的 Chromium(Playwright 自带的版本号常与缓存的构建号不一致,
+ * 直接指定可执行文件最省事;CHROME_PATH 可覆盖)。
+ */
+function findChrome() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const root = join(homedir(), ".cache", "ms-playwright");
+  if (!existsSync(root)) return undefined;
+  const dirs = readdirSync(root).filter((d) => d.startsWith("chromium-")).sort().reverse();
+  for (const d of dirs) {
+    const bin = join(root, d, "chrome-linux64", "chrome");
+    if (existsSync(bin)) return bin;
+  }
+  return undefined;
+}
+
+const APP = process.env.APP_URL ?? "http://127.0.0.1:5273/?server=dev";
+const results = [];
+
+function check(name, ok, detail = "") {
+  results.push({ name, ok, detail });
+  console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  ${detail}` : ""}`);
+}
+
+async function login(ctx, user, pass) {
+  const page = await ctx.newPage();
+  page.on("console", (m) => {
+    const t = m.text();
+    if (!t.includes("[vite]")) console.log(`    [${user}] console:`, t.slice(0, 160));
+  });
+  page.on("pageerror", (e) => console.log(`    [${user}] pageerror:`, e.message.slice(0, 160)));
+  await page.goto(APP, { waitUntil: "domcontentloaded" });
+  // 等 Svelte 挂载完(登录表单或主界面出现),否则 count() 会在挂载前返回 0 而跳过填写
+  await page.locator(".login form, .shell, .login__card").first().waitFor({ timeout: 20000 });
+  // 首帧可能是"连接中"的临时渲染:等状态稳定,否则填好值的表单会被下一次渲染替换掉
+  await page.waitForTimeout(900);
+  // 表单可能是"注册"模式(带邀请码),这里始终按"登录"模式填
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const form = page.locator(".login form");
+    if (await form.count()) {
+      // 用 evaluate 填值 + requestSubmit:Playwright 的 click 偶发不触发 Svelte 的提交
+      // (实测同一页面用 DOM 提交稳定成功)
+      await page.evaluate(
+        ({ user, pass }) => {
+          const ins = [...document.querySelectorAll(".login input")];
+          const set = (el, v) => {
+            el.value = v;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+          set(ins[0], "dev");
+          set(ins[1], user);
+          set(ins[2], pass);
+          (document.querySelector(".login form")).requestSubmit();
+        },
+        { user, pass },
+      );
+    }
+    try {
+      await page.locator(".shell").waitFor({ timeout: 15000 });
+      await page.waitForFunction(() => document.body.innerText.includes("在线"), null, { timeout: 20000 });
+      return page;
+    } catch (e) {
+      if (attempt === 1) {
+        await page.screenshot({ path: `workspace/e2e-login-fail-${user}.png` });
+        console.log(
+          "  form state:",
+          await page.evaluate(() => ({
+            disabled: (document.querySelector(".login form button[type=submit]"))?.disabled,
+            err: document.querySelector(".login__err")?.textContent,
+          })),
+        );
+        console.log("  login body:", (await page.locator("body").innerText()).slice(0, 200).replace(/\n/g, " | "));
+        throw e;
+      }
+      await page.reload({ waitUntil: "domcontentloaded" });
+    }
+  }
+  return page;
+}
+
+/** 打开与某人的会话(优先点列表里已有的,其次用"新建")。 */
+async function openConvWith(page, peerName) {
+  const row = page.locator(".conv", { hasText: peerName }).first();
+  if (await row.count()) {
+    await row.click();
+    await page.locator(".composer textarea").waitFor({ timeout: 10000 });
+    return;
+  }
+  await page.locator(".list-pane__new").click();
+  const input = page.locator("dialog input").first();
+  await input.fill(peerName);
+  await page.locator("dialog .person").first().waitFor({ timeout: 10000 });
+  await page.locator("dialog .person").first().click();
+  await page.locator("dialog[open]").waitFor({ state: "detached", timeout: 10000 }).catch(() => {});
+}
+
+async function send(page, text) {
+  const box = page.locator(".composer textarea");
+  await box.fill(text);
+  await page.locator(".composer button[type=submit]").click();
+}
+
+const stamp = `e2e-${Date.now()}`;
+const executablePath = findChrome();
+const browser = await chromium.launch(executablePath ? { executablePath } : {});
+try {
+  const ctxA = await browser.newContext();
+  const ctxB = await browser.newContext();
+
+  const alice = await login(ctxA, "alice", "alicepw");
+  check("alice 登录并上线", true);
+
+  await openConvWith(alice, "bob");
+  check("打开与 bob 的会话", await alice.locator(".composer textarea").isEnabled());
+
+  const bob = await login(ctxB, "bob", "bobpw");
+  await openConvWith(bob, "alice");
+  check("bob 登录并打开同一会话", true);
+
+  const m1 = `${stamp}-a2b`;
+  await send(alice, m1);
+  await alice.locator(".msg", { hasText: m1 }).first().waitFor({ timeout: 15000 });
+  // 乐观消息先以"待发"出现,ACK 到达后变"已发":等它转态,不要立刻读
+  let aState = "";
+  try {
+    await alice.waitForFunction(
+      (text) => {
+        const row = [...document.querySelectorAll(".msg")].find((el) => el.textContent?.includes(text));
+        return row ? row.textContent?.includes("已发") : false;
+      },
+      m1,
+      { timeout: 15000 },
+    );
+    aState = await alice.locator(".msg", { hasText: m1 }).first().innerText();
+  } catch {
+    aState = await alice.locator(".msg", { hasText: m1 }).first().innerText();
+  }
+  check("alice 发送后本地状态是已发", aState.includes("已发"), aState.replace(/\s+/g, " ").slice(0, 60));
+
+  await bob.locator(".msg", { hasText: m1 }).first().waitFor({ timeout: 20000 });
+  check("bob 实时收到(WS 推送)", true);
+
+  const m2 = `${stamp}-b2a`;
+  await send(bob, m2);
+  await alice.locator(".msg", { hasText: m2 }).first().waitFor({ timeout: 20000 });
+  check("bob → alice 同样实时", true);
+
+  // 断网:发送先进队列,账本出现;恢复后自动补发
+  await ctxA.setOffline(true);
+  const m3 = `${stamp}-queued`;
+  await send(alice, m3);
+  await alice.locator(".ledger").waitFor({ timeout: 15000 });
+  const ledger = await alice.locator(".ledger").innerText();
+  check("断网发送进入投递账本", /待发送/.test(ledger), ledger.replace(/\s+/g, " ").slice(0, 40));
+
+  await ctxA.setOffline(false);
+  await alice.waitForFunction(
+    (text) => {
+      const row = [...document.querySelectorAll(".msg")].find((el) => el.textContent?.includes(text));
+      return row ? row.textContent?.includes("已发") : false;
+    },
+    m3,
+    { timeout: 30000 },
+  );
+  check("恢复网络后自动补发为已发", true);
+  await bob.locator(".msg", { hasText: m3 }).first().waitFor({ timeout: 20000 });
+  check("补发的消息对端最终也收到", true);
+} finally {
+  await browser.close();
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n总计 ${results.length} 项,失败 ${failed.length} 项`);
+process.exit(failed.length === 0 ? 0 : 1);

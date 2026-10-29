@@ -14,10 +14,12 @@
     "typecheck": "tsc -p tsconfig.json",
     "e2e": "python3 scripts/e2e-core.py",
     "web:dev": "npm --workspace @imtree/web run dev",
-    "web:build": "npm --workspace @imtree/web run build"
+    "web:build": "npm --workspace @imtree/web run build",
+    "e2e:web": "node scripts/dev/e2e-web.mjs"
   },
   "devDependencies": {
-    "typescript": "^5.9.0",
-    "@types/node": "^22.18.0"
+    "@types/node": "^22.18.0",
+    "playwright": "^1.64.1",
+    "typescript": "^5.9.0"
   }
 }
