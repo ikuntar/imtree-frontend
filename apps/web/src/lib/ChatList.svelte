@@ -8,9 +8,7 @@
 <div class="list-pane__head">
   <h2 class="list-pane__title">对话</h2>
   <span class="list-pane__count num">{app.convs.length}</span>
-  <button class="list-pane__new" type="button" onclick={() => (app.error = "新建对话:按用户名找人(M2 接入)")}>
-    新建
-  </button>
+  <button class="list-pane__new" type="button" onclick={() => (app.dialog = "new")}>新建</button>
 </div>
 
 <div class="list-pane__search">

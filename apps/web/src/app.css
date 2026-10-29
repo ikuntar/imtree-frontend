@@ -767,3 +767,52 @@ time,
     animation: none !important;
   }
 }
+
+/* ---------------------------------------------------------------- 消息动作 / 内联编辑(群管理用) */
+
+.btn--sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: var(--fs-small);
+}
+
+.chat__right .btn--quiet {
+  margin-right: 4px;
+}
+
+.msg__act {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--faint);
+  font-size: var(--fs-meta);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.msg__act:hover {
+  color: var(--text);
+}
+
+.msg__edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 240px;
+}
+
+.msg__edit textarea {
+  min-height: 56px;
+  padding: 8px 10px;
+  border: 1px solid var(--hue-line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  font-size: var(--fs-body);
+  resize: vertical;
+}
+
+.msg__editrow {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}

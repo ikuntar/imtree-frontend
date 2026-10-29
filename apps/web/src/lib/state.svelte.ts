@@ -60,6 +60,11 @@ class AppState {
   svc: ChatService | null = null;
   /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
   devLog: (brief: string) => void = () => {};
+  /** 当前打开的对话框:新建对话 / 群管理。 */
+  dialog = $state<null | "new" | "group">(null);
+  /** 新建对话时的用户搜索结果(裸 id + 名字)。 */
+  searchResults = $state<Array<{ userId: string; name: string }>>([]);
+  searching = $state(false);
   /** 另一个标签页已持有连接(同 device_id 会互相顶号,所以这里主动让位)。 */
   leaderBlocked = $state(false);
   private releaseLeader: (() => void) | null = null;
@@ -316,6 +321,159 @@ class AppState {
     }
   }
 
+  // ---------------------------------------------------------------- 新建 / 群管理 / 编辑撤回
+
+  /** 找人(真链走 /v1/users?q=;demo 里给一份固定名单,便于看界面)。 */
+  async search(q: string): Promise<void> {
+    const key = q.trim();
+    if (!key) {
+      this.searchResults = [];
+      return;
+    }
+    this.searching = true;
+    try {
+      if (this.svc) {
+        this.searchResults = await this.svc.searchUsers(key);
+      } else {
+        const pool = [
+          { userId: "u-chen", name: "陈墨" },
+          { userId: "u-lin", name: "林一" },
+          { userId: "u-bob", name: "bob" },
+          { userId: "u-sys", name: "告警机器人" },
+        ];
+        this.searchResults = pool.filter((u) => u.name.toLowerCase().includes(key.toLowerCase()));
+      }
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.searching = false;
+    }
+  }
+
+  /** 新建/打开与某人的单聊(p2p 同两人幂等,服务端会返回既有会话)。 */
+  async startP2P(otherUserId: string): Promise<void> {
+    try {
+      if (this.svc) {
+        const id = await this.svc.createP2P(otherUserId);
+        await this.svc.refreshConvs(); // 让列表带着名字回来(别用 Lite 转换,否则 p2p 会丢名字)
+        this.dialog = null;
+        this.activeId = id;
+        await this.reloadActive();
+      } else {
+        const name = this.searchResults.find((u) => u.userId === otherUserId)?.name ?? otherUserId;
+        const id = `c-local-${otherUserId}`;
+        if (!this.convs.some((c) => c.id === id)) {
+          this.convs = [
+            { id, name, kind: "p2p", members: 2, readSeq: 0, messages: [] },
+            ...this.convs,
+          ];
+        }
+        this.dialog = null;
+        this.activeId = id;
+      }
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 建群(自己会被服务端加进去;群名可选)。 */
+  async createGroup(name: string, members: string[]): Promise<void> {
+    try {
+      if (this.svc) {
+        const id = await this.svc.createGroup(members, name.trim() || undefined);
+        await this.svc.refreshConvs();
+        this.dialog = null;
+        this.activeId = id;
+        await this.reloadActive();
+      } else {
+        const id = `c-local-grp-${Date.now()}`;
+        this.convs = [
+          { id, name: name.trim() || "新群", kind: "grp", members: members.length + 1, readSeq: 0, messages: [] },
+          ...this.convs,
+        ];
+        this.dialog = null;
+        this.activeId = id;
+      }
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async renameGroup(name: string): Promise<void> {
+    const conv = this.active;
+    if (!conv || !this.svc) return;
+    try {
+      await this.svc.renameGroup(conv.id, name);
+      conv.name = name;
+      this.dialog = null;
+    } catch (e) {
+      this.error = friendlyGroupError(e);
+    }
+  }
+
+  async addMembers(members: string[]): Promise<void> {
+    const conv = this.active;
+    if (!conv || !this.svc) return;
+    try {
+      await this.svc.groupAdd(conv.id, members);
+      conv.members += members.length;
+    } catch (e) {
+      this.error = friendlyGroupError(e);
+    }
+  }
+
+  async kickMember(userId: string): Promise<void> {
+    const conv = this.active;
+    if (!conv || !this.svc) return;
+    try {
+      await this.svc.groupKick(conv.id, userId);
+      conv.members = Math.max(1, conv.members - 1);
+    } catch (e) {
+      this.error = friendlyGroupError(e);
+    }
+  }
+
+  async leaveGroup(): Promise<void> {
+    const conv = this.active;
+    if (!conv || !this.svc) return;
+    try {
+      await this.svc.groupLeave(conv.id);
+      this.convs = this.convs.filter((c) => c.id !== conv.id);
+      this.activeId = this.convs[0]?.id ?? null;
+      this.dialog = null;
+    } catch (e) {
+      this.error = friendlyGroupError(e);
+    }
+  }
+
+  /** 撤回(作者 120 秒内;服务端判定,超出会被拒)。 */
+  async revokeMessage(m: UiMessage): Promise<void> {
+    const conv = this.active;
+    if (!conv) return;
+    try {
+      if (this.svc) await this.svc.revoke(conv.id, m.seq);
+      conv.messages = conv.messages.map((x) =>
+        x.seq === m.seq ? { ...x, body: "这条消息已撤回", tombstone: true } : x,
+      );
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 编辑(服务端限定作者;body 是整体替换)。 */
+  async editMessage(m: UiMessage, body: string): Promise<void> {
+    const conv = this.active;
+    if (!conv) return;
+    const text = body.trim();
+    if (!text) return;
+    try {
+      if (this.svc) await this.svc.edit(conv.id, m.seq, text);
+      conv.messages = conv.messages.map((x) => (x.seq === m.seq ? { ...x, body: text } : x));
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   async retryFailed(m: UiMessage): Promise<void> {
     const conv = this.active;
     if (!conv) return;
@@ -332,6 +490,47 @@ class AppState {
       m.state = "sent";
     }
   }
+}
+
+function friendlyGroupError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (msg.includes("ERR_SCOPE_DENIED")) return "只有群主(或群管理员)能做这个操作。";
+  if (msg.includes("ERR_NOT_MEMBER")) return "你已不在这个群里。";
+  if (msg.includes("ERR_CONV_FROZEN")) return "这个群被管理员冻结了,暂时不能改。";
+  return msg;
+}
+
+/** 列表项 → 界面会话(消息留空,由 reloadActive 补拉填)。 */
+function toUiConvLite(item: {
+  convId: string;
+  type: string;
+  name: string;
+  members: string[];
+  unread: number;
+  lastMessage?: StoredMessage;
+}): UiConv {
+  const last = item.lastMessage;
+  return {
+    id: item.convId,
+    name: item.name || (last ? "" : item.convId),
+    kind: item.type === "grp" ? "grp" : "p2p",
+    members: item.members.length,
+    memberIds: item.members,
+    readSeq: Math.max(0, (last?.seq ?? 0) - item.unread),
+    messages: last
+      ? [
+          {
+            id: `${item.convId}-${last.seq}`,
+            seq: last.seq,
+            senderId: last.sender_id ?? "",
+            mine: false,
+            body: last.tombstone ? "这条消息已撤回" : preview(last.body),
+            ts: last.msg_ts ?? 0,
+            state: "sent",
+          },
+        ]
+      : [],
+  };
 }
 
 function toUiMessage(m: StoredMessage, selfId: string): UiMessage {
@@ -375,6 +574,7 @@ function toUiConv(
     name: title,
     kind: item.type === "grp" ? "grp" : "p2p",
     members: item.members.length,
+    memberIds: item.members,
     readSeq: Math.max(0, (last?.seq ?? 0) - item.unread),
     messages: msgs,
   };

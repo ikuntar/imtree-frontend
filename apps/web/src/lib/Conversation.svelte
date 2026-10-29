@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { app } from "./state.svelte.ts";
   import { clockTime, dayLabel } from "./format.ts";
+  import type { UiMessage } from "./demo.ts";
 
   let draft = $state("");
   // 手机上 "Shift+Enter" 没有意义,提示按输入设备切换
@@ -13,8 +14,11 @@
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   });
-  let box: HTMLTextAreaElement | undefined = $state();
+
   let scroller: HTMLDivElement | undefined = $state();
+  /** 正在编辑的消息 seq(null=不在编辑)。 */
+  let editing = $state<number | null>(null);
+  let editText = $state("");
 
   const conv = $derived(app.active);
   const rows = $derived(
@@ -25,7 +29,6 @@
   );
 
   $effect(() => {
-    // 新消息落地后贴底(不打断"正在往上翻历史"的场景:只在接近底部时贴底)
     const list = rows;
     if (!scroller || list.length === 0) return;
     const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
@@ -44,6 +47,22 @@
       e.preventDefault();
       submit();
     }
+  }
+
+  /** 撤回只在窗口内给入口(服务端限 120 秒;超窗会被拒)。 */
+  function canRevoke(m: UiMessage): boolean {
+    return m.mine && !m.tombstone && Date.now() - m.ts < 120_000;
+  }
+
+  function startEdit(m: UiMessage): void {
+    editing = m.seq;
+    editText = m.body;
+  }
+
+  async function saveEdit(m: UiMessage): Promise<void> {
+    const text = editText;
+    editing = null;
+    await app.editMessage(m, text);
   }
 
   const connectionLabel = $derived(
@@ -66,6 +85,9 @@
   <h1 class="chat__name">{conv?.name ?? "未选择对话"}</h1>
   {#if conv?.kind === "grp"}<span class="chat__meta">{conv.members} 人</span>{/if}
   <div class="chat__right">
+    {#if conv?.kind === "grp"}
+      <button class="btn btn--quiet btn--sm" type="button" onclick={() => (app.dialog = "group")}>群管理</button>
+    {/if}
     <span class="status" class:status--offline={app.connection === "offline"} class:status--error={app.connection === "relogin"}>
       <span class="status__dot"></span>
       {connectionLabel}
@@ -76,7 +98,14 @@
 {#if app.connection === "relogin"}
   <div class="notice notice--warn">
     登录已失效,消息暂存本地不会丢。
-    <button class="btn btn--text" type="button" onclick={() => (app.connection = "relogin")}>去登录</button>
+    <button class="btn btn--text" type="button" onclick={() => location.reload()}>去登录</button>
+  </div>
+{/if}
+
+{#if app.error}
+  <div class="notice">
+    {app.error}
+    <button class="btn btn--text" type="button" onclick={() => (app.error = null)}>知道了</button>
   </div>
 {/if}
 
@@ -103,7 +132,19 @@
         {#if !row.m.mine && conv.kind === "grp"}
           <span class="msg__who">{row.m.senderId.replace(/^user:/, "")}</span>
         {/if}
-        <div class="msg__body">{row.m.body}</div>
+
+        {#if editing === row.m.seq}
+          <div class="msg__edit">
+            <textarea bind:value={editText} rows="2" aria-label="编辑消息"></textarea>
+            <div class="msg__editrow">
+              <button class="btn btn--text" type="button" onclick={() => (editing = null)}>取消</button>
+              <button class="btn btn--sm" type="button" onclick={() => saveEdit(row.m)}>保存</button>
+            </div>
+          </div>
+        {:else}
+          <div class="msg__body">{row.m.body}</div>
+        {/if}
+
         <div class="msg__meta">
           <time datetime={new Date(row.m.ts).toISOString()}>{clockTime(row.m.ts)}</time>
           {#if row.m.mine}
@@ -114,6 +155,12 @@
               <button class="msg__retry" type="button" onclick={() => app.retryFailed(row.m)}>重试</button>
             {:else}
               <span>{row.m.state === "read" ? "已读" : "已发"}</span>
+            {/if}
+            {#if !row.m.tombstone && editing !== row.m.seq}
+              <button class="msg__act" type="button" onclick={() => startEdit(row.m)}>编辑</button>
+              {#if canRevoke(row.m)}
+                <button class="msg__act" type="button" onclick={() => app.revokeMessage(row.m)}>撤回</button>
+              {/if}
             {/if}
           {/if}
         </div>
@@ -131,7 +178,6 @@
 
 <form class="composer" onsubmit={(e) => { e.preventDefault(); submit(); }}>
   <textarea
-    bind:this={box}
     bind:value={draft}
     {onkeydown}
     rows="1"

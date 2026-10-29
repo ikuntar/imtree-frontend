@@ -25,6 +25,8 @@ export interface UiConv {
   name: string;
   kind: "p2p" | "grp";
   members: number;
+  /** 成员裸 id(群管理用;demo 数据里也给,便于看到真实排版)。 */
+  memberIds?: string[];
   /** 已读水位序号;未读由消息里 seq > readSeq 且非自己的条数算出。 */
   readSeq: number;
   messages: UiMessage[];
@@ -86,10 +88,10 @@ export function demoConvs(): UiConv[] {
   ];
 
   return [
-    { id: "c-chen", name: "陈墨", kind: "p2p", members: 2, readSeq: 8, messages: chenMo },
+    { id: "c-chen", name: "陈墨", kind: "p2p", members: 2, memberIds: ["u-me", "u-chen"], readSeq: 8, messages: chenMo },
     // 这一条刻意留 2 条未读:列表上要能看到未读的样子
-    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, readSeq: 2, messages: nas },
-    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, readSeq: 4, messages: alert },
+    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, memberIds: ["u-me", "u-lin", "u-chen", "u-sys"], readSeq: 2, messages: nas },
+    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, memberIds: ["u-me", "u-sys"], readSeq: 4, messages: alert },
   ];
 }
 

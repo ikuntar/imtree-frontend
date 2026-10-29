@@ -6,6 +6,8 @@
   import Conversation from "./lib/Conversation.svelte";
   import TabBar from "./lib/TabBar.svelte";
   import Login from "./lib/Login.svelte";
+  import NewChat from "./lib/NewChat.svelte";
+  import GroupManage from "./lib/GroupManage.svelte";
 
   onMount(() => {
     void app.boot();
@@ -39,6 +41,11 @@
     </section>
   </div>
   <TabBar />
+  {#if app.dialog === "new"}
+    <NewChat />
+  {:else if app.dialog === "group"}
+    <GroupManage />
+  {/if}
 {:else}
   <div class="shell" data-view="section">
     <Rail />
