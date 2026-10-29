@@ -37,6 +37,14 @@ def main():
 
     # imtreed 从 cwd 读 db/schema.sql,必须站在后端仓库根启动
     os.chdir(BACKEND)
+    # 集成脚本会反复登录(每种传输一轮 + 门面 + 变更同步),必须**在起网关之前**放宽
+    # 按 IP 的配额,否则第二轮(tcp 跑完接 ws)就被自己打出的 429 挡住。
+    os.environ.update({
+        "IMTREE_LIMIT_LOGIN": "1000",
+        "IMTREE_LIMIT_HTTP": "100000",
+        "IMTREE_LIMIT_CONN": "1000",
+        "IMTREE_LIMIT_MSG": "100000",
+    })
     J.build()
     J.start_gateway()
     J.seed_users()

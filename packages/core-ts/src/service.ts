@@ -27,6 +27,25 @@ import type { KvBackend } from "./kv.ts";
 import type { Transport } from "./transport.ts";
 import { bareUserId } from "./user.ts";
 
+/** changes 的一行 → 本地消息行(kind=revoke 就是墓碑;created_at 是毫秒)。 */
+function toStoredFromChange(convId: string, row: Record<string, unknown>): StoredMessage {
+  const kind = String(row.kind ?? "text");
+  const tombstone = kind === "revoke";
+  const head: Record<string, unknown> = {};
+  if (typeof row.edited_at === "number") head.edited_at = row.edited_at;
+  if (typeof row.edit_count === "number") head.edit_count = row.edit_count;
+  return {
+    conv_id: convId,
+    seq: Number(row.seq),
+    sender_id: row.sender_id === undefined ? undefined : String(row.sender_id),
+    kind: tombstone ? "revoke" : kind,
+    body: tombstone ? undefined : row.body === undefined ? undefined : String(row.body),
+    head: Object.keys(head).length > 0 ? head : undefined,
+    msg_ts: typeof row.created_at === "number" ? row.created_at : undefined,
+    tombstone: tombstone || undefined,
+  };
+}
+
 export interface ChatServiceOptions {
   /** 造传输(每次重连都调用一次)。 */
   transport: () => Promise<Transport>;
@@ -146,7 +165,12 @@ export class ChatService {
   private onClientEvent(ev: ClientEvent): void {
     if (ev.kind === "state") {
       this.emit({ kind: "state", state: ev.state! });
-      if (ev.state === "online") this.wakeOnlineWaiters();
+      if (ev.state === "online") {
+        this.wakeOnlineWaiters();
+        // 断线期间的编辑/撤回/改名/成员变动都要认领:
+        // 先刷列表拿到最新 rev(否则本地 meta.rev 是旧的,changes 永远不会触发),再同步差异
+        if (this.self) void this.refreshConvs().catch(() => {});
+      }
       if (ev.state === "auth_failed" || ev.state === "closed") this.clearRenewTimer();
       return;
     }
@@ -217,6 +241,7 @@ export class ChatService {
   /** 重拉会话列表(打开列表/重连后调用;服务端不推会话事件)。 */
   async refreshConvs(): Promise<ConvListItem[]> {
     await this.convs.sync();
+    await this.syncAllChanges();
     const names = await this.convs.resolveConvMembers();
     const items = this.convs.list();
     this.emit({ kind: "convs", items, names });
@@ -225,6 +250,68 @@ export class ChatService {
 
   listConvs(): ConvListItem[] {
     return this.convs.list();
+  }
+
+  /**
+   * 变更同步(第三批 #2):把「离线期间的编辑/撤回/改名/成员变动」按 `rev` 精确补回来。
+   *
+   * 为什么要它:PULL 只按 seq 区间补新消息,而编辑/撤回是**原地改写旧 seq**、不产生新 seq ——
+   * 离线期间别人撤回的那条,单纯 PULL 永远看不到。`GET /v1/convs/{id}/changes?since_rev=`
+   * 按会话变更计数返回"变过的行",本地按 seq 覆盖即可(幂等)。
+   * 首次见到某会话(没有本地游标)时直接把游标对齐到服务端 rev,不做历史回填。
+   */
+  async syncChanges(convId: string): Promise<number> {
+    const meta = this.store.getMeta(convId);
+    const state = this.store.getConv(convId);
+    if (!meta) return 0;
+    const target = meta.rev ?? 0;
+    let cursor = state?.revCursor;
+    if (cursor === undefined) {
+      this.store.putConv({
+        conv_id: convId,
+        cursor: state?.cursor ?? 0,
+        maxSeq: state?.maxSeq ?? 0,
+        lastReadSeq: state?.lastReadSeq ?? 0,
+        revCursor: target,
+      });
+      return 0;
+    }
+    let applied = 0;
+    for (;;) {
+      if (cursor >= target) break;
+      const page = await this.http.convChanges(convId, cursor, 200);
+      const rows = page.changes ?? [];
+      if (rows.length > 0) {
+        const msgs = rows.map((r) => toStoredFromChange(convId, r));
+        this.store.putMessages(convId, msgs);
+        applied += msgs.length;
+      }
+      cursor = Math.max(cursor, Number(page.rev ?? cursor));
+      const st = this.store.getConv(convId);
+      const maxSeq = Math.max(st?.maxSeq ?? 0, ...rows.map((r) => Number(r.seq) || 0));
+      this.store.putConv({
+        conv_id: convId,
+        cursor: st?.cursor ?? 0,
+        maxSeq,
+        lastReadSeq: st?.lastReadSeq ?? 0,
+        revCursor: cursor,
+      });
+      if (!page.has_more || rows.length === 0) break;
+    }
+    return applied;
+  }
+
+  /** 对所有会话做一次变更同步(重连/打开列表后调用)。 */
+  async syncAllChanges(): Promise<number> {
+    let applied = 0;
+    for (const meta of this.store.allMeta()) {
+      try {
+        applied += await this.syncChanges(meta.conv_id);
+      } catch (e) {
+        this.emit({ kind: "error", error: e instanceof Error ? e : new Error(String(e)) });
+      }
+    }
+    return applied;
   }
 
   /** 打开会话:从本地游标补拉到最新,返回本地全部消息。 */

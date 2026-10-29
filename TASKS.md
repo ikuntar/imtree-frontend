@@ -45,7 +45,7 @@
 - [x] `GET /v1/convs` 新字段:`my_role`(群管理入口显隐)/ `frozen`(只读)/ `rev`(变更计数)
 - [x] 群主不能退群 → 群管理里群主显示「解散这个群」(`POST /v1/convs/{id}/dissolve`)
 - [x] 文件面:`GET /files` 列表、`DELETE /files/{id}`、写操作仅属主、`ERR_FILE_DELETED` 统一墓碑(见 §10 设计待改)
-- [ ] **变更同步**:`GET /v1/convs/{id}/changes?since_rev=`(后端 #2 已落地)——替换"重连后重拉最近 50 条"的降级做法
+- [x] **变更同步**:`rev` + `GET /v1/convs/{id}/changes?since_rev=`,上线/刷列表后自动认领离线编辑与撤回(集成测试双传输各 2 项)
 - [ ] L3:冻结态在群管理里也禁用改名/加人/移出(已做),补一条 e2e 断言
 
 ## M2 Web 聊天主路径

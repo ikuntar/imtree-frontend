@@ -108,6 +108,9 @@ const stdApi: FetchLike = async (url) => {
           max_seq: 5,
           last_read_seq: 0,
           updated_ts: 1000,
+          rev: 5,
+          my_role: "member",
+          frozen: false,
         },
       ],
       has_more: false,
@@ -280,4 +283,60 @@ test("刷新页面不丢待发消息(服务重启后队列按原 client_msg_id �
   svc2.client.stop();
   await svc1.dispose();
   await svc2.dispose();
+});
+
+test("变更同步:按 rev 拉 changes,把离线的编辑/撤回补回本地", async () => {
+  const convId = "c-1";
+  let changesCalls = 0;
+  const withChanges: FetchLike = async (url, init) => {
+    if (url.includes("/changes")) {
+      changesCalls++;
+      const since = Number(new URL(url).searchParams.get("since_rev"));
+      if (since >= 7) return json({ conv_id: convId, rev: 7, has_more: false, changes: [] });
+      return json({
+        conv_id: convId,
+        rev: 7,
+        has_more: false,
+        changes: [
+          { seq: 1, rev: 6, kind: "revoke", sender_id: "u-bob", body: "", created_at: 1000, updated_at: 2000 },
+          {
+            seq: 2,
+            rev: 7,
+            kind: "text",
+            sender_id: "u-bob",
+            body: "改后正文",
+            created_at: 1100,
+            edited_at: 2100,
+            edit_count: 1,
+            updated_at: 2100,
+          },
+        ],
+      });
+    }
+    return stdApi(url, init);
+  };
+  const { svc } = await harness(withChanges);
+  await svc.login("alice", "alicepw"); // bootstrap → refreshConvs → 建立基线(revCursor=5)
+
+  svc.store.putMessages(convId, [
+    { conv_id: convId, seq: 1, kind: "text", body: "原文一", msg_ts: 1000 },
+    { conv_id: convId, seq: 2, kind: "text", body: "原文二", msg_ts: 1100 },
+  ]);
+  const meta = svc.store.getMeta(convId)!;
+  assert.equal(meta.rev, 5, "基线 rev 来自列表");
+  svc.store.putMeta({ ...meta, rev: 7 });
+
+  const applied = await svc.syncChanges(convId);
+  assert.equal(applied, 2);
+  const rows = svc.store.messages(convId);
+  assert.equal(rows.find((r) => r.seq === 1)?.tombstone, true, "撤回变成墓碑");
+  assert.equal(rows.find((r) => r.seq === 1)?.body, undefined);
+  assert.equal(rows.find((r) => r.seq === 2)?.body, "改后正文", "编辑后的正文被覆盖");
+  assert.equal(svc.store.getConv(convId)?.revCursor, 7, "游标推进到服务端 rev");
+
+  const before = changesCalls;
+  const again = await svc.syncChanges(convId);
+  assert.equal(again, 0, "游标已对齐,不再应用");
+  assert.equal(changesCalls, before, "游标已对齐,不再发请求");
+  await svc.dispose();
 });

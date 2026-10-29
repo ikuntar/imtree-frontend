@@ -102,6 +102,14 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
     状态保持在线、无 `ERR_SESSION_SUPERSEDED`。
   - S3 早期结论(顶号窗口先到 ACK 再断)仍成立,但现在只在"冷启动 AUTH 用 refresh"这一条路径上出现。
 
+- **变更同步(`rev` + `/changes`,2026-10-29)**:PULL 只按 seq 补新消息,而编辑/撤回是**原地改写旧 seq**,
+  离线期间发生的改动单纯 PULL 永远看不到(旧实现只能"重连后重拉最近 50 条"猜)。
+  现在:`GET /v1/convs` 的 `rev` 当会话级游标,本地 `ConvState.revCursor` 记录"已应用到哪一代";
+  上线/刷列表后 `rev > revCursor` 才请求 `GET /v1/convs/{id}/changes?since_rev=`,按 seq 覆盖(幂等),
+  游标置为响应 `rev`,`has_more` 时继续。首次见到某会话即对齐游标,不做历史回填。
+  **坑**:任何重建 `ConvState` 的路径(刷列表、收消息、已读)都必须把 `revCursor` 原样带过 ——
+  丢了它等于每次刷列表都清空游标,同步逻辑会永远认为"第一次见"而一条也不拉。
+
 ## 6. 转发引擎(2026-10-22 验收后更新)
 
 结论:**不重写,复用后端 `pkg/imtreeclient`(原 `internal/clid` 已迁出)**。已落地并经真链验证:

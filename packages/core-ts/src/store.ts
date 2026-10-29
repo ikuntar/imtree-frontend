@@ -29,6 +29,11 @@ export interface ConvState {
   lastReadSeq: number;
   /** 服务端该会话当前最大 seq。 */
   maxSeq: number;
+  /**
+   * 本地已应用到的**会话变更计数**(`GET /v1/convs` 的 `rev`,第三批 #2)。
+   * 与 meta.rev 比对即知"有没有编辑/撤回/改名/成员变动"要拉,不必重拉最近 N 条。
+   */
+  revCursor?: number;
 }
 
 /**

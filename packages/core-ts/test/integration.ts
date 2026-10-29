@@ -141,6 +141,10 @@ function api(token: string, method: string, path: string, body?: unknown): Promi
   });
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 function waitFor(fn: () => boolean, timeoutMs = 8000, label = ""): Promise<void> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
@@ -249,10 +253,22 @@ async function main(): Promise<void> {
   const tomb = bob.store.messages(gid).find((x) => x.seq === g1.seq)!;
   check("撤回变成墓碑(清正文、保留 seq、游标可越过)", tomb.kind === "revoke" && tomb.body === undefined && tomb.seq === g1.seq);
 
-  await alice.groupLeave(gid);
-  await assert.rejects(() => alice.sendText(gid, "退群后还能发吗"), (e: unknown) =>
-    (e as { code?: string }).code === "ERR_NOT_MEMBER", "退群后发消息应被拒 ERR_NOT_MEMBER");
-  check("退群后发消息被拒(ERR_NOT_MEMBER)且不重试", true);
+  // 2026-10-29 契约:群主不能直接退群(否则群进入无主态),只能解散或转让
+  await assert.rejects(
+    () => alice.groupLeave(gid),
+    (e: unknown) => (e as { code?: string }).code === "ERR_SCOPE_DENIED",
+    "群主退群应被拒 ERR_SCOPE_DENIED",
+  );
+  check("群主不能直接退群(ERR_SCOPE_DENIED)", true);
+
+  // 成员退群后发消息 → ERR_NOT_MEMBER
+  await bob.groupLeave(gid);
+  await assert.rejects(
+    () => bob.sendText(gid, "退群后还能发吗"),
+    (e: unknown) => (e as { code?: string }).code === "ERR_NOT_MEMBER",
+    "退群后发消息应被拒 ERR_NOT_MEMBER",
+  );
+  check("成员退群后发消息被拒(ERR_NOT_MEMBER)且不重试", true);
 
   // 本地持久化:重开 store 文件,消息与游标仍在
   const dir = mkdtempSync(join(tmpdir(), "imtree-int-"));
@@ -325,6 +341,44 @@ async function main(): Promise<void> {
     svc2.listConvs().some((c) => c.convId === convId) && svc2.messages(convId).length > 0,
     `会话 ${svc2.listConvs().length} 个,消息 ${svc2.messages(convId).length} 条`);
   await svc2.dispose();
+
+  // ---------------------------------------------------------------- 变更同步(离线期间的编辑)
+  const kv3 = new MemoryKv();
+  const svcC = await ChatService.open({
+    transport: mkTransport,
+    httpBaseUrl: `https://${HTTP}`,
+    deviceId: "int-svc-changes",
+    kv: kv3,
+    fetchImpl: nodeFetch as FetchLike,
+  });
+  await svcC.login("alice", "alicepw");
+  await svcC.refreshConvs();
+  const beforeRows = await svcC.openConv(convId);
+  const targetSeq = beforeRows.find((m) => m.body?.startsWith("集成消息"))?.seq ?? beforeRows[0]!.seq;
+  const beforeBody = svcC.store.messages(convId).find((m) => m.seq === targetSeq)?.body;
+  const cursorBefore = svcC.store.getConv(convId)?.cursor;
+
+  // 断线(模拟:先断掉这条连接,Edit 只发生在服务端)
+  svcC.client.stop();
+  await waitFor(() => svcC.client.currentState !== "online", 5000, "svcC 离线");
+  await alice.editMessage(convId, targetSeq, "变更同步-离线期间改的");
+  await sleep(300);
+
+  // 重新连上:上线事件会触发 syncAllChanges(不靠 PULL 也能拿到原地改动)
+  await svcC.client.connect();
+  await svcC.client.authenticate();
+  await sleep(200);
+  await waitFor(
+    () => svcC.store.messages(convId).find((m) => m.seq === targetSeq)?.body === "变更同步-离线期间改的",
+    10000,
+    "变更同步把编辑补回本地",
+  );
+  const afterRow = svcC.store.messages(convId).find((m) => m.seq === targetSeq);
+  check("变更同步:离线期间的编辑在上线后补回(不经 PULL)", afterRow?.body === "变更同步-离线期间改的",
+    `${beforeBody} → ${afterRow?.body}`);
+  check("变更同步:不推进 PULL 游标(只补原地改动)",
+    svcC.store.getConv(convId)?.cursor === cursorBefore, `${cursorBefore}`);
+  await svcC.dispose();
 
   alice.stop();
   bob.close();

@@ -91,6 +91,9 @@ export class ConvDirectory {
           cursor: prev?.cursor ?? 0,
           maxSeq: Math.max(Number(r.max_seq ?? 0), prev?.maxSeq ?? 0),
           lastReadSeq: Math.max(Number(r.last_read_seq ?? 0), prev?.lastReadSeq ?? 0),
+          // 变更游标必须原样带过:丢了它 = 每次刷列表都把"已应用到的 rev"清空,
+          // 于是 syncChanges 永远以为是第一次见 → 永远从 rev 对齐、一条 changes 也不拉。
+          revCursor: prev?.revCursor,
         });
         out.push(meta);
       }

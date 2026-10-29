@@ -552,6 +552,7 @@ export class ImtreeClient {
       cursor: Math.max(cursor, prev?.cursor ?? 0),
       maxSeq: Math.max(maxSeq, prev?.maxSeq ?? 0),
       lastReadSeq: Math.max(lastReadSeq, prev?.lastReadSeq ?? 0),
+      revCursor: prev?.revCursor,
     };
     this.store.putConv(next);
   }
@@ -563,6 +564,7 @@ export class ImtreeClient {
       cursor: Math.max(seq, prev?.cursor ?? 0),
       maxSeq: Math.max(seq, prev?.maxSeq ?? 0),
       lastReadSeq: prev?.lastReadSeq ?? 0,
+      revCursor: prev?.revCursor,
     });
   }
 
