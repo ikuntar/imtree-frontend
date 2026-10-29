@@ -1,0 +1,208 @@
+<script lang="ts">
+  /**
+   * AccountPane.svelte:设备与账号(DESIGN §11.6),外加授权盘点与共享目录。
+   *
+   * 硬规矩:
+   *  - 本机设备不可吊销(服务端也会 400),按钮禁用并说明「请用登出」;
+   *  - 改密副作用 = 除本机外全部下线,要说清楚;
+   *  - 群授权的目标显示**群名**,拿不到就显示 id 尾巴,不显示 `conv:xxx` 原串。
+   */
+  import { app } from "./state.svelte.ts";
+  import { shortTime } from "./format.ts";
+
+  let oldPwd = $state("");
+  let newPwd = $state("");
+  let confirmPwd = $state("");
+  let pwdMsg = $state<string | null>(null);
+  let busy = $state(false);
+  let confirmLogout = $state(false);
+
+  $effect(() => {
+    if (!app.demo && app.screen === "me") void app.loadAccount();
+  });
+
+  function convName(id: string): string {
+    const bare = id.replace(/^conv:/, "");
+    const hit = app.convs.find((c) => c.id === bare);
+    if (hit) return hit.name || "未命名群";
+    return bare.length > 8 ? `${bare.slice(0, 8)}…` : bare;
+  }
+
+  /** principal → 人话。 */
+  function principalLabel(p: string): string {
+    if (p.startsWith("conv:")) return `群「${convName(p)}」`;
+    if (p.startsWith("user:")) {
+      const id = p.slice(5);
+      return id === app.meId ? "我自己" : id;
+    }
+    return p;
+  }
+
+  function resourceLabel(r: string): string {
+    return r.replace(/^svc:/, "");
+  }
+
+  /** 剩余时间(秒级 exp;到 0 就是已过期)。 */
+  function remain(exp: number): string {
+    if (!exp) return "长期";
+    const left = exp - Math.floor(Date.now() / 1000);
+    if (left <= 0) return "已过期";
+    if (left > 86400 * 30) return `${Math.round(left / 86400 / 30)} 个月`;
+    if (left > 3600) return `${Math.round(left / 3600)} 小时`;
+    return `${Math.max(1, Math.round(left / 60))} 分钟`;
+  }
+
+  async function savePassword(): Promise<void> {
+    pwdMsg = null;
+    if (!oldPwd || !newPwd) {
+      pwdMsg = "旧口令和新口令都要填。";
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      pwdMsg = "两次输入的新口令不一样。";
+      return;
+    }
+    busy = true;
+    const ok = await app.changePassword(oldPwd, newPwd);
+    busy = false;
+    if (ok) {
+      oldPwd = newPwd = confirmPwd = "";
+      pwdMsg = "已改好:其他设备都下线了,这台保持登录。";
+    }
+  }
+</script>
+
+<div class="acct">
+  <section class="acct__block">
+    <h2>设备</h2>
+    {#if app.devices.length === 0}
+      <p class="acct__hint">没有设备记录(或还在加载)。</p>
+    {:else}
+      <ul class="flist">
+        {#each app.devices as d (d.id)}
+          <li class="frow">
+            <div class="frow__ic" aria-hidden="true">{d.current ? "本" : "设"}</div>
+            <div class="frow__meta">
+              <span class="frow__name">
+                {d.ua || "未知设备"}
+                {#if d.current}<span class="badge badge--own">本机</span>{/if}
+              </span>
+              <span class="frow__sub">
+                {d.lastSeen ? `最后活跃 ${shortTime(d.lastSeen * 1000)}` : "从未活跃"}
+              </span>
+            </div>
+            <div class="frow__act">
+              {#if d.current}
+                <span class="frow__sub">当前设备(要下线请用登出)</span>
+              {:else}
+                <button class="link link--danger" type="button" onclick={() => app.revokeDevice(d.id)}>吊销</button>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <section class="acct__block">
+    <h2>改口令</h2>
+    <p class="acct__hint">改完之后,除这台设备外的其它设备全部下线。</p>
+    <div class="acct__form">
+      <input class="input" type="password" bind:value={oldPwd} placeholder="旧口令" aria-label="旧口令" />
+      <input class="input" type="password" bind:value={newPwd} placeholder="新口令" aria-label="新口令" />
+      <input class="input" type="password" bind:value={confirmPwd} placeholder="再输一次新口令" aria-label="确认新口令" />
+      <button class="btn btn--sm" type="button" disabled={busy} onclick={savePassword}>改口令</button>
+    </div>
+    {#if pwdMsg}<p class="acct__msg">{pwdMsg}</p>{/if}
+  </section>
+
+  <section class="acct__block">
+    <h2>我发出的授权</h2>
+    {#if app.grants.issued.length === 0}
+      <p class="acct__hint">还没分享过服务。到"服务"页点某张卡上的"分享"。</p>
+    {:else}
+      <ul class="flist">
+        {#each app.grants.issued as g (g.id)}
+          <li class="frow" class:frow--dim={g.revoked}>
+            <div class="frow__meta">
+              <span class="frow__name">
+                {resourceLabel(g.resource)} <span class="frow__sub">→ {principalLabel(g.principal)}</span>
+              </span>
+              <span class="frow__sub">
+                {#if g.revoked}
+                  已撤销
+                {:else if g.principal.startsWith("conv:")}
+                  长期有效 · 群成员都能用,退群即失效
+                {:else}
+                  有效 · {remain(g.exp)}
+                {/if}
+              </span>
+            </div>
+            <div class="frow__act">
+              {#if !g.revoked}
+                <button class="link link--danger" type="button" onclick={() => app.revokeGrant(g.id)}>撤销</button>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <section class="acct__block">
+    <h2>我持有的授权</h2>
+    {#if app.grants.held.length === 0}
+      <p class="acct__hint">别人还没分享服务给你。</p>
+    {:else}
+      <ul class="flist">
+        {#each app.grants.held as g (g.id)}
+          <li class="frow" class:frow--dim={g.revoked}>
+            <div class="frow__meta">
+              <span class="frow__name">{resourceLabel(g.resource)}</span>
+              <span class="frow__sub">{g.revoked ? "已撤销" : `有效 · ${remain(g.exp)}`}</span>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <section class="acct__block">
+    <h2>共享目录</h2>
+    {#if app.shares.length === 0}
+      <p class="acct__hint">没有可挂载的共享目录(由节点侧配置)。</p>
+    {:else}
+      <ul class="flist">
+        {#each app.shares as s (s.id)}
+          <li class="frow" class:frow--dim={!s.online}>
+            <div class="frow__ic" aria-hidden="true">目</div>
+            <div class="frow__meta">
+              <span class="frow__name">{s.name} <span class="frow__sub">{s.node}</span></span>
+              <span class="frow__sub">
+                {s.path}
+                {#if s.bindConv}· 仅群「{convName(s.bindConv)}」成员可见{:else}· 全员可见{/if}
+                {#if !s.online}· 节点离线,恢复后可用{/if}
+              </span>
+            </div>
+            <div class="frow__act">
+              <span class="frow__sub">挂盘符要用桌面端(M6)</span>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <section class="acct__block">
+    <h2>登出</h2>
+    {#if confirmLogout}
+      <p class="acct__hint">登出后要重新输口令;本地缓存的消息不会删,重登同一账号还在。</p>
+      <div class="acct__form">
+        <button class="btn btn--sm" type="button" onclick={() => { confirmLogout = false; void app.logout(); }}>确认登出</button>
+        <button class="btn btn--text btn--sm" type="button" onclick={() => (confirmLogout = false)}>算了</button>
+      </div>
+    {:else}
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => (confirmLogout = true)}>登出</button>
+    {/if}
+  </section>
+</div>

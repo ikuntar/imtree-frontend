@@ -9,7 +9,7 @@
  */
 
 import { ChatService, IdbKv, WebSocketTransport } from "@imtree/core/browser";
-import type { ServiceEvent, StoredMessage } from "@imtree/core/browser";
+import type { GrantRow, ServiceEvent, StoredMessage } from "@imtree/core/browser";
 
 import { demoConvs, unreadOf } from "./demo.ts";
 import type { MsgState, UiConv, UiMessage } from "./demo.ts";
@@ -62,7 +62,7 @@ class AppState {
   /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
   devLog: (brief: string) => void = () => {};
   /** 当前打开的对话框:新建对话 / 群管理。 */
-  dialog = $state<null | "new" | "group">(null);
+  dialog = $state<null | "new" | "group" | "pair" | "grant">(null);
   /** 新建对话时的用户搜索结果(裸 id + 名字)。 */
   searchResults = $state<Array<{ userId: string; name: string }>>([]);
   searching = $state(false);
@@ -81,11 +81,39 @@ class AppState {
   cloudLoading = $state(false);
   /** 已知被删的附件(file_id → true):消息里显示"文件已删除",不再给下载按钮。 */
   deletedFiles = $state<Record<string, true>>({});
+  /** 服务清单(M4;来源标签由服务端算好)。 */
+  services = $state<Array<{
+    serviceId: string;
+    nodeId: string;
+    nodeOnline: boolean;
+    name: string;
+    proto: string;
+    directHint: "lan" | "relay";
+    lan: string;
+    source: "owner" | "grant" | "conv_share" | "share_acl";
+    via: string;
+  }>>([]);
+  servicesLoading = $state(false);
+  /** 授权:我持有的 / 我签发的。 */
+  grants = $state<{ held: GrantRow[]; issued: GrantRow[] }>({ held: [], issued: [] });
+  /** 可挂载共享目录(只做发现)。 */
+  shares = $state<Array<{ id: string; nodeId: string; node: string; name: string; path: string; bindConv: string; online: boolean }>>([]);
+  /** 我的设备。 */
+  devices = $state<Array<{ id: string; ua: string; lastSeen: number; current: boolean }>>([]);
+  /** 刚签发的配对口令(明文只留内存,关掉对话框即清)。 */
+  pair = $state<{ code: string; expiresAt: number } | null>(null);
+  /** 正在给哪个服务发授权。 */
+  grantFor = $state<{ serviceId: string; name: string } | null>(null);
   /** 大文件下载进度(流式写盘时才出现)。 */
   download = $state<null | { name: string; done: number; total: number }>(null);
   /** 另一个标签页已持有连接(同 device_id 会互相顶号,所以这里主动让位)。 */
   leaderBlocked = $state(false);
   private releaseLeader: (() => void) | null = null;
+
+  /** 我的裸用户 id(界面判断"这条是不是我"、授权列表里的"我自己")。 */
+  get meId(): string {
+    return (this.svc?.self?.userId ?? "").replace(/^user:/, "");
+  }
 
   get active(): UiConv | undefined {
     return this.convs.find((c) => c.id === this.activeId);
@@ -601,6 +629,171 @@ class AppState {
     }
   }
 
+  // ---------------------------------------------------------------- 服务控制面(M4)
+
+  async loadServices(): Promise<void> {
+    if (!this.svc) return;
+    this.servicesLoading = true;
+    try {
+      this.services = (await this.svc.listServices()).map((s) => ({
+        serviceId: s.service_id,
+        nodeId: s.node_id,
+        nodeOnline: Boolean(s.node_online),
+        // 节点可能不给展示名(SVC_LIST.name 可空):退回 service_id 的后半段,别显示空白
+        name: s.name || s.service_id.replace(/^[^:]+:/, "") || s.service_id,
+        proto: s.proto,
+        directHint: s.direct_hint === "lan" ? "lan" : "relay",
+        lan: s.lan ?? "",
+        source: s.source,
+        via: s.via ?? "",
+      }));
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    } finally {
+      this.servicesLoading = false;
+    }
+  }
+
+  /** 我/群里的会话(授权到群时选目标用)。 */
+  get groups(): UiConv[] {
+    return this.convs.filter((c) => c.kind === "grp");
+  }
+
+  /** 发口令:只保留内存,关对话框即清(明文只出现一次)。 */
+  async issueCode(ttlSeconds: number): Promise<void> {
+    if (!this.svc) {
+      this.error = "演示模式下没有后端,发不了口令。";
+      return;
+    }
+    try {
+      this.pair = await this.svc.issuePairCode(ttlSeconds);
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  clearPairCode(): void {
+    this.pair = null;
+  }
+
+  async loadGrants(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      this.grants = await this.svc.listGrants();
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  /** 分享服务:principal 不含冒号时按人处理(服务端也会补 `user:`)。
+   *  到人 → 2 小时(服务端夹 ≤7200);到群 → 长期(exp_seconds=0)。 */
+  async shareService(target: string, kind: "user" | "conv"): Promise<void> {
+    const svcRow = this.grantFor;
+    if (!this.svc || !svcRow) return;
+    try {
+      await this.svc.shareService({
+        serviceId: svcRow.serviceId,
+        principal: kind === "conv" ? `conv:${target}` : target,
+        expSeconds: kind === "conv" ? 0 : 7200,
+      });
+      await this.loadGrants();
+      this.dialog = null;
+      this.grantFor = null;
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  async revokeGrant(id: string): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const ok = await this.svc.revokeGrant(id);
+      this.grants = {
+        held: this.grants.held,
+        issued: this.grants.issued.map((g) => (g.id === id ? { ...g, revoked: true } : g)),
+      };
+      if (!ok) this.error = "这条授权已经不在了(可能已撤销)。";
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  async loadAccount(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const [devices, shares] = await Promise.all([this.svc.listDevices(), this.svc.listShares()]);
+      // 同一 device_id 可能出现多行(多枚凭证/重复登记):按 id 合并,取最近一次活跃,
+      // 任一行标了 current 就是本机 —— 否则 Svelte 的 keyed each 会直接抛 each_key_duplicate。
+      const byId = new Map();
+      for (const d of devices) {
+        const id = d.device_id;
+        const prev = byId.get(id);
+        const next = {
+          id,
+          ua: d.ua || prev?.ua || "",
+          lastSeen: Math.max(Number(d.last_seen ?? 0), prev?.lastSeen ?? 0),
+          current: Boolean((d as { current?: boolean }).current) || Boolean(prev?.current),
+        };
+        byId.set(id, next);
+      }
+      this.devices = [...byId.values()].sort(
+        (a, b) => Number(b.current) - Number(a.current) || b.lastSeen - a.lastSeen,
+      );
+      this.shares = shares.map((s) => ({
+        id: s.id,
+        nodeId: s.node_id,
+        node: s.node ?? s.node_id,
+        // 节点可能不给展示名(SVC_LIST.name 可空):退回 service_id 的后半段,别显示空白
+        name: s.name || s.service_id.replace(/^[^:]+:/, "") || s.service_id,
+        path: s.path,
+        bindConv: s.bind_conv ?? "",
+        online: Boolean(s.online),
+      }));
+      await this.loadGrants();
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  async revokeDevice(id: string): Promise<void> {
+    if (!this.svc) return;
+    try {
+      await this.svc.revokeDevice(id);
+      this.devices = this.devices.filter((d) => d.id !== id);
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  async changePassword(oldPwd: string, newPwd: string): Promise<boolean> {
+    if (!this.svc) return false;
+    try {
+      await this.svc.changePassword(oldPwd, newPwd);
+      return true;
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+      return false;
+    }
+  }
+
+  async logout(): Promise<void> {
+    if (this.svc) {
+      await this.svc.logout();
+      this.svc = null;
+    }
+    this.releaseLeader?.();
+    this.releaseLeader = null;
+    this.convs = [];
+    this.activeId = null;
+    this.services = [];
+    this.grants = { held: [], issued: [] };
+    this.shares = [];
+    this.devices = [];
+    this.pair = null;
+    this.cloud = [];
+    this.connection = "offline";
+  }
+
   /** 群主解散(不可逆):成员关系清空、历史保留但此后一律 404。 */
   async dissolveGroup(): Promise<void> {
     const conv = this.active;
@@ -685,6 +878,16 @@ async function imageMeta(file: File): Promise<Record<string, number> | undefined
   } catch {
     return undefined;
   }
+}
+
+function friendlyServiceError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/ERR_SCOPE_DENIED/.test(msg)) return "没有权限:只有服务的属主能分享它。";
+  if (/ERR_QUOTA|429/.test(msg)) return "操作太频繁了,稍等一会儿再试。";
+  if (/ERR_NOT_FOUND|404/.test(msg)) return "没找到对象(可能已被删除)。";
+  if (/ERR_NOT_AUTHENTICATED|401/.test(msg)) return "登录状态失效了,请重新登录。";
+  if (/ERR_METHOD_NOT_ALLOWED/.test(msg)) return "客户端与服务端版本不匹配,刷新页面试试。";
+  return msg;
 }
 
 function friendlyFileError(e: unknown): string {

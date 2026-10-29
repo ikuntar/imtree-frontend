@@ -18,7 +18,7 @@ import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
 import { HttpError, ImtreeHttp } from "./http.ts";
 import { FileUploader } from "./files.ts";
 import type { UploadProgress, UploadResult, UploadSource } from "./files.ts";
-import type { FetchLike } from "./http.ts";
+import type { FetchLike, GrantRow } from "./http.ts";
 import { ConvDirectory } from "./convs.ts";
 import type { ConvListItem } from "./convs.ts";
 import { PersistentStore } from "./store-persist.ts";
@@ -391,6 +391,83 @@ export class ChatService {
   }
 
   /** 群主解散群(p2p 不可解散;不可逆:成员关系清空、历史保留但一律 404)。 */
+  // ---------------------------------------------------------------- 服务控制面(M4)
+
+  /** 我能用的服务清单(来源标签 owner/grant/conv_share/share_acl 由服务端算好)。 */
+  async listServices() {
+    const r = await this.http.services();
+    return r.services ?? [];
+  }
+
+  /** 发一次性配对口令;明文只在返回值里出现一次,调用方显示后要抹掉。 */
+  async issuePairCode(ttlSeconds: number): Promise<{ code: string; expiresAt: number }> {
+    const r = await this.http.issueL1({ ttl_secs: ttlSeconds });
+    return { code: r.code, expiresAt: Math.floor(Date.parse(r.expires_at) / 1000) };
+  }
+
+  /** 我持有的 / 我签发的授权。 */
+  async listGrants(): Promise<{ held: GrantRow[]; issued: GrantRow[] }> {
+    const r = await this.http.grants();
+    return { held: r.grants ?? [], issued: r.issued ?? [] };
+  }
+
+  /**
+   * 分享服务。
+   * - 到人:`expSeconds` 会被服务端夹到 ≤7200;到群(`conv:`)**长期有效**(直到撤销)。
+   * - 只有服务属主能签发,否则服务端 400。
+   */
+  async shareService(opts: {
+    serviceId: string;
+    principal: string;
+    expSeconds?: number;
+  }): Promise<{ id: string; exp: number; principal: string }> {
+    const r = await this.http.createGrant({
+      resource: opts.serviceId.startsWith("svc:") ? opts.serviceId : `svc:${opts.serviceId}`,
+      principal: opts.principal,
+      perm: "svc:connect",
+      exp_seconds: opts.expSeconds ?? 0,
+    });
+    return { id: r.id, exp: r.exp, principal: r.principal };
+  }
+
+  /** 撤销授权(幂等:`revoked=false` 表示本来就不存在/已撤销/不是你的)。 */
+  async revokeGrant(id: string): Promise<boolean> {
+    const r = await this.http.revokeGrant(id);
+    return Boolean(r.revoked);
+  }
+
+  /** 可挂载共享目录(只做发现;挂载属桌面端 M6)。 */
+  async listShares() {
+    const r = await this.http.shares();
+    return r.shares ?? [];
+  }
+
+  async listDevices() {
+    const r = await this.http.devices();
+    return r.devices ?? [];
+  }
+
+  async revokeDevice(deviceId: string): Promise<void> {
+    await this.http.revokeDevice(deviceId);
+  }
+
+  /** 改密(服务端副作用:除当前设备外全部凭证吊销)。 */
+  async changePassword(oldPassword: string, newPassword: string): Promise<void> {
+    await this.http.changePassword(oldPassword, newPassword);
+  }
+
+  /** 登出:作废当前会话(失败也继续)→ 停连接 → 清本地凭证。消息缓存保留(同一账号重登复用)。 */
+  async logout(): Promise<void> {
+    try {
+      await this.http.logout();
+    } catch {
+      /* 网络问题也要能登出 */
+    }
+    this.clearRenewTimer();
+    this.client.stop();
+    await this.creds.clear();
+  }
+
   // ---------------------------------------------------------------- 云盘(M3)
 
   /** 上传器:复用同一 HTTP 客户端与 KV(账本落盘,刷新/断网后能续传)。 */

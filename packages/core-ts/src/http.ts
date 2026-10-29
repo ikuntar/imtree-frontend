@@ -52,6 +52,20 @@ export class HttpError extends Error {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+export interface GrantRow {
+  id: string;
+  principal: string;
+  resource: string;
+  perm: string;
+  /** unix 秒。 */
+  exp: number;
+  jti?: string;
+  revoked: boolean;
+  cnf_pubkey?: string;
+  issued_by?: string;
+  created_at?: number;
+}
+
 export interface HttpOptions {
   /** 形如 `https://host:8443`(不带尾斜杠)。 */
   baseUrl: string;
@@ -291,14 +305,77 @@ export class ImtreeHttp {
     return this.get(`/v1/convs/${encodeURIComponent(convId)}/changes?since_rev=${sinceRev}&limit=${limit}`);
   }
 
+  /** GET /v1/services —— 我能用的服务(只返回有权使用的;来源 owner>grant>conv_share>share_acl)。 */
+  services(): Promise<{
+    services: Array<{
+      service_id: string;
+      node_id: string;
+      node_online: boolean;
+      name: string;
+      proto: string;
+      direct_hint: "lan" | "relay";
+      lan: string;
+      source: "owner" | "grant" | "conv_share" | "share_acl";
+      via: string;
+    }>;
+  }> {
+    return this.get("/v1/services");
+  }
+
+  /**
+   * POST /v1/auth/l1 —— 签发一次性配对口令。
+   * **明文只在这一个响应里出现**(服务端只存 hash),调用方显示一次后必须从内存抹掉。
+   * `ttl_secs` 会被服务端夹进 [15min, 2h]。
+   */
+  issueL1(opts: { ttl_secs?: number; user_id?: string } = {}): Promise<{ code: string; expires_at: string }> {
+    return this.post("/v1/auth/l1", opts, { noRetry: true });
+  }
+
+  /** GET /v1/grants —— `grants`=我持有的,`issued`=我签发的(含 conv: 型)。 */
+  grants(): Promise<{ grants: GrantRow[]; issued: GrantRow[] }> {
+    return this.get("/v1/grants");
+  }
+
+  /** POST /v1/grants —— 签发(仅资源属主);`principal` 不含 `:` 时补 `user:`。 */
+  createGrant(body: {
+    resource: string;
+    principal: string;
+    perm?: "svc:connect";
+    exp_seconds?: number;
+    device_pubkey?: string;
+  }): Promise<{ id: string; exp: number; principal: string; cnf_pubkey?: string }> {
+    return this.post("/v1/grants", body, { noRetry: true });
+  }
+
+  /** DELETE /v1/grants/{id} —— 撤销(幂等:不存在/非签发者回 `revoked:false`)。 */
+  revokeGrant(id: string): Promise<{ id: string; revoked: boolean }> {
+    return this.del(`/v1/grants/${encodeURIComponent(id)}`);
+  }
+
+  /** GET /v1/shares —— 可挂载共享目录(只做发现,挂载动作属桌面端)。 */
+  shares(): Promise<{
+    shares: Array<{
+      id: string;
+      node_id: string;
+      node: string;
+      name: string;
+      path: string;
+      mode: string;
+      bind_conv?: string;
+      online: boolean;
+    }>;
+  }> {
+    return this.get("/v1/shares");
+  }
+
+  /** POST /v1/password —— 改密(副作用:除当前设备外全部凭证吊销)。 */
+  changePassword(oldPassword: string, newPassword: string): Promise<{ user_id: string; status: string }> {
+    return this.post("/v1/password", { old_password: oldPassword, new_password: newPassword }, { noRetry: true });
+  }
+
   /** POST /v1/logout(只作废当前会话)。 */
   logout(): Promise<{ status: string }> {
     return this.post("/v1/logout");
-  }
-
-  /** POST /v1/password(改密:服务端会让其它设备失效)。 */
-  changePassword(oldPassword: string, newPassword: string): Promise<Record<string, unknown>> {
-    return this.post("/v1/password", { old_password: oldPassword, new_password: newPassword });
   }
 
   /**

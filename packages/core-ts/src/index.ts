@@ -46,3 +46,4 @@ export { bareUserId, asPrincipal, sameUser } from "./user.ts";
 export { FileUploader, planChunks, UploadError, fmtSize, DEFAULT_CHUNK_SIZE, MAX_FILE_SIZE, HARD_CAP } from "./files.ts";
 export type { UploadSource, UploadResult, UploadProgress, UploadLedger, ChunkPlan } from "./files.ts";
 export { Sha256, sha256Hex, sha256Blob } from "./sha256.ts";
+export type { GrantRow } from "./http.ts";

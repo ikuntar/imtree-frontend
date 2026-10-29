@@ -5,6 +5,10 @@
   import ChatList from "./lib/ChatList.svelte";
   import Conversation from "./lib/Conversation.svelte";
   import FilesPane from "./lib/FilesPane.svelte";
+  import ServicesPane from "./lib/ServicesPane.svelte";
+  import AccountPane from "./lib/AccountPane.svelte";
+  import PairCodeDialog from "./lib/PairCodeDialog.svelte";
+  import GrantDialog from "./lib/GrantDialog.svelte";
   import TabBar from "./lib/TabBar.svelte";
   import Login from "./lib/Login.svelte";
   import NewChat from "./lib/NewChat.svelte";
@@ -58,21 +62,21 @@
         <div class="chat__pane">
           <FilesPane />
         </div>
-      {:else}
-      <div class="msgs">
-        <div class="empty">
-          <h2>{app.screen === "files" ? "文件在 M3 接入" : app.screen === "services" ? "服务在 M4 接入" : "账号与设备在 M4 接入"}</h2>
-          <p>
-            {app.screen === "files"
-              ? "云盘会在这里:上传、断点续传、下载与缩略图。"
-              : app.screen === "services"
-                ? "服务清单、配对口令、授权与共享目录会在这里。"
-                : "设备列表、吊销、改密与登出会在这里。"}
-          </p>
+      {:else if app.screen === "services"}
+        <div class="chat__pane">
+          <ServicesPane />
         </div>
-      </div>
+      {:else}
+        <div class="chat__pane">
+          <AccountPane />
+        </div>
       {/if}
     </section>
   </div>
   <TabBar />
+  {#if app.dialog === "pair"}
+    <PairCodeDialog />
+  {:else if app.dialog === "grant"}
+    <GrantDialog />
+  {/if}
 {/if}

@@ -160,6 +160,34 @@ try {
   await alice.locator(".msg", { hasText: m2 }).first().waitFor({ timeout: 20000 });
   check("bob → alice 同样实时", true);
 
+  // ---- M4 服务控制面:发口令出码 + 我的页(设备/授权) ----
+  await alice.locator('.rail__item[aria-label="服务"]').click();
+  await alice.locator(".svcs").waitFor({ timeout: 15000 });
+  await alice.locator("button", { hasText: "发配对口令" }).first().click();
+  await alice.locator("dialog[open] button", { hasText: "签发口令" }).click();
+  let codeOk = true;
+  let codeText = "";
+  try {
+    await alice.locator(".pair__code").waitFor({ timeout: 15000 });
+    codeText = (await alice.locator(".pair__code").innerText()).trim();
+  } catch {
+    codeOk = false;
+  }
+  check("发配对口令:出码且分组显示", codeOk && /^[A-Z0-9]{2,8}( [A-Z0-9]{2,8})+$/.test(codeText), codeText.slice(0, 24));
+  check("口令只显示一次(关掉即抹)", await alice.locator(".pair__note").innerText().then((t) => t.includes("只显示这一次")).catch(() => false));
+  await alice.locator("dialog[open] button", { hasText: "关闭" }).click();
+  check("关闭后内存里的口令被清掉", await alice.evaluate(() => window.__app?.pair === null));
+
+  await alice.locator('.rail__item[aria-label="我的"]').click();
+  await alice.locator(".acct").waitFor({ timeout: 15000 });
+  check("我的页有设备/授权/改密/登出四块", (await alice.locator(".acct__block h2").allInnerTexts()).length >= 5);
+  const curDevice = await alice.locator(".badge--own").first().innerText().catch(() => "");
+  check("设备列表标出本机", curDevice === "本机", curDevice);
+
+  await alice.locator('.rail__item[aria-label="对话"]').click();
+  await alice.locator(".conv").first().click();
+  await alice.waitForTimeout(600);
+
   // 附件:上传 → 消息里出现附件卡片 → 对端也看到同一条(云盘 M3)
   const fileName = `${stamp}-报价.txt`;
   await alice.locator(".composer input[type=file]").setInputFiles({

@@ -11,3 +11,7 @@ workspace/*.log
 workspace/dev-data/
 workspace/dev-gateway.*
 workspace/commit-msg.txt
+
+# 开发节点证书(私钥绝不能入库)
+workspace/dev-data/
+node-dev.*
