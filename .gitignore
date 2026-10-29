@@ -10,3 +10,4 @@ workspace/s3-backend/
 workspace/*.log
 workspace/dev-data/
 workspace/dev-gateway.*
+workspace/commit-msg.txt
