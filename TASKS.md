@@ -113,11 +113,15 @@
 - [ ] 用户详情页(`GET /v1/admin/users/{id}`:设备列表、会话数、存储用量)—— 现在只在行内展示汇总
 
 ## M6 桌面壳(Windows)
-- [ ] S5:Wails 在 WSL 交叉编译 + go.work/replace + WebView Origin 入白名单
-- [ ] 套 `apps/web`;内嵌引擎(独立 device_id);凭据库 StateStore;配对流程
-- [ ] 映射管理(指定端口)、挂载、装根 CA、托盘、开机自启(默认关)
-- [ ] Platform 接口(Windows 实现)
-- [ ] 验收:旅程三(共享目录挂载 + 跨局域网取文件)
+- [x] S5 spike:Wails 交叉编译 + 复用 `pkg/imtreeclient`(报告 `archive/SPIKE-S5-20261030.md`)
+- [x] 骨架入库 `apps/desktop`(main.go / app.go / go.mod / wails.json)+ `scripts/desktop-build.sh`
+- [x] 界面嵌入:`VITE_BASE=./` 相对路径 → 拷进 `apps/desktop/frontend/dist` → 编进 exe
+- [ ] Windows 真机首跑:窗口起来、WebView 加载我们的界面、后端 `allowed_origins` 放行 Wails Origin
+- [ ] 引擎接线:配对(L1)流程、独立 device_id 持久化(Windows 凭据库)、StateStore 实现
+- [ ] 映射管理页:服务清单 → 起映射(可指定端口)→ "打开本地映射"真正可用
+- [ ] `Platform` 接口 Windows 实现:托盘、开机自启(默认关)、装根 CA、`net use` 挂载与回退
+- [ ] 单实例锁(第二次启动聚焦已有窗口)
+- [ ] 打包:exe + WebView2 检测/引导;安装包(NSIS)可选
 
 ## M7 Android(spike 门槛后)
 - [ ] 真机 spike:`lib*.so` exec 引擎 / 前台服务 + 父进程自退 / 息屏 30 分钟存活

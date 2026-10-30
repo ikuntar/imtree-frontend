@@ -116,6 +116,12 @@ scripts/e2e-*.py     起真实 imtreed 的集成脚本(已有 e2e-core.py)
 建号、建会话、签发/吊销邀请码(明文只出现一次,提供复制)、审计查询(含 `chain_ok` 提示)。用户/邀请列表、停用账号依赖后端请求 #6,**未落地前页面只做"新建",并在页面上明说"需用 CLI 查看已有"**。
 
 ### M6 桌面壳(Windows,≈4–5 agent-日 + 真机验收)
+
+> **S5 spike 已通过(2026-10-30,见 `archive/SPIKE-S5-20261030.md`)**:Wails v2.17 在 WSL 里
+> `-platform windows/amd64` 直接产出 Windows exe;`replace imtree => ../../../imtree` 能编进
+> 后端 `pkg/imtreeclient`(exe 内含 99 处符号);无需 mingw/CGO。骨架已入库 `apps/desktop`
+> + `scripts/desktop-build.sh`。**未验证**:Windows 真机运行、WebView Origin 白名单、
+> 托盘/自启/装根 CA/`net use`。构建前提:go ≥1.25(GOTOOLCHAIN=auto)与 wails CLI。
 前提:M2–M4 的界面已稳定。
 - 先做 spike S5:Wails 能否在 WSL 里交叉编译出 Windows 可执行文件、`go.work` + `replace` 指向后端本地克隆能否编过(外部导入 `pkg/imtreeclient` 已验证可编)、WebView 的 Origin 是否在后端白名单里。
 - 内容:套 `apps/web`;内嵌引擎(`pkg/imtreeclient`,独立 device_id,与聊天会话分开);StateStore 的 Windows 凭据库实现;配对流程(Web 发 L1 → 桌面壳粘贴/扫码 → 引擎登录);映射管理(指定端口、"打开本地映射"按钮真正可用);挂载(复用后端的 net use → UNC → .reg 回退链);装根 CA;托盘;开机自启(默认关)。

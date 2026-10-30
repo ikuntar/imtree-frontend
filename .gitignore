@@ -15,3 +15,10 @@ workspace/commit-msg.txt
 # 开发节点证书(私钥绝不能入库)
 workspace/dev-data/
 node-dev.*
+# 桌面壳构建产物(嵌入前由 scripts/desktop-build.sh 生成)
+apps/desktop/frontend/dist/
+apps/desktop/build/
+
+# 一次性 spike 工程(可复现,但不入库)
+workspace/spike/
+apps/desktop/frontend/wailsjs/

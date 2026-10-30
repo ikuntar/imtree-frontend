@@ -54,6 +54,9 @@ const injectCsp = {
 };
 
 export default defineConfig({
+  // 桌面壳(Wails)把产物嵌入 exe,资源从自定义 scheme 取:绝对路径 /assets/... 不可靠,
+  // 所以桌面构建用相对路径(`VITE_BASE=./`);浏览器部署保持 "/"。
+  base: process.env.VITE_BASE ?? "/",
   plugins: [svelte(), injectCsp],
   server: {
     port: 5273,
