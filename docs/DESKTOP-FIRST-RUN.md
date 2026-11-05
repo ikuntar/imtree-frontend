@@ -1,0 +1,66 @@
+# 桌面端真机首跑清单(M6 第一步)
+
+目标:在 Windows 上双击 `imtree.exe`,确认「窗口起得来 + 界面是同一份 + 连上后端 + 引擎能配对 + 映射能打开」。
+**没有跑通这条之前,不要排托盘/开机自启/装根 CA/`net use` 挂载。**
+
+## 0. 前置(缺一个就会卡住)
+
+| 项 | 检查方式 | 不满足时 |
+|---|---|---|
+| WebView2 Runtime | Win10 1803+ 一般自带;`C:\Program Files (x86)\Microsoft\EdgeWebView\Application` 是否存在 | 装 Microsoft Edge WebView2 Runtime(Evergreen) |
+| 后端 `allowed_origins` 含桌面端 Origin | 见下 | WS 升级会被拒(界面显示"离线"、浏览器控制台 1006) |
+| 云端可达 | 浏览器能打开 `https://<后端>` 登录 | 先解决网络/证书 |
+| 证书模式 | 公网证书(ECS+Let's Encrypt)→ 内置 ISRG Root X1;自签 → 手上有 `root_ca.crt` | 起引擎会报 TLS 校验失败 |
+
+**Origin 白名单**:Wails v2 在 Windows 上把页面放在 `http://wails.localhost/`。
+后端 `config.json` 需要:
+
+```json
+{ "allowed_origins": ["http://wails.localhost", "https://<你的前端地址>"] }
+```
+
+开发网关(`scripts/dev/gateway.py start`)已自动写入 `http://wails.localhost`(连同本机 5273/4173)。
+
+## 1. 三步配对
+
+1. **网页**「服务」页 → 右上「发配对口令」→ 选 15/30/60/120 分钟 → **复制那串码**
+   (只显示一次;关掉就没了,过期就再发一个)。
+2. **桌面端**「服务」页 → 「本地转发引擎」卡:
+   - 云端隧道地址:默认 `<同一主机>:8445`(节点隧道口,不是网页的 8443/HTTPS 口);
+   - 证书模式:公网证书 / 自签 CA(自签要选 `root_ca.crt`);
+   - 粘贴口令 → 「配对并启动」。
+3. **看映射**:引擎起来后,服务清单每行右侧会出现 `127.0.0.1:<端口>` 和「打开」按钮。
+
+## 2. 期望现象(逐条对)
+
+- [ ] 双击 exe:窗口出现,标题 `imtree`,**没有白屏**
+- [ ] 界面就是网页那一份(登录页/四栏/投色板一致;不是 Wails 默认模板)
+- [ ] 登录后状态显示「在线」
+- [ ] 「我的」→ 设备列表里出现第二台设备:**Windows 桌面端**(引擎的独立设备号)
+- [ ] 「服务」页能看到自己的服务(来源标「我的」)
+- [ ] 配对并启动后状态变「运行中 · online」
+- [ ] 映射行出现真实端口;点「打开」用系统浏览器打开对应服务
+- [ ] 再次启动 exe:引擎状态文件仍在 `%APPDATA%\imtree\engine.json`(不用重新配对)
+
+## 3. 失败诊断(按现象查)
+
+| 现象 | 最可能原因 | 下一步 |
+|---|---|---|
+| 窗口白屏 | 资源路径写成了绝对路径(应 `VITE_BASE=./`)或 WebView2 缺失 | 用 `scripts/desktop-build.sh` 重新构建;检查 `frontend/dist/index.html` 里是 `./assets/...` |
+| 界面在,但一直「离线」 | 后端 `allowed_origins` 没放行 `http://wails.localhost` | 改 config 后重启后端;看后端日志里 Origin 拒绝 |
+| 起引擎立即 `auth_failed` | 口令过期/已用过;或设备号冲突 | 网页重发口令;删 `%APPDATA%\imtree\engine.json` 重试 |
+| TLS 握手失败 | 证书模式选错(公网证书却选了自签根) | 换模式重试;自签要选**根 CA**而不是服务端证书 |
+| 映射行「未映射」 | 服务未注册 / 节点离线(`node_online=false`) | 先在节点侧注册服务;见下 |
+| 「打开」打不开 | 端口被占 / 服务本身没监听 | 换端口重起;先在本机 `curl 127.0.0.1:<port>` |
+
+## 4. 引擎侧日志与状态
+
+- 状态文件:`%APPDATA%\imtree\engine.json`(设备号/私钥/refresh;删掉 = 重新配对)。
+- 窗口内调试:`wails build -platform windows/amd64 -debug` 会开 DevTools(右键 → 检查)。
+- 引擎事件:界面订阅 `engine:event`(`state` / `services` / `mapping` / `direct` / `error`),卡上会显示 `lastErr`。
+
+## 5. 本轮已做的自动化验证(不需要 Windows)
+
+- `go test ./internal/engine/`:起停幂等、重复启动被拒、参数校验、错误进状态(4 项)。
+- `bash scripts/desktop-build.sh windows/amd64`:Web(相对路径)→ 嵌入 → 交叉编译,产出 `apps/desktop/build/bin/imtree.exe`(≈12.4MB)。
+- 浏览器侧(无 `window.go`)「服务」页显示"需要桌面客户端"说明,不出现配对表单。

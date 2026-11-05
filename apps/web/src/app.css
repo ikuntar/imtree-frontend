@@ -1300,3 +1300,9 @@ time,
   cursor: not-allowed;
   text-decoration: none;
 }
+
+/* 桌面引擎卡片的端口输入(窄一点,和按钮同一行) */
+.input--port {
+  width: 130px;
+  flex: 0 0 130px;
+}

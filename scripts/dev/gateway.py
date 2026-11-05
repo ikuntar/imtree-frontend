@@ -64,9 +64,18 @@ def build() -> pathlib.Path:
 def start_gateway(bin_path: pathlib.Path) -> None:
     # 可选:把 access TTL 压短(后端 2026-10-29 起 tokens.* 配置已接线),用来实测续期
     ttl = os.environ.get("IMTREE_DEV_ACCESS_TTL", "").strip()
+    # 桌面壳(Wails)的页面来自 http://wails.localhost,不放进白名单会被 WS Origin 校验拒。
+    origins = [
+        "http://127.0.0.1:5273",
+        "http://localhost:5273",
+        "http://127.0.0.1:4173",
+        "http://wails.localhost",
+    ]
+    cfg = {"allowed_origins": origins}
     if ttl:
-        (DATA / "config.json").write_text(json.dumps({"tokens": {"access_ttl": ttl}}))
-        log(f"access_ttl = {ttl}(写进 {DATA}/config.json)")
+        cfg["tokens"] = {"access_ttl": ttl}
+    (DATA / "config.json").write_text(json.dumps(cfg, indent=2))
+    log(f"config.json: allowed_origins={len(origins)} 项" + (f" · access_ttl={ttl}" if ttl else ""))
     env = os.environ.copy()
     env.update({
         "IMTREE_DATA_DIR": str(DATA),

@@ -7,6 +7,7 @@
    * 网页永远不直连(D6),所以那行写"扫码/桌面端",不写"点击连接"。
    */
   import { app } from "./state.svelte.ts";
+  import DesktopEngine from "./DesktopEngine.svelte";
 
   const SOURCE_LABEL: Record<string, string> = {
     owner: "我的",
@@ -78,4 +79,5 @@
       {/each}
     </ul>
   {/if}
+  <DesktopEngine />
 </div>

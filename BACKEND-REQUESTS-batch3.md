@@ -214,3 +214,19 @@ python3 ../imtree-frontend/workspace/verify/diag_sender.py          # 期望修�
 python3 ../imtree-frontend/workspace/verify/probe_offline_revoke.py # 期望(方案 A/B 落地后):变更接口带回墓碑
 cd ../imtree-frontend && python3 scripts/e2e-core.py                # 前端整体(18 项,编辑一项转强断言)
 ```
+
+## 13. (待确认)`/v1/services` 的 `node_online` 与 `nodes.tunnel_status` 不一致(P3)
+
+观察(2026-11-05,后端 `e921782`):节点隧道已连上(`nodes.tunnel_status='up'`,
+`last_seen` 持续更新,节点日志打印「隧道会话就绪 services=2」),但同一时刻
+`GET /v1/services` 返回 `node_online=false`,`direct_hint` 也退化成 relay
+(按契约 LAN 只来自活表,所以这条是连带结果)。
+
+复现:
+1. `python3 scripts/dev/gateway.py start`,起 `imtree-node`(SVC_REG 两个服务);
+2. 确认 DB `nodes.tunnel_status='up'`;
+3. `GET /v1/services`(Bearer)→ 观察 `node_online`。
+
+影响:网页只显示"节点离线",但配对/授权不受影响(属主判定 `svcReg.Lookup` 仍能命中)。
+怀疑活表会话位在"网关重启后节点重连"这一路径上没有回填。请后端确认是回归还是
+我们对"活表 vs DB"的理解有误。

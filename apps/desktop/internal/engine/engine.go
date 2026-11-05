@@ -1,0 +1,182 @@
+// Package engine 是桌面壳对转发引擎的封装(不依赖 Wails,可在 Linux 上跑单测)。
+//
+// 为什么要单独一层:Wails 的 runtime 只在 GUI 进程里可用,而"起/停引擎、状态机、
+// 并发保护"这些逻辑跟 UI 无关 —— 抽出来就能用 `go test` 覆盖,不必等 Windows 真机。
+//
+// 边界(DESIGN-FRONTEND §1):引擎使用**独立 device_id 与独立 L1 会话**,与聊天会话分开;
+// 共用 refresh 会触发服务端"同 device_id 顶号 + refresh 重用"→ 全端吊销。
+package engine
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"imtree/pkg/imtreeclient"
+)
+
+// Status 是对外状态快照(不含任何凭据)。
+type Status struct {
+	Running  bool              `json:"running"`
+	Cloud    string            `json:"cloud"`
+	Mappings map[string]string `json:"mappings"` // service_id → 本地端口("0"=自动分配)
+	State    string            `json:"state"`    // 引擎最近一次上报的 state(connecting/online/offline/auth_failed)
+	LastErr  string            `json:"lastErr"`
+}
+
+// Config 是启动参数。
+type Config struct {
+	Cloud      string            // 云端 host:port(节点隧道口,默认 8445)
+	CAPEM      []byte            // 根 CA PEM(公网证书路线可用内置 ISRG Root X1)
+	L1         string            // 网页"发配对口令"拿到的一次性码
+	DeviceID   string            // 稳定设备号(宿主持久化)
+	DeviceName string            // 可读设备名
+	Mappings   map[string]string // service_id → 本地端口
+	StatePath  string            // 引擎状态文件(FileStore);空=仅内存
+}
+
+// Event 是转发给宿主的结构化事件(字段与 imtreeclient.Event 同名,便于直接映射)。
+type Event struct {
+	Kind      string `json:"kind"`
+	State     string `json:"state"`
+	ServiceID string `json:"serviceId"`
+	LocalAddr string `json:"localAddr"`
+	Reason    string `json:"reason"`
+	TS        int64  `json:"ts"`
+}
+
+// runner 是引擎的可替换内核:真实实现跑 imtreeclient.Client.Run,测试用假实现。
+// 之所以抽象出来,是为了在没有 Windows/网络的机器上也能单测状态机。
+type runner interface {
+	Run(ctx context.Context) error
+}
+
+// Manager 管理"最多一个"引擎实例。
+type Manager struct {
+	mu      sync.Mutex
+	current runner
+	cancel  context.CancelFunc
+	status  Status
+	onEvent func(Event)
+	// newRunner 可在测试里替换;返回的 runner 必须阻塞到 ctx 取消。
+	newRunner func(cfg Config, emit func(Event)) runner
+}
+
+// New 创建 Manager;onEvent 可为 nil(无宿主订阅)。
+func New(onEvent func(Event)) *Manager {
+	m := &Manager{onEvent: onEvent}
+	m.newRunner = func(cfg Config, emit func(Event)) runner {
+		c := &imtreeclient.Client{
+			CloudAddr:  cfg.Cloud,
+			CAPEM:      cfg.CAPEM,
+			L1Code:     cfg.L1,
+			DeviceID:   cfg.DeviceID,
+			DeviceName: cfg.DeviceName,
+			Mappings:   cfg.Mappings,
+			OnEvent: func(ev imtreeclient.Event) {
+				emit(Event{
+					Kind:      ev.Kind,
+					State:     ev.State,
+					ServiceID: ev.ServiceID,
+					LocalAddr: ev.LocalAddr,
+					Reason:    ev.Reason,
+					TS:        ev.TS,
+				})
+			},
+		}
+		if cfg.StatePath != "" {
+			c.Store = imtreeclient.FileStore{Path: cfg.StatePath}
+		}
+		return c
+	}
+	return m
+}
+
+// Start 启动引擎。已在运行 → 返回错误(不静默替换:替换会让旧映射端口悬空)。
+func (m *Manager) Start(cfg Config) (Status, error) {
+	if cfg.Cloud == "" {
+		return Status{}, errors.New("云端地址不能为空")
+	}
+	if cfg.L1 == "" && cfg.DeviceID == "" {
+		return Status{}, errors.New("缺少配对口令")
+	}
+	m.mu.Lock()
+	if m.current != nil {
+		m.mu.Unlock()
+		return m.Status(), errors.New("引擎已在运行:先停再起")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	// 状态先置为运行中:界面可能立刻查询,不能等第一个事件
+	m.status = Status{Running: true, Cloud: cfg.Cloud, Mappings: cfg.Mappings, State: "connecting"}
+	st := m.status
+	r := m.newRunner(cfg, m.emit)
+	m.current = r
+	m.mu.Unlock()
+
+	go func() {
+		err := r.Run(ctx)
+		m.mu.Lock()
+		if m.current == r {
+			m.current = nil
+			m.cancel = nil
+			m.status = Status{}
+		}
+		lastChanged := m.status
+		m.mu.Unlock()
+		if err != nil {
+			m.emit(Event{Kind: "error", Reason: err.Error(), TS: time.Now().UnixMilli()})
+		}
+		m.safeEmitStatus(lastChanged)
+	}()
+	return st, nil
+}
+
+// Stop 停止引擎;幂等。
+func (m *Manager) Stop() {
+	m.mu.Lock()
+	cancel := m.cancel
+	m.cancel = nil
+	m.current = nil
+	m.status = Status{}
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.safeEmitStatus(Status{})
+}
+
+// Status 返回当前状态。
+func (m *Manager) Status() Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.status
+}
+
+// emit 处理引擎事件:更新状态里的 state,再转给宿主。
+func (m *Manager) emit(ev Event) {
+	m.mu.Lock()
+	if ev.Kind == "state" && ev.State != "" {
+		m.status.State = ev.State
+		if ev.State == "auth_failed" || ev.State == "offline" {
+			m.status.LastErr = ev.Reason
+		}
+	}
+	if ev.Kind == "error" {
+		m.status.LastErr = ev.Reason
+	}
+	m.mu.Unlock()
+	if m.onEvent != nil {
+		m.onEvent(ev)
+	}
+}
+
+// safeEmitStatus 通知宿主"状态变了"(宿主自己再调 Status() 取快照;宿主 panic 不能弄死引擎)。
+func (m *Manager) safeEmitStatus(st Status) {
+	if m.onEvent == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	m.onEvent(Event{Kind: "status", State: st.State, TS: time.Now().UnixMilli()})
+}

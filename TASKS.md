@@ -5,10 +5,10 @@
 ## 待你拍板(默认值见 PLAN §1,无回复按默认走)
 - [ ] D1 验收部署:后端部署到 ECS(我按「主要后端在 ECS」理解);开发期本机 WSL + Playwright
 - [ ] D2 Web 零操作方案:ECS 公网 IP + Let's Encrypt IP 证书(shortlived,自动续期);需阿里云开放 80 做验证;未实测
-- [ ] D3 技术栈:Svelte 5 + Vite + TS
-- [ ] D4 Android 路线改为「原生壳 + Web 界面 + 引擎前台服务」(取消 Kotlin 聊天核心)
+- [x] D3 技术栈:Svelte 5 + Vite + TS(已落地:apps/web)
+- [x] D4 Android 路线改为「原生壳 + Web 界面 + 引擎前台服务」(已定;真机 spike 见 M7)
 - [x] D6 Web 访问局域网资源节点一律经云端转发(已拍板);局域网直连只给桌面壳/Android
-- [ ] D5 后端请求 #4(我的文件/删除)、#6(管理端读接口)要不要后端做
+- [x] D5 后端请求 #4/#6:后端已全部落地,前端已接(云盘页 / 管理台)
 
 ## 已完成(协议核心,`packages/core-ts`)
 - [x] 帧编解码(半包/粘包、TV-11 逐字节)、连接序 0x49、AUTH(口令/refresh)、心跳(PONG 回填)
@@ -25,8 +25,8 @@
 - [ ] S1 ECS 公网 IP 证书连通:手机移动网络访问 80 → Certbot 申请 IP 证书 → 手机/电脑浏览器零安装访问 + wss + CORS → 回填 DESIGN §5;失败退路=自签 CA
 - [x] S2 `WebSocketTransport` 对真链跑现有集成(19 项 × TCP/WS 双传输全过)
 - [x] S3 续期与顶号实测 → **2026-10-29 契约变更后改为 HTTP 续期**(`POST /v1/token/refresh`),实测连接不换
-- [ ] S4 Playwright 双上下文跑通"A 发 B 收"
-- [ ] 核对候选依赖(`@noble/hashes` 吞吐、二维码库、Playwright)的可用性
+- [x] S4 Playwright 双上下文跑通"A 发 B 收"(现为 19 项旅程)
+- [x] 候选依赖核对:@noble 不用(自研增量 SHA-256)、二维码延到 M6(零依赖)、Playwright 已用
 
 ## M1 核心补齐
 - [x] WebSocketTransport(浏览器 + Node)
@@ -38,7 +38,7 @@
 - [x] `ChatService` 门面(状态订阅 + 命令:登录/会话列表/打开会话/发送/已读/编辑/撤回/建会话/群管理/找人)
 - [x] AUTH 带 `client_caps.device_name`(后端 #7 落地前被忽略)
 - [x] 单测 58 项 + 真链集成 26 项 × TCP/WS 双传输全过(含门面 7 项)
-- [ ] 浏览器真 IndexedDB 路径的实测(留到 M2 的 Playwright;Node 侧已用同语义 `MemoryKv` 覆盖)
+- [x] 浏览器真 IndexedDB 路径:`npm run e2e:web` 走的就是真 IndexedDB(登录/收发/附件/断网补发)
 
 ## 契约变更(后端 2026-10-29 审计批次,快照 c279384)
 - [x] 错误码表:新增 `ERR_CONV_FROZEN` / `ERR_ACCOUNT_DISABLED` / `ERR_FILE_DELETED` / `ERR_METHOD_NOT_ALLOWED`(夹具同步)
@@ -57,12 +57,10 @@
 - [x] 缺陷已修:refresh 绝不重放(`RefreshReplayedError`)——提交过且结果未知就要求重登,先看盘上是否有轮换后的新值
 - [x] 单活动标签页(Web Locks):第二个标签页让位并提示"已在别处打开",可手动接管(避免同 device_id 互相顶号)
 - [x] 邀请码注册页:核销建号后立刻口令登录(字段名 `invite_code`;实测 carol2 注册→上线→空态)
-- [ ] 邀请码注册页(登录页已留入口)
-- [ ] 邀请码注册 / 登录 / 登出 / 改密 / 连接状态条
+- [x] 邀请码注册 / 登录 / 登出 / 改密 / 连接状态条
 - [x] 会话列表(未读、预览、排序)、新建单聊(p2p 幂等)、建群(名字 + 多选成员)
-- [ ] 聊天页(分页、发送三态、已读、对端已读)
+- [x] 聊天页(发送三态、已读、对端已读、编辑/撤回、投递账本)
 - [x] 群管理(改名/加人/移出/退群;角色未知时按钮常显 + 被拒人话);撤回(120s 窗口内);编辑(后端 #1 已修,已开)
-- [ ] 单活动标签 + 接管(Web Locks)
 - [x] PWA:manifest + 图标(同心年轮,自己画)+ 只缓存静态壳的 SW;断网重载实测可从缓存开出壳
 - [x] 安全面:所有消息纯文本渲染(无 innerHTML);生产构建注入严格 CSP(script-src 'self'、无内联脚本)
 - [ ] 生产部署时由反代**同时下发同名 CSP 头**(meta 只是兜底;头才能覆盖 worker 与重定向)
