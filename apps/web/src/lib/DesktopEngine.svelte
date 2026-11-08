@@ -158,7 +158,7 @@
       </div>
     {:else}
       <div class="acct__form">
-        <input class="input" bind:value={cloud} placeholder="云端隧道地址 host:8445" aria-label="云端地址" />
+        <input class="input" bind:value={cloud} placeholder="云端帧地址 host:8444" aria-label="云端地址" />
         <div class="seg">
           <button class="seg__i" class:seg__i--on={caMode === "public"} type="button" onclick={() => (caMode = "public")}>公网证书</button>
           <button class="seg__i" class:seg__i--on={caMode === "self"} type="button" onclick={() => (caMode = "self")}>自签 CA</button>

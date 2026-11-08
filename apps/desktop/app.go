@@ -109,9 +109,11 @@ func (a *App) OpenLocalMapping(port int) error {
 	return nil
 }
 
-// DefaultCloud 给界面的默认云端地址(与聊天用的 HTTPS 口同主机,端口 8445)。
+// DefaultCloud 给界面的默认云端地址:**云端帧地址 8444**(与网页用的 8443 同主机)。
+// 注意不是 8445 —— 8445 是节点 mTLS 隧道,只收持客户端证书的节点;引擎在这儿会被
+// "tls: certificate required" 拒掉(自动化测试踩到过)。
 func (a *App) DefaultCloud(httpsHost string) string {
-	return httpsHost + ":8445"
+	return httpsHost + ":8444"
 }
 
 // statePath 引擎状态文件位置(%APPDATA%\imtree\engine.json):

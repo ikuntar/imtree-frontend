@@ -114,6 +114,9 @@
 - [x] S5 spike:Wails 交叉编译 + 复用 `pkg/imtreeclient`(报告 `archive/SPIKE-S5-20261030.md`)
 - [x] 骨架入库 `apps/desktop`(main.go / app.go / go.mod / wails.json)+ `scripts/desktop-build.sh`
 - [x] 界面嵌入:`VITE_BASE=./` 相对路径 → 拷进 `apps/desktop/frontend/dist` → 编进 exe
+- [x] 自动化(不需要 Windows):`scripts/verify-desktop.sh`(产物静态验收)、
+      `npm run e2e:engine`(真链:发口令→引擎登录→映射→取内容,5/5)、
+      `internal/engine` 单测 4 项、浏览器"壳内界面契约"6 项
 - [ ] Windows 真机首跑:窗口起来、WebView 加载我们的界面、后端 `allowed_origins` 放行 Wails Origin
 - [ ] 引擎接线:配对(L1)流程、独立 device_id 持久化(Windows 凭据库)、StateStore 实现
 - [ ] 映射管理页:服务清单 → 起映射(可指定端口)→ "打开本地映射"真正可用

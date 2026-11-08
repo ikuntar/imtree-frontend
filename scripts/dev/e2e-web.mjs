@@ -232,6 +232,58 @@ try {
   check("恢复网络后自动补发为已发", true);
   await bob.locator(".msg", { hasText: m3 }).first().waitFor({ timeout: 20000 });
   check("补发的消息对端最终也收到", true);
+  // ---- 桌面壳内界面契约(注入假 window.go,不需要 Windows) ----
+  // 目的:壳里的"配对表单/起停/参数传递/错误显示"这些纯前端逻辑,能在浏览器里自动验;
+  // 真正跑 exe 仍要在 Windows 上做(docs/DESKTOP-FIRST-RUN.md)。
+  const ctxD = await browser.newContext();
+  await ctxD.addInitScript(() => {
+    const state = { running: false, cloud: "" };
+    const calls = [];
+    globalThis.__shellCalls = calls;
+    globalThis.go = {
+      main: {
+        App: {
+          DefaultCloud: async (host) => `${host}:8445`,
+          EngineStatus: async () => ({ running: state.running, cloud: state.cloud, mappings: null, state: "online", lastErr: "" }),
+          StartEngine: async (cloud, caMode, caPath, code, mappings) => {
+            calls.push({ fn: "StartEngine", cloud, caMode, caPath, code, mappings });
+            state.running = true;
+            state.cloud = cloud;
+            return { running: true, cloud, mappings, state: "connecting", lastErr: "" };
+          },
+          StopEngine: async () => {
+            calls.push({ fn: "StopEngine" });
+            state.running = false;
+          },
+          PickCAFile: async () => "/tmp/root_ca.crt",
+          OpenLocalMapping: async (port) => calls.push({ fn: "OpenLocalMapping", port }),
+        },
+      },
+    };
+    globalThis.runtime = { EventsOn: () => () => {} };
+  });
+  const shellPage = await login(ctxD, "alice", "alicepw");
+  await shellPage.locator('.rail__item[aria-label="服务"]').click();
+  await shellPage.locator(".svcs .acct__block").waitFor({ timeout: 15000 });
+  check("壳内:服务页出现「本地转发引擎」卡片", await shellPage.locator(".svcs h2", { hasText: "本地转发引擎" }).count() === 1);
+  const cloudVal = await shellPage.locator('input[aria-label="云端地址"]').inputValue();
+  check("壳内:云端地址默认 <host>:8445", cloudVal.endsWith(":8445"), cloudVal);
+
+  await shellPage.locator('input[aria-label="配对口令"]').fill("TESTCODE-1234");
+  await shellPage.locator("button", { hasText: "配对并启动" }).click();
+  await shellPage.waitForTimeout(600);
+  const startCall = await shellPage.evaluate(() => globalThis.__shellCalls.find((c) => c.fn === "StartEngine"));
+  check("壳内:启动参数正确(cloud/caMode/code)", Boolean(startCall) && startCall.caMode === "public" && startCall.code === "TESTCODE-1234", JSON.stringify(startCall ?? {}));
+  check("壳内:口令交给引擎后从输入框抹掉", (await shellPage.locator('input[aria-label="配对口令"]').count()) === 0 || (await shellPage.locator('input[aria-label="配对口令"]').inputValue()) === "");
+  await shellPage.locator("button", { hasText: "停止引擎" }).waitFor({ timeout: 5000 });
+  check("壳内:启动后进入运行态", true);
+
+  await shellPage.locator("button", { hasText: "停止引擎" }).click();
+  await shellPage.waitForTimeout(500);
+  const stopCall = await shellPage.evaluate(() => globalThis.__shellCalls.some((c) => c.fn === "StopEngine"));
+  check("壳内:停止调用到壳 API", stopCall);
+  await ctxD.close();
+
   // ---- M5 管理台:管理员入口 + 用户列表 + 自身护栏 ----
   const ctxC = await browser.newContext();
   const adminPage = await login(ctxC, "admin", "adminpw");

@@ -15,7 +15,9 @@
     "e2e": "python3 scripts/e2e-core.py",
     "web:dev": "npm --workspace @imtree/web run dev",
     "web:build": "npm --workspace @imtree/web run build",
-    "e2e:web": "node scripts/dev/e2e-web.mjs"
+    "e2e:web": "node scripts/dev/e2e-web.mjs",
+    "e2e:engine": "NODE_EXTRA_CA_CERTS=workspace/dev-data/pki/root_ca.crt node --experimental-strip-types scripts/dev/e2e-engine.ts",
+    "verify:desktop": "bash scripts/verify-desktop.sh"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

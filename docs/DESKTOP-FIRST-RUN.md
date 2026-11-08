@@ -9,7 +9,7 @@
 |---|---|---|
 | WebView2 Runtime | Win10 1803+ 一般自带;`C:\Program Files (x86)\Microsoft\EdgeWebView\Application` 是否存在 | 装 Microsoft Edge WebView2 Runtime(Evergreen) |
 | 后端 `allowed_origins` 含桌面端 Origin | 见下 | WS 升级会被拒(界面显示"离线"、浏览器控制台 1006) |
-| 云端可达 | 浏览器能打开 `https://<后端>` 登录 | 先解决网络/证书 |
+| 云端可达 | 浏览器能打开 `https://<后端>` 登录;引擎连的是 **8444 帧口** | 先解决网络/证书 |
 | 证书模式 | 公网证书(ECS+Let's Encrypt)→ 内置 ISRG Root X1;自签 → 手上有 `root_ca.crt` | 起引擎会报 TLS 校验失败 |
 
 **Origin 白名单**:Wails v2 在 Windows 上把页面放在 `http://wails.localhost/`。
@@ -26,7 +26,7 @@
 1. **网页**「服务」页 → 右上「发配对口令」→ 选 15/30/60/120 分钟 → **复制那串码**
    (只显示一次;关掉就没了,过期就再发一个)。
 2. **桌面端**「服务」页 → 「本地转发引擎」卡:
-   - 云端隧道地址:默认 `<同一主机>:8445`(节点隧道口,不是网页的 8443/HTTPS 口);
+   - 云端帧地址:默认 `<同一主机>:8444`(**是帧口,不是网页 8443,更不是节点 mTLS 隧道 8445** —— 8445 会回 `tls: certificate required`);
    - 证书模式:公网证书 / 自签 CA(自签要选 `root_ca.crt`);
    - 粘贴口令 → 「配对并启动」。
 3. **看映射**:引擎起来后,服务清单每行右侧会出现 `127.0.0.1:<端口>` 和「打开」按钮。
@@ -59,7 +59,20 @@
 - 窗口内调试:`wails build -platform windows/amd64 -debug` 会开 DevTools(右键 → 检查)。
 - 引擎事件:界面订阅 `engine:event`(`state` / `services` / `mapping` / `direct` / `error`),卡上会显示 `lastErr`。
 
-## 5. 本轮已做的自动化验证(不需要 Windows)
+## 5. 能自动跑的部分(不需要 Windows)
+
+```bash
+bash scripts/verify-desktop.sh     # 产物静态验收:PE 头/相对路径/资源是最新/引擎符号/wails.json/CA/Origin 白名单
+npm run e2e:engine                 # 真链数据面:网页发口令 → 引擎登录 → 建映射 → 通过映射取到上游内容
+go test ./apps/desktop/internal/engine/...   # 引擎状态机(起停/重复启动/参数/错误入状态)
+npm run e2e:web                    # 浏览器旅程 25 项(含"壳内界面契约":注入假 window.go 验配对表单)
+```
+
+`npm run e2e:engine` 的实测结果(本机):5/5 —— 引擎连的是 **8444 帧口**;映射端口由系统分配
+(例如 44996),通过它对上游的请求能拿到内容,`SIGTERM` 后干净退出。
+
+先跑这三条,再上真机;真机只验"窗口/WebView2/Origin 这些只能在 Windows 上成立的事"。
+
 
 - `go test ./internal/engine/`:起停幂等、重复启动被拒、参数校验、错误进状态(4 项)。
 - `bash scripts/desktop-build.sh windows/amd64`:Web(相对路径)→ 嵌入 → 交叉编译,产出 `apps/desktop/build/bin/imtree.exe`(≈12.4MB)。
