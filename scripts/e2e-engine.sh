@@ -40,8 +40,11 @@ if [ ! -x /tmp/engine-smoke ]; then
 fi
 
 # ---------------------------------------------------------------- 2) 节点(每次重启,保证状态干净)
+# 必须等旧节点真的退出:它处于退避重连时会等到下一次尝试才响应 SIGTERM(最长 1 分钟),
+# 新旧两个同 node-id 抢会话会让"就绪"日志骗人,测试随机失败/挂住。
 pkill -x imtree-node >/dev/null 2>&1 || true
-sleep 0.5
+for _ in $(seq 1 20); do pgrep -x imtree-node >/dev/null || break; sleep 0.25; done
+if pgrep -x imtree-node >/dev/null; then pkill -9 -x imtree-node; sleep 0.5; fi
 if [ ! -x /tmp/imtree-node ]; then
   log "编译 imtree-node"
   ( cd "$HOME/project/imtree" && GOPROXY=goproxy.cn,direct GOTOOLCHAIN=auto \
@@ -72,4 +75,4 @@ log "节点隧道就绪"
 # ---------------------------------------------------------------- 3) 测试本身
 log "跑引擎数据面用例"
 NODE_EXTRA_CA_CERTS="$ROOT/workspace/dev-data/pki/root_ca.crt" \
-  node --experimental-strip-types scripts/dev/e2e-engine.ts
+  timeout 120 node --experimental-strip-types scripts/dev/e2e-engine.ts

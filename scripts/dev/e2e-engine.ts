@@ -83,9 +83,14 @@ check("服务映射建立(mapping 事件带本地地址)", Boolean(mapped), mapp
 
 // 3) 通过映射真的取到内容
 if (mapped) {
-  const res = await fetch(`http://${mapped}/`);
-  const body = await res.text();
-  check("通过本地映射取到上游内容", res.ok && body.includes(MARKER), `${res.status} ${body.slice(0, 32)}`);
+  // 必须带超时:映射"看起来建立"但隧道半死时,fetch 会无限挂住(实测挂过 >7 分钟)
+  try {
+    const res = await fetch(`http://${mapped}/`, { signal: AbortSignal.timeout(8000) });
+    const body = await res.text();
+    check("通过本地映射取到上游内容", res.ok && body.includes(MARKER), `${res.status} ${body.slice(0, 32)}`);
+  } catch (e) {
+    check("通过本地映射取到上游内容", false, `请求失败:${(e as Error).message}(疑似节点隧道断开,见 batch3 #14)`);
+  }
 } else {
   check("通过本地映射取到上游内容", false, "没有映射地址,跳过");
 }
