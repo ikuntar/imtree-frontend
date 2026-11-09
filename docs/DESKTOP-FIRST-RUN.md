@@ -62,13 +62,15 @@
 ## 5. 能自动跑的部分(不需要 Windows)
 
 ```bash
+bash scripts/e2e-engine.sh         # 一条命令自举环境(网关/节点/假上游)+ 跑数据面 5 项
 bash scripts/verify-desktop.sh     # 产物静态验收:PE 头/相对路径/资源是最新/引擎符号/wails.json/CA/Origin 白名单
 npm run e2e:engine                 # 真链数据面:网页发口令 → 引擎登录 → 建映射 → 通过映射取到上游内容
 go test ./apps/desktop/internal/engine/...   # 引擎状态机(起停/重复启动/参数/错误入状态)
 npm run e2e:web                    # 浏览器旅程 25 项(含"壳内界面契约":注入假 window.go 验配对表单)
 ```
 
-`npm run e2e:engine` 的实测结果(本机):5/5 —— 引擎连的是 **8444 帧口**;映射端口由系统分配
+`npm run e2e:engine`(= `bash scripts/e2e-engine.sh`)会自己起网关、编并重启节点、
+起假上游,所以不需要手工准备进程;实测连续 3 轮 5/5 —— 引擎连的是 **8444 帧口**;映射端口由系统分配
 (例如 44996),通过它对上游的请求能拿到内容,`SIGTERM` 后干净退出。
 
 先跑这三条,再上真机;真机只验"窗口/WebView2/Origin 这些只能在 Windows 上成立的事"。

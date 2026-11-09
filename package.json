@@ -16,7 +16,7 @@
     "web:dev": "npm --workspace @imtree/web run dev",
     "web:build": "npm --workspace @imtree/web run build",
     "e2e:web": "node scripts/dev/e2e-web.mjs",
-    "e2e:engine": "NODE_EXTRA_CA_CERTS=workspace/dev-data/pki/root_ca.crt node --experimental-strip-types scripts/dev/e2e-engine.ts",
+    "e2e:engine": "bash scripts/e2e-engine.sh",
     "verify:desktop": "bash scripts/verify-desktop.sh"
   },
   "devDependencies": {
