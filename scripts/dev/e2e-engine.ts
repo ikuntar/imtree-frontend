@@ -59,8 +59,25 @@ const svc = await ChatService.open({
   deviceId: "e2e-engine-web",
   kv: new MemoryKv(),
 });
-await svc.login("alice", "alicepw");
-const { code, expiresAt } = await svc.issuePairCode(900);
+let code = "";
+let expiresAt = 0;
+try {
+  await svc.login("alice", "alicepw");
+  const r = await svc.issuePairCode(900);
+  code = r.code;
+  expiresAt = r.expiresAt;
+} catch (e) {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/ERR_RATE_LIMITED|429|超配额/.test(msg)) {
+    console.error(
+      `\n[跳过] 登录被限速(10 次/小时/IP):${msg}\n` +
+      `  处置:python3 scripts/dev/gateway.py stop && python3 scripts/dev/gateway.py start` +
+      `(限速是纯内存的,重启即清),或隔一小时再跑。这不是后端故障。`,
+    );
+    process.exit(2);
+  }
+  throw e;
+}
 check("网页侧签发一次性口令", code.length >= 8, `到期 ${new Date(expiresAt * 1000).toISOString()}`);
 
 // 2) 起引擎(与壳里同一份代码路径:apps/desktop/internal/engine)
@@ -70,17 +87,20 @@ const child = spawn(SMOKE, [
   "-code", code,
   "-map", "node-dev:webdav=0",
   "-state", `/tmp/imtree-engine-e2e-${Date.now()}.json`,
-  "-seconds", "40",
+  // 引擎要活得比压测长:写死 40s 会让 600s 压测从第 40 秒起必然失败(踩过)
+  "-seconds", String(Math.max(150, stressSecs + 60)),
 ], { stdio: ["ignore", "pipe", "inherit"] });
 
 let mapped: string | null = null;
 let sawOnline = false;
+let sawDirect = false;
 const rl = createInterface({ input: child.stdout! });
 rl.on("line", (line) => {
   try {
     const ev = JSON.parse(line);
     if (ev.kind === "state" && ev.state === "online") sawOnline = true;
     if (ev.kind === "mapping" && ev.serviceId === "node-dev:webdav" && ev.localAddr) mapped = ev.localAddr;
+    if (ev.kind === "direct" && ev.serviceId === "node-dev:webdav") sawDirect = true;
   } catch {
     /* 非 JSON 行忽略 */
   }
@@ -89,6 +109,8 @@ rl.on("line", (line) => {
 for (let i = 0; i < 300 && (!mapped || !sawOnline); i++) await sleep(100);
 check("引擎登录成功(state=online)", sawOnline);
 check("服务映射建立(mapping 事件带本地地址)", Boolean(mapped), mapped ?? "无");
+// 直传短路会让"杀节点"变成无效实验:必须确认走的是云端中继
+check("映射走云端中继(未命中局域网直传)", !sawDirect, sawDirect ? "命中了 direct 直传,请去掉 IMTREE_SVC_LAN_MAP" : "relay");
 
 // 3) 通过映射真的取到内容
 async function hit(addr: string): Promise<{ ok: boolean; detail: string }> {
@@ -130,6 +152,7 @@ if (!mapped) {
     const r = await hit(mapped);
     if (!r.ok) {
       fails++;
+      console.log(`  ! 第 ${n} 次失败:${r.detail}`);
       if (!firstFail) {
         firstFailAt = Math.round((Date.now() - (deadline - stressSecs * 1000)) / 1000);
         firstFail = `${firstFailAt}s 起:${r.detail}`;

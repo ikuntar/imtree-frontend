@@ -16,8 +16,12 @@
     share_acl: "共享目录",
   };
 
+  // 每 8 秒重取一次:节点上下线不用刷新页面就能跟上(修复后 node_online 已是权威)
   $effect(() => {
-    if (!app.demo && app.screen === "services") void app.loadServices();
+    if (app.demo || app.screen !== "services") return;
+    void app.loadServices();
+    const t = setInterval(() => void app.loadServices(), 8000);
+    return () => clearInterval(t);
   });
 
   function share(s: { serviceId: string; name: string }): void {

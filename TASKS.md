@@ -117,8 +117,11 @@
 - [x] 自动化(不需要 Windows):`scripts/verify-desktop.sh`(产物静态验收)、
       `npm run e2e:engine`(真链:发口令→引擎登录→映射→取内容,5/5)、
       `internal/engine` 单测 4 项、浏览器"壳内界面契约"6 项
-- [x] 压测模式 `npm run e2e:engine:stress`:每秒建流,稳定复现后端 #14(40s 必现),
-      作为修好后的验收线(0 失败 / 0 次 ERR_BAD_FRAME / 重连后映射自动恢复)
+- [x] 压测模式 `npm run e2e:engine:stress`:修了自伤(`-seconds 40` 写死、LAN 直传短路不算中继),
+      并加断言"必须走 relay";后端 `55bb441/3c9a15b` 修复后:600s 全成、0 次 ERR_BAD_FRAME、
+      强杀节点后映射自愈(失败窗口 ≈8s,引擎不重启)
+- [x] 服务页在线状态每 8 秒重算(节点上下线不刷新页面也能跟上)
+- [x] 连接抖动去毛刺:offline 未满 15 秒按"重连中"显示,不闪红、不清列表
 - [ ] Windows 真机首跑:窗口起来、WebView 加载我们的界面、后端 `allowed_origins` 放行 Wails Origin
 - [ ] 引擎接线:配对(L1)流程、独立 device_id 持久化(Windows 凭据库)、StateStore 实现
 - [ ] 映射管理页:服务清单 → 起映射(可指定端口)→ "打开本地映射"真正可用

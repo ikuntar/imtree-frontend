@@ -243,7 +243,7 @@ try {
     globalThis.go = {
       main: {
         App: {
-          DefaultCloud: async (host) => `${host}:8445`,
+          DefaultCloud: async (host) => `${host}:8444`,
           EngineStatus: async () => ({ running: state.running, cloud: state.cloud, mappings: null, state: "online", lastErr: "" }),
           StartEngine: async (cloud, caMode, caPath, code, mappings) => {
             calls.push({ fn: "StartEngine", cloud, caMode, caPath, code, mappings });
@@ -267,7 +267,7 @@ try {
   await shellPage.locator(".svcs .acct__block").waitFor({ timeout: 15000 });
   check("壳内:服务页出现「本地转发引擎」卡片", await shellPage.locator(".svcs h2", { hasText: "本地转发引擎" }).count() === 1);
   const cloudVal = await shellPage.locator('input[aria-label="云端地址"]').inputValue();
-  check("壳内:云端地址默认 <host>:8445", cloudVal.endsWith(":8445"), cloudVal);
+  check("壳内:云端地址默认 <host>:8444(帧口,不是节点 8445)", cloudVal.endsWith(":8444"), cloudVal);
 
   await shellPage.locator('input[aria-label="配对口令"]').fill("TESTCODE-1234");
   await shellPage.locator("button", { hasText: "配对并启动" }).click();

@@ -50,7 +50,10 @@ if [ ! -x /tmp/imtree-node ]; then
   ( cd "$HOME/project/imtree" && GOPROXY=goproxy.cn,direct GOTOOLCHAIN=auto \
       go build -o /tmp/imtree-node ./cmd/imtree-node ) || { echo "编译节点失败" >&2; exit 1; }
 fi
-log "启动节点(node-dev,webdav→127.0.0.1:8081)"
+# 不设 IMTREE_SVC_LAN_MAP:让服务只走 **云端中继**(direct_hint=relay)。
+# 设了 LAN 的话引擎会走直传短路,直接连 127.0.0.1:8081,根本不经过节点隧道 ——
+# 那样"杀节点"也不会断,等于没测到中继路径(踩过:一度以为自己测的是中继)。
+log "启动节点(node-dev,webdav→127.0.0.1:8081,relay)"
 : > /tmp/imtree-node.log
 ( cd "$HOME/project/imtree" && \
   IMTREE_CLOUD_ADDR=127.0.0.1:8445 \
@@ -58,7 +61,6 @@ log "启动节点(node-dev,webdav→127.0.0.1:8081)"
   IMTREE_NODE_ID=node-dev \
   IMTREE_NODE_USER=alice IMTREE_NODE_PASS=alicepw \
   IMTREE_SVC_MAP="node-dev:webdav=127.0.0.1:8081,node-dev:ssh=127.0.0.1:22" \
-  IMTREE_SVC_LAN_MAP="node-dev:webdav=127.0.0.1:8081" \
   IMTREE_NODE_CERT="$ROOT/workspace/dev-data/pki/node-dev.crt" \
   IMTREE_NODE_KEY="$ROOT/workspace/dev-data/pki/node-dev.key" \
   setsid /tmp/imtree-node >>/tmp/imtree-node.log 2>&1 & )

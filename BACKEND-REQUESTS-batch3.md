@@ -215,7 +215,7 @@ python3 ../imtree-frontend/workspace/verify/probe_offline_revoke.py # 期望(方
 cd ../imtree-frontend && python3 scripts/e2e-core.py                # 前端整体(18 项,编辑一项转强断言)
 ```
 
-## 13. (待确认)`/v1/services` 的 `node_online` 与 `nodes.tunnel_status` 不一致(P3)
+## 13. `node_online` 与 `nodes.tunnel_status` 不一致(**已修:后端 55bb441**,根因见 #14)
 
 观察(2026-11-05,后端 `e921782`):节点隧道已连上(`nodes.tunnel_status='up'`,
 `last_seen` 持续更新,节点日志打印「隧道会话就绪 services=2」),但同一时刻
@@ -231,7 +231,7 @@ cd ../imtree-frontend && python3 scripts/e2e-core.py                # 前端整�
 怀疑活表会话位在"网关重启后节点重连"这一路径上没有回填。请后端确认是回归还是
 我们对"活表 vs DB"的理解有误。
 
-## 14. 节点隧道偶发 `ERR_BAD_FRAME`(长度前缀截断)整条隧道断开(P2)
+## 14. 节点隧道约 45 秒被 `ERR_BAD_FRAME` 断开 + 重连后映射失效(**已修:后端 55bb441**)
 
 现象(2026-11-05,后端 `e921782`,本机 8445):节点稳定运行时,客户端(引擎)刚建起一条
 映射流,**节点侧**立刻收到 `ERR_BAD_FRAME frame: 非法帧(断连重连): 长度前缀截断`,
@@ -282,3 +282,31 @@ FAIL  压测期间节点隧道没有 ERR_BAD_FRAME  新增 1 次
 
 验收线(后端修好后应当成立):`npm run e2e:engine:stress` 全程 0 失败、`ERR_BAD_FRAME` 新增 0 次,
 且隧道即使重连,既有映射也能自动恢复。
+
+### #13/#14 结论与更正(2026-11-12,后端 `55bb441` / `3c9a15b`)
+
+**真实根因(后端给的,已接受)**:
+1. **两端都不回 PONG** —— 服务端心跳 15s×3 判失联;节点帧循环把 PING 落到 `default` 忽略,
+   `pkg/imtreeclient` 读循环同样忽略。于是约 45 秒必被判定失联。
+2. **旧会话清理按 nodeID 全删** —— 重连后新会话刚登记的条目被一起删掉,所以映射"看起来在、
+   访问即 reset",`node_online` 也被误置。
+
+**我(前端)在早先交接文档里写的怀疑是错的**:我猜 `internal/noded/core_auth.go` 的两处
+`frame.WriteFrame(ctrl, …)` 绕过了 `sendFrame` 的写锁、造成半帧交错。后端复核:AUTH 与 SVC_REG
+在帧循环启动前严格线性执行,不存在并发写。已在前端文档里更正,避免后人照着改错地方。
+
+**而且我最初的"40 秒必现"证据本身也是假的,两处自伤**:
+1. `engine-smoke` 被写死 `-seconds 40` —— 第 40 秒起引擎自己退出,请求当然全失败;
+2. 测试环境给服务设了 `IMTREE_SVC_LAN_MAP`,引擎走的是**局域网直传短路**(直接连 127.0.0.1:8081),
+   **根本没经过节点隧道** —— 所以"杀节点不断"那几次实验其实什么都没测到。
+
+修正后(去掉 LAN 提示 → `direct_hint=relay`,引擎存活时间跟随压测时长)才真正测到中继路径:
+- 70s 压测中途 `kill -9` 节点:第 6–13 次(fetch 失败窗口 ≈8s)失败,节点回来后**继续访问即恢复,
+  引擎未重启**(中继自愈成立);
+- 600s 压测(无干扰):600 次全成、`ERR_BAD_FRAME` 新增 0 次。
+
+教训两条:**"约 45 秒周期断链"先查心跳(PING/PONG)**;**测中继必须先确认没走 LAN 直传短路**,
+否则杀节点/断链实验全部无效。
+
+**修复后的验收(前端跑)**:`STRESS_SECONDS=600 npm run e2e:engine:stress`
+—— 600 次建流 0 失败、`ERR_BAD_FRAME` 新增 0 次;另需人工强杀节点验证映射自愈。

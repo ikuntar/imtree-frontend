@@ -79,11 +79,11 @@
   }
 
   const connectionLabel = $derived(
-    app.connection === "online"
+    app.connectionShown === "online"
       ? "在线"
-      : app.connection === "connecting"
+      : app.connectionShown === "connecting"
         ? "连接中"
-        : app.connection === "relogin"
+        : app.connectionShown === "relogin"
           ? "需要重新登录"
           : "离线 · 自动重连",
   );
@@ -101,7 +101,7 @@
     {#if conv?.kind === "grp" && conv?.myRole === "owner"}
       <button class="btn btn--quiet btn--sm" type="button" onclick={() => (app.dialog = "group")}>群管理</button>
     {/if}
-    <span class="status" class:status--offline={app.connection === "offline"} class:status--error={app.connection === "relogin"}>
+    <span class="status" class:status--offline={app.connectionShown === "offline"} class:status--error={app.connectionShown === "relogin"}>
       <span class="status__dot"></span>
       {connectionLabel}
     </span>

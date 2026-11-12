@@ -61,6 +61,9 @@ class AppState {
   demo = $state(true);
   screen = $state<Screen>("chats");
   connection = $state<Connection>("offline");
+  /** 进入 offline 的时刻:短暂抖动(引擎/WS 1 秒级重连)不该被渲染成"连接已断开"。 */
+  offlineAt = $state<number | null>(null);
+  private offlineTicker: ReturnType<typeof setInterval> | null = null;
   convs = $state<UiConv[]>([]);
   activeId = $state<string | null>(null);
   meName = $state("我");
@@ -262,6 +265,36 @@ class AppState {
     void svc.start().catch(() => {});
   }
 
+  /** 记录 offline 起点;恢复时清掉。抖动期内界面按"重连中"显示。 */
+  private markOffline(nowOffline: boolean): void {
+    if (!nowOffline) {
+      this.offlineAt = null;
+      if (this.offlineTicker) {
+        clearInterval(this.offlineTicker);
+        this.offlineTicker = null;
+      }
+      return;
+    }
+    if (this.offlineAt === null) this.offlineAt = Date.now();
+    if (!this.offlineTicker) {
+      // 每 2 秒戳一下,让"离线已持续 N 秒"的派生值能自己翻面(不然要等下一次事件)
+      this.offlineTicker = setInterval(() => {
+        this.offlineTick = (this.offlineTick + 1) % 1_000_000;
+      }, 2000);
+    }
+  }
+
+  /** 用于触发派生的计数器(内容无意义,只为让 offlineTick 的读者重新求值)。 */
+  offlineTick = $state(0);
+
+  /** 界面该显示的连接态:offline 未满 15 秒当作 connecting(抖动),避免闪红。 */
+  get connectionShown(): Connection {
+    if (this.connection !== "offline") return this.connection;
+    void this.offlineTick;
+    if (this.offlineAt === null) return "offline";
+    return Date.now() - this.offlineAt < 15_000 ? "connecting" : "offline";
+  }
+
   get needLogin(): boolean {
     return this.connection === "relogin";
   }
@@ -271,6 +304,7 @@ class AppState {
     if (ev.kind === "state") {
       this.connection =
         ev.state === "online" ? "online" : ev.state === "auth_failed" ? "relogin" : ev.state === "connecting" ? "connecting" : "offline";
+      this.markOffline(this.connection === "offline");
       // 冷启动(缓存凭证直接续上)不会走 login(),角色要在这里补取一次,
       // 否则管理员刷新页面后"管理"入口凭空消失(实测踩到)。
       if (ev.state === "online" && this.svc) {
