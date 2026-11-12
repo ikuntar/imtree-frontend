@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	_ "embed"
+	"io/fs"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"imtreefrontend/desktop/internal/engine"
+	"imtreefrontend/desktop/internal/proxy"
 )
 
 // 公网证书路线(ECS + Let's Encrypt IP 证书)的根:ISRG Root X1(公开根,不是秘密)。
@@ -25,6 +28,10 @@ var isrgRootPEM []byte
 type App struct {
 	ctx context.Context
 	mgr *engine.Manager
+	// 本地回环反代:界面只连 http://127.0.0.1:<port>,TLS 由 Go 用 pin 的根 CA 处理
+	// (Windows 的证书库不收自签根,直连必失败,而且不能要求用户装证书)
+	proxyURL string
+	proxySrv *proxy.Server
 }
 
 // EngineStatus 是给界面看的状态快照(不含凭据)。字段名与 internal/engine.Status 一致。
@@ -51,6 +58,63 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) shutdown(_ context.Context) {
 	a.mgr.Stop()
+	a.StopProxy()
+}
+
+// StartProxy 起本地回环反代,返回给界面用的基地址(http://127.0.0.1:<port>)。
+//
+// 这一步代替了"让用户把自签根装进系统证书库":壳自己持有根 CA(与引擎同一套信任),
+// 由 Go 侧完成 TLS,WebView 只走明文回环。同一后端重复调用会复用已有实例。
+func (a *App) StartProxy(backend, caMode, caPath string) (string, error) {
+	caPEM, err := a.resolveCA(caMode, caPath)
+	if err != nil {
+		return "", err
+	}
+	if a.proxySrv != nil && a.proxyURL != "" {
+		return a.proxyURL, nil
+	}
+	// 把嵌入的界面一起交给反代:页面与接口同源,绕开 CORS/PNA/证书三件事
+	sub, err := fs.Sub(assets, "frontend/dist")
+	if err != nil {
+		return "", err
+	}
+	p, err := proxy.Start(sub, backend, caPEM)
+	if err != nil {
+		return "", err
+	}
+	a.proxySrv = p
+	a.proxyURL = p.URL
+	return p.URL, nil
+}
+
+// StopProxy 停止反代(幂等)。
+func (a *App) StopProxy() {
+	if a.proxySrv != nil {
+		a.proxySrv.Close()
+		a.proxySrv = nil
+		a.proxyURL = ""
+	}
+}
+
+// resolveCA 统一的证书来源:public=内置 ISRG Root X1;self=用户选的 PEM,
+// 没选就用 %APPDATA%\imtree\root_ca.crt(方便自动化放好文件)。
+func (a *App) resolveCA(caMode, caPath string) ([]byte, error) {
+	switch caMode {
+	case "", "public":
+		return isrgRootPEM, nil
+	case "self":
+		path := caPath
+		if strings.TrimSpace(path) == "" {
+			path = filepath.Join(filepath.Dir(statePath()), "root_ca.crt")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.New("读不到根 CA 文件(自签路线需要在配对时选 root_ca.crt): " + err.Error())
+		}
+		return b, nil
+	default:
+		return nil, errors.New("未知的证书模式: " + caMode)
+	}
 }
 
 // EngineStatus 返回当前引擎状态。
@@ -64,18 +128,9 @@ func (a *App) EngineStatus() EngineStatus { return a.mgr.Status() }
 // code:    网页"发配对口令"拿到的明文(一次性);
 // mappings: service_id → 本地端口("0" 或空 = 自动分配)。
 func (a *App) StartEngine(cloud, caMode, caPath, code string, mappings map[string]string) (EngineStatus, error) {
-	var caPEM []byte
-	switch caMode {
-	case "", "public":
-		caPEM = isrgRootPEM
-	case "self":
-		b, err := os.ReadFile(caPath)
-		if err != nil {
-			return a.mgr.Status(), errors.New("读不到根 CA 文件: " + err.Error())
-		}
-		caPEM = b
-	default:
-		return a.mgr.Status(), errors.New("未知的证书模式: " + caMode)
+	caPEM, err := a.resolveCA(caMode, caPath)
+	if err != nil {
+		return a.mgr.Status(), err
 	}
 	return a.mgr.Start(engine.Config{
 		Cloud:      cloud,

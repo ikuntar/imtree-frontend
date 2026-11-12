@@ -122,7 +122,10 @@
       强杀节点后映射自愈(失败窗口 ≈8s,引擎不重启)
 - [x] 服务页在线状态每 8 秒重算(节点上下线不刷新页面也能跟上)
 - [x] 连接抖动去毛刺:offline 未满 15 秒按"重连中"显示,不闪红、不清列表
-- [ ] Windows 真机首跑:窗口起来、WebView 加载我们的界面、后端 `allowed_origins` 放行 Wails Origin
+- [x] Windows 真机首跑(2026-11-12,自动化):窗口起来、加载我们的界面、**免证书**登录成功、
+      真实会话与历史消息可见、从 Windows 发出的消息落库(seq=70)。做法=壳内 Go 本地反代
+      (WebView 只连 127.0.0.1),`docs/DESKTOP-WINDOWS-AUTOMATION.md` 有全过程与脚本
+- [ ] 反代对 WS 升级路径补日志(hijack 分支没落日志,排障看不到)
 - [ ] 引擎接线:配对(L1)流程、独立 device_id 持久化(Windows 凭据库)、StateStore 实现
 - [ ] 映射管理页:服务清单 → 起映射(可指定端口)→ "打开本地映射"真正可用
 - [ ] `Platform` 接口 Windows 实现:托盘、开机自启(默认关)、装根 CA、`net use` 挂载与回退

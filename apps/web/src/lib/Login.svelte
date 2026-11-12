@@ -11,6 +11,12 @@
   let username = $state("");
   let password = $state("");
   let invite = $state("");
+  // 桌面壳:界面不直连后端(Windows 证书库不收自签根),而是让壳起一个本地回环反代,
+  // TLS 由 Go 用 pin 的根 CA 处理 —— 用户零操作,也不需要装任何证书。
+  type ShellApi = { StartProxy: (b: string, m: string, p: string) => Promise<string>; PickCAFile: () => Promise<string> };
+  const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
+  let caMode = $state<"public" | "self">("public");
+  let caPath = $state("");
   let busy = $state(false);
 
   /** 内部错误翻成人话(界面不把技术措辞丢给用户)。 */
@@ -34,8 +40,13 @@
     if (mode === "register" && !invite) return;
     busy = true;
     try {
-      if (mode === "register") await app.register(server.replace(/\/+$/, ""), invite, username, password);
-      else await app.login(server.replace(/\/+$/, ""), username, password);
+      let target = server.replace(/\/+$/, "");
+      if (shell) {
+        // 壳里:后端地址交给 Go 起本地反代,界面只连 127.0.0.1(证书由 Go 处理)
+        target = await shell.StartProxy(target, caMode, caPath);
+      }
+      if (mode === "register") await app.register(target, invite, username, password);
+      else await app.login(target, username, password);
     } catch {
       /* 错误已写进 app.error */
     } finally {
@@ -55,6 +66,26 @@
       <span>服务器地址</span>
       <input bind:value={server} placeholder="dev(本机联调)或 https://你的服务器:8443" autocomplete="url" required />
     </label>
+
+    {#if shell}
+      <div class="login__row">
+        <span class="frow__sub">证书</span>
+        <button class="btn btn--text" type="button" onclick={() => (caMode = "public")} aria-pressed={caMode === "public"}>
+          {caMode === "public" ? "● 公网证书" : "○ 公网证书"}
+        </button>
+        <button class="btn btn--text" type="button" onclick={() => (caMode = "self")} aria-pressed={caMode === "self"}>
+          {caMode === "self" ? "● 自签 CA" : "○ 自签 CA"}
+        </button>
+        {#if caMode === "self"}
+          <button class="btn btn--text" type="button" onclick={async () => { const p = await shell?.PickCAFile(); if (p) caPath = p; }}>
+            选择 root_ca.crt
+          </button>
+        {/if}
+      </div>
+      {#if caMode === "self"}
+        <p class="login__lede" style="font-size:12px">留空则用 %APPDATA%\imtree\root_ca.crt</p>
+      {/if}
+    {/if}
 
     {#if mode === "register"}
       <label class="field">

@@ -33,7 +33,9 @@ const CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' https: wss:",
+  // 桌面壳里界面跑在 http://wails.localhost,接口在同机回环反代(127.0.0.1:随机端口)
+  // → 必须显式放行回环的 http/ws,否则 fetch/WS 会被 CSP 拦掉(实测:请求根本没发出去)
+  "connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:*",
   "worker-src 'self'",
   "manifest-src 'self'",
   "base-uri 'none'",

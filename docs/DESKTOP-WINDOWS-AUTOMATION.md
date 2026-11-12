@@ -55,3 +55,46 @@ cp apps/desktop/build/bin/imtree.exe /mnt/c/Users/<你>/imtree-test/
 
 之后 `docs/DESKTOP-FIRST-RUN.md` 里的 8 条现象可以逐条对;第 3 步之后我就能把它们也自动化
 (坐标点击 + SendKeys + 截图核对),不需要你每次在场。
+
+
+---
+
+## 四、零证书方案已落地(2026-11-12,实测通过)
+
+壳不再让 WebView 直连后端,而是:
+
+```
+WebView(界面) ──http/ws──▶ Go 本地反代 127.0.0.1:<随机端口> ──TLS(pin 根 CA)──▶ 后端
+```
+
+- 反代在壳进程里起(`apps/desktop/internal/proxy`),只监听 127.0.0.1,**用户不需要装任何证书**;
+- TLS 由 Go 用与引擎同一套根 CA(公网 ISRG 或自签 root_ca.crt)完成;
+- 顺带把 CORS 与 Wails Origin 白名单问题一起绕掉(预检本地答、转发时剥掉 Origin)。
+
+**踩到并修掉的两个真问题**:
+1. **CSP 把请求拦在门外**:生产构建的 `connect-src 'self' https: wss:` 不允许 `http://127.0.0.1:*`,
+   表现是"页面报 ws 连接失败、反代日志一条都没有"(请求根本没发出去)。已加
+   `http://127.0.0.1:* ws://127.0.0.1:*`(仅回环)。
+2. **壳里没有服务器入口**:壳加载 `http://wails.localhost/`,拿不到 `?server=`,
+   之前直接进演示数据。现在检测 `window.go` 就直接给登录页,并显示"公网证书 / 自签 CA"选择。
+
+## 五、Windows 自动化实测结果(全自动,无需人工)
+
+从 WSL 用 PowerShell + UI Automation 驱动,一轮跑完:
+
+| 步骤 | 结果 |
+|---|---|
+| 启动 exe(`Start-Process`) | 窗口出现,标题 `imtree` |
+| UIA 找窗口 / 输入框 | 找到 3 个 Edit(服务器/用户名/口令) |
+| 填表(ValuePattern)| 服务器 `https://127.0.0.1:8443`、`alice` / `alicepw` |
+| 点"自签 CA"(无 InvokePattern → 退化为按包围盒鼠标点击)| 选中成功 |
+| 点"登录" | 进入主界面 |
+| 反代日志 | `/v1/me 200`、`/v1/convs 200`、`/v1/users 200` |
+| 界面 | 显示 2 个真实会话(bob、一号机房(夜班))与历史消息 |
+| 发消息(UIA 聚焦输入框 + SendKeys + Enter)| 后端落库 `seq=70 sender=u-alice body=win-auto-…` |
+
+脚本:`scripts/windows/auto-login.ps1`(必须存成 **UTF-8 带 BOM**,PowerShell 5 否则按 ANSI 解析中文报语法错;
+WSL 里用 `python3 -c "write_text(s, encoding='utf-8-sig')"`)。
+
+已知小缺口:反代对 **WebSocket 升级**那条路径没有落日志(`ReverseProxy` 的 hijack 分支不经过我们的
+recorder),功能正常但排障时看不到 —— 待补。
