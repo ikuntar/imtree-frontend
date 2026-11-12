@@ -90,13 +90,13 @@
       err = "先填配对口令(在网页「发配对口令」里签发)。";
       return;
     }
-    if (caMode === "self" && !caPath) {
-      err = "自签路线要先选 root_ca.crt。";
-      return;
-    }
+    // 自签路线允许不选文件:壳会退到 %APPDATA%\\imtree\\root_ca.crt(便于预置/自动化)
+    // 默认把清单里的每个服务都映射上(端口留空 = 让系统分配,即 "0"),
+    // 否则会出现"引擎起来了、但一个映射都没有"(实测踩过)。
     const mappings: Record<string, string> = {};
-    for (const [sid, port] of Object.entries(mappingPorts)) {
-      if (port.trim()) mappings[sid] = port.trim();
+    for (const s of app.services) {
+      const v = (mappingPorts[s.serviceId] ?? "").trim();
+      mappings[s.serviceId] = v || "0";
     }
     busy = true;
     try {
@@ -122,7 +122,8 @@
 
   /** 从状态里解析出某个服务实际落到的本地端口(引擎事件里是 "127.0.0.1:18080")。 */
   function localAddrOf(sid: string): string | null {
-    return localAddrs[sid] ?? null;
+    // 状态里的 addrs 由壳维护(轮询可见);本地事件缓存作为补充
+    return status?.addrs?.[sid] ?? localAddrs[sid] ?? null;
   }
 
   function localPortOf(sid: string): number | null {
@@ -165,7 +166,7 @@
         </div>
         {#if caMode === "self"}
           <button class="btn btn--quiet btn--sm" type="button" onclick={pickCA}>选择 root_ca.crt</button>
-          <span class="frow__sub">{caPath || "未选择"}</span>
+          <span class="frow__sub">{caPath || "留空则用 %APPDATA%\imtree\root_ca.crt"}</span>
         {/if}
       </div>
       <div class="acct__form">

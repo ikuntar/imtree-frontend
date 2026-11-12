@@ -23,6 +23,8 @@ type Status struct {
 	Mappings map[string]string `json:"mappings"` // service_id → 本地端口("0"=自动分配)
 	State    string            `json:"state"`    // 引擎最近一次上报的 state(connecting/online/offline/auth_failed)
 	LastErr  string            `json:"lastErr"`
+	/** service_id → 实际监听地址(来自 mapping 事件);界面轮询状态即可拿到,不依赖事件通道 */
+	Addrs map[string]string `json:"addrs"`
 }
 
 // Config 是启动参数。
@@ -109,7 +111,7 @@ func (m *Manager) Start(cfg Config) (Status, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	// 状态先置为运行中:界面可能立刻查询,不能等第一个事件
-	m.status = Status{Running: true, Cloud: cfg.Cloud, Mappings: cfg.Mappings, State: "connecting"}
+	m.status = Status{Running: true, Cloud: cfg.Cloud, Mappings: cfg.Mappings, State: "connecting", Addrs: map[string]string{}}
 	st := m.status
 	r := m.newRunner(cfg, m.emit)
 	m.current = r
@@ -162,6 +164,12 @@ func (m *Manager) emit(ev Event) {
 		if ev.State == "auth_failed" || ev.State == "offline" {
 			m.status.LastErr = ev.Reason
 		}
+	}
+	if ev.Kind == "mapping" && ev.ServiceID != "" && ev.LocalAddr != "" {
+		if m.status.Addrs == nil {
+			m.status.Addrs = map[string]string{}
+		}
+		m.status.Addrs[ev.ServiceID] = ev.LocalAddr
 	}
 	if ev.Kind == "error" {
 		m.status.LastErr = ev.Reason
