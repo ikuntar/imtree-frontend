@@ -17,7 +17,8 @@
     "web:build": "npm --workspace @imtree/web run build",
     "e2e:web": "node scripts/dev/e2e-web.mjs",
     "e2e:engine": "bash scripts/e2e-engine.sh",
-    "verify:desktop": "bash scripts/verify-desktop.sh"
+    "verify:desktop": "bash scripts/verify-desktop.sh",
+    "e2e:engine:stress": "STRESS_SECONDS=${STRESS_SECONDS:-600} bash scripts/e2e-engine.sh --stress"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

@@ -75,4 +75,4 @@ log "节点隧道就绪"
 # ---------------------------------------------------------------- 3) 测试本身
 log "跑引擎数据面用例"
 NODE_EXTRA_CA_CERTS="$ROOT/workspace/dev-data/pki/root_ca.crt" \
-  timeout 120 node --experimental-strip-types scripts/dev/e2e-engine.ts
+  timeout "$(( ${STRESS_SECONDS:-120} * 2 + 120 ))" node --experimental-strip-types scripts/dev/e2e-engine.ts "$@"

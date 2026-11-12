@@ -8,6 +8,7 @@
  * 前置:scripts/dev/gateway.py start + 一个 imtree-node(注册 node-dev:webdav)+ 本文件自起
  *       一个 127.0.0.1:8081 的假服务作为映射目标。
  * 跑法:node --experimental-strip-types scripts/dev/e2e-engine.ts
+ *       --stress [秒数]   # 压测模式:反复建流,复现/验收后端 #14(节点隧道跑久断开)
  */
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
@@ -24,6 +25,14 @@ const CLOUD = process.env.IMTREE_CLOUD ?? "127.0.0.1:8444";
 const CA = process.env.IMTREE_CA ?? "workspace/dev-data/pki/root_ca.crt";
 const SMOKE = process.env.ENGINE_SMOKE ?? "/tmp/engine-smoke";
 const MARKER = `imtree-engine-e2e-${Date.now()}`;
+const NODE_LOG = process.env.NODE_LOG ?? "/tmp/imtree-node.log";
+// 压测模式:`--stress [秒]`(默认 600 秒),反复通过映射取内容,统计失败与节点断链
+const stressArg = process.argv.includes("--stress");
+const stressSecs = (() => {
+  const i = process.argv.indexOf("--stress");
+  const n = i >= 0 ? Number(process.argv[i + 1]) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : Number(process.env.STRESS_SECONDS ?? 600);
+})();
 const results: Array<{ name: string; ok: boolean; detail?: string }> = [];
 
 function check(name: string, ok: boolean, detail = ""): void {
@@ -82,17 +91,55 @@ check("引擎登录成功(state=online)", sawOnline);
 check("服务映射建立(mapping 事件带本地地址)", Boolean(mapped), mapped ?? "无");
 
 // 3) 通过映射真的取到内容
-if (mapped) {
+async function hit(addr: string): Promise<{ ok: boolean; detail: string }> {
   // 必须带超时:映射"看起来建立"但隧道半死时,fetch 会无限挂住(实测挂过 >7 分钟)
   try {
-    const res = await fetch(`http://${mapped}/`, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(`http://${addr}/`, { signal: AbortSignal.timeout(8000) });
     const body = await res.text();
-    check("通过本地映射取到上游内容", res.ok && body.includes(MARKER), `${res.status} ${body.slice(0, 32)}`);
+    return { ok: res.ok && body.includes(MARKER), detail: `${res.status}` };
   } catch (e) {
-    check("通过本地映射取到上游内容", false, `请求失败:${(e as Error).message}(疑似节点隧道断开,见 batch3 #14)`);
+    return { ok: false, detail: (e as Error).message };
   }
-} else {
+}
+
+/** 数节点日志里出现过的 ERR_BAD_FRAME 次数(后端 #14 的证据)。 */
+function nodeBadFrames(): number {
+  try {
+    return (readFileSync(NODE_LOG, "utf8").match(/ERR_BAD_FRAME/g) ?? []).length;
+  } catch {
+    return 0;
+  }
+}
+
+if (!mapped) {
   check("通过本地映射取到上游内容", false, "没有映射地址,跳过");
+} else if (!stressArg) {
+  const r = await hit(mapped);
+  check("通过本地映射取到上游内容", r.ok, `${r.detail}(疑似节点隧道断开时见 batch3 #14)`);
+} else {
+  // 压测:每秒一次,反复建流。验收线 = 期间 0 失败、0 次节点断链。
+  const deadline = Date.now() + stressSecs * 1000;
+  let n = 0;
+  let fails = 0;
+  let firstFail = "";
+  let firstFailAt = 0;
+  const badBefore = nodeBadFrames();
+  console.log(`  … 压测 ${stressSecs}s(每秒 1 次建流;节点断链计数基线 ${badBefore})`);
+  while (Date.now() < deadline) {
+    n++;
+    const r = await hit(mapped);
+    if (!r.ok) {
+      fails++;
+      if (!firstFail) {
+        firstFailAt = Math.round((Date.now() - (deadline - stressSecs * 1000)) / 1000);
+        firstFail = `${firstFailAt}s 起:${r.detail}`;
+      }
+    }
+    await sleep(1000);
+  }
+  const badAfter = nodeBadFrames();
+  check(`压测 ${stressSecs}s:全部请求成功(${n} 次)`, fails === 0, fails === 0 ? "" : `失败 ${fails} 次,首次 ${firstFail}`);
+  check("压测期间节点隧道没有 ERR_BAD_FRAME", badAfter === badBefore, `新增 ${badAfter - badBefore} 次`);
 }
 
 child.kill("SIGTERM");
