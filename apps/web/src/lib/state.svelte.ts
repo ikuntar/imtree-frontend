@@ -113,6 +113,8 @@ class AppState {
   devices = $state<Array<{ id: string; ua: string; lastSeen: number; current: boolean }>>([]);
   /** 刚签发的配对口令(明文只留内存,关掉对话框即清)。 */
   pair = $state<{ code: string; expiresAt: number } | null>(null);
+  /** 是否运行在桌面壳里(Wails 注入了 window.go)。 */
+  shellMode = $state(false);
   /** 我的角色(admin 才渲染管理台入口)。 */
   role = $state<string>("member");
   get isAdmin(): boolean {
@@ -163,10 +165,18 @@ class AppState {
 
   // ---------------------------------------------------------------- 模式装配
 
-  /** 启动:默认 demo;带 `?server=` 则连真链。 */
+  /** 启动:默认 demo;带 `?server=` 则连真链;桌面壳里没有 query → 直接给登录页(让用户填服务器)。 */
   async boot(): Promise<void> {
     const params = new URLSearchParams(location.search);
     const server = params.get("server");
+    // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
+    const inShell = Boolean((globalThis as unknown as { go?: { main?: { App?: unknown } } }).go?.main?.App);
+    this.shellMode = inShell;
+    if (!server && inShell) {
+      this.demo = false;
+      this.connection = "relogin"; // needLogin → 渲染 Login(带服务器地址输入)
+      return;
+    }
     this.demo = !server;
     if (!server) {
       this.convs = demoConvs();

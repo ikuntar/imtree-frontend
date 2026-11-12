@@ -71,16 +71,23 @@ def start_gateway(bin_path: pathlib.Path) -> None:
         "http://127.0.0.1:4173",
         "http://wails.localhost",
     ]
-    cfg = {"allowed_origins": origins}
+    cfg_path = DATA / "config.json"
+    # 合并不覆盖:允许预先在 config.json 里放 tls(外部证书)等设置
+    try:
+        cfg = json.loads(cfg_path.read_text())
+    except Exception:
+        cfg = {}
+    cfg["allowed_origins"] = origins
     if ttl:
         cfg["tokens"] = {"access_ttl": ttl}
-    (DATA / "config.json").write_text(json.dumps(cfg, indent=2))
+    cfg_path.write_text(json.dumps(cfg, indent=2))
     log(f"config.json: allowed_origins={len(origins)} 项" + (f" · access_ttl={ttl}" if ttl else ""))
     env = os.environ.copy()
     env.update({
         "IMTREE_DATA_DIR": str(DATA),
-        "IMTREE_LISTEN_ADDR": f"127.0.0.1:{HTTP_PORT}",
-        "IMTREE_FRAME_ADDR": f"127.0.0.1:{FRAME_PORT}",
+        # IMTREE_LISTEN_ALL=1:绑 0.0.0.0,让 Windows 侧(桌面壳)能连进来做真机自动化
+        "IMTREE_LISTEN_ADDR": f"{'0.0.0.0' if os.environ.get('IMTREE_LISTEN_ALL') else '127.0.0.1'}:{HTTP_PORT}",
+        "IMTREE_FRAME_ADDR": f"{'0.0.0.0' if os.environ.get('IMTREE_LISTEN_ALL') else '127.0.0.1'}:{FRAME_PORT}",
         "IMTREE_NODE_ADDR": f"127.0.0.1:{NODE_PORT}",
         # 开发期把限速放宽:界面在 Vite 代理后面,所有请求源 IP 都是 127.0.0.1,
         # 默认的按 IP 登录配额(连错 5 次冷却 15 分钟)会被反复刷新页面的重登录打穿。

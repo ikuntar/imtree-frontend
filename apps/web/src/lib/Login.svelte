@@ -3,7 +3,10 @@
   import Mark from "./Mark.svelte";
 
   const fromQuery = new URLSearchParams(location.search).get("server");
-  let server = $state(!fromQuery || fromQuery === "dev" ? "dev" : fromQuery);
+  // 壳里没有 ?server=:默认留空让用户填(本地联调一般是 https://127.0.0.1:8443)
+  let server = $state(
+    app.shellMode ? (fromQuery ?? "") : !fromQuery || fromQuery === "dev" ? "dev" : fromQuery,
+  );
   let mode = $state<"login" | "register">("login");
   let username = $state("");
   let password = $state("");
