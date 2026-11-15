@@ -329,3 +329,22 @@ GET /v1/convs/{conv_id}/attachments?before=<seq|ts>&limit=50
 
 **前端已做的兜底**:本地聚合 + 去重 + 类型/关键词过滤,并在抽屉底部注明"只统计本机已同步的历史"。
 **优先级**:P2(群文件多了才痛;不影响聊天/上传/下载主链路)。
+
+## 16. 会话侧"资源归属"缺口(想在会话里看到本会话的服务/目录)
+
+**现状(可用的部分)**:
+- 服务分享到会话:`POST /v1/grants` 的 `principal: "conv:<id>"` 已支持,属主签发、成员动态判定、退群失效。
+- 服务注册时 `bind_conv` 也生效,`/v1/services` 里 `source=conv_share`、`via=<conv_id>` —— 这条**能按会话归属**。
+- 共享目录:`/v1/shares` 已按"未绑定 or 我是该会话成员"过滤,`bind_conv` 字段直接可用。
+
+**缺口**:
+1. `source=grant` 的行,`via` 是 **grant id**,不是会话 id。别人把服务授权给我的群时,
+   客户端无法判断"这个授权是不是本会话的"(GET /v1/grants 的 `grants` 只按 `principal` 字面命中,不展开群成员)。
+2. 共享目录没有"把某个目录绑到某个会话"的写接口:只能在节点注册时带 `bind_conv`。
+
+**建议**(二选一,取小的即可):
+- A. `/v1/services` 每行补 `conv_id`(授权来自 `conv:` principal 时填 conv,否则空串);或
+- B. 加只读聚合 `GET /v1/convs/{id}/resources` → `{ services:[…], shares:[…] }`,内部按"conv_share + conv 授权 + 目录 bind_conv"求并集。
+
+**另外**:若要支持"网页上把目录挂到会话",需要写接口(如 `POST /v1/shares/{id}/bind` + 属主校验)。
+**优先级**:P2(不影响已有分享/授权/连接;影响的是会话内"一眼看到本会话资源"的体验)。
