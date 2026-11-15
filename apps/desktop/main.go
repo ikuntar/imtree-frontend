@@ -24,8 +24,11 @@ func main() {
 	app := NewApp()
 	err := wails.Run(&options.App{
 		Title:     "imtree",
-		Width:     1280,
-		Height:    860,
+		// 尺寸是 DIP:150% 缩放的 1920x1080 屏上,1280x860 会被放大成 1920x1290 物理像素,
+		// 比屏幕还高 200px(实测底部被裁)。默认最大化,窗口尺寸只作为"未最大化"时的下限。
+		WindowStartState: options.Maximised,
+		Width:     1180,
+		Height:    760,
 		MinWidth:  960,
 		MinHeight: 640,
 		AssetServer: &assetserver.Options{

@@ -33,12 +33,12 @@
     const conv = app.active;
     if (!conv) return [];
     const seen = new Set<string>();
-    const out: Array<{ att: Att; ts: number; sender: string }> = [];
+    const out: Array<{ att: Att; ts: number; senderId: string }> = [];
     for (const m of [...conv.messages].reverse()) {
       for (const a of m.attachments ?? []) {
         if (seen.has(a.file_id)) continue;
         seen.add(a.file_id);
-        out.push({ att: a as Att, ts: m.ts, sender: m.senderId.replace(/^user:/, "") });
+        out.push({ att: a as Att, ts: m.ts, senderId: m.senderId });
       }
     }
     return out;
@@ -67,6 +67,18 @@
       }
     }
   });
+
+  /** 谁发的:自己显示"我",别人去掉 u- 前缀(与消息行一致的口径)。 */
+  function who(senderId: string): string {
+    const bare = senderId.replace(/^user:/, "");
+    if (bare === app.meId) return "我";
+    return bare.replace(/^u-/, "");
+  }
+
+  /** 时间:今天的只给时分,更早的给日期(不再重复打印两个时间)。 */
+  function when(ts: number): string {
+    return new Date(ts).toDateString() === new Date().toDateString() ? clockTime(ts) : shortTime(ts);
+  }
 
   function ext(name: string): string {
     const i = name.lastIndexOf(".");
@@ -109,7 +121,7 @@
             <div class="cfiles__meta">
               <span class="cfiles__name" title={r.att.name}>{r.att.name ?? "文件"}</span>
               <span class="frow__sub">
-                {r.sender} · {shortTime(r.ts)} {clockTime(r.ts)} · {r.att.size ? fileSize(r.att.size) : ""}
+                {who(r.senderId)} · {when(r.ts)} · {r.att.size ? fileSize(r.att.size) : ""}
               </span>
             </div>
             <button class="link" type="button" onclick={() => app.saveAttachment(r.att.file_id, r.att.name ?? "file")}>下载</button>

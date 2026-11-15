@@ -127,3 +127,20 @@ recorder),功能正常但排障时看不到 —— 待补。
 
 顺带:HTTPS 口又切回后端默认的**自签 Ed25519** 证书 —— 因为 TLS 已经全部由 Go 反代完成,
 WebView 根本不碰证书,Windows 证书库支持与否不再相关。
+
+
+---
+
+## 七、窗口尺寸与 DPI 的坑(2026-11-12 实测)
+
+这台机器是 **150% 缩放**。Wails 的 `Width/Height` 是 DIP,所以 `1280x860` 会变成
+`1920x1290` 物理像素——比 1080p 的屏幕还高,窗口底部被切在屏幕外。
+
+- 症状:截图里"文件页只有名称列 / 操作列不见了",其实是**窗口宽过屏幕**,右侧被裁;
+  UIA 坐标还是物理像素,`下载` 按钮 x=2006 而屏幕只有 2560 宽,看着像"渲染丢了",实际是没显示出来。
+- 处理:`main.go` 改成 `WindowStartState: options.Maximised`(默认最大化),`1180x760` 只作为还原时的尺寸。
+- 截图:必须让 PowerShell 进程 **DPI aware**(`SetProcessDPIAware()`),再 `PrintWindow(..., PW_RENDERFULLCONTENT)`;
+  否则 `PrintWindow` 只画 DIP 大小的那块,看起来"内容被裁一半"。
+
+验证脚本:`scripts/windows/capture-window.ps1`(DPI aware 整窗截图)、
+`scripts/windows/open-conv-files.ps1`(对话 → 打开某个会话 → 点「文件 N」拉抽屉)。
