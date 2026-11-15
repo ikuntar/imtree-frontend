@@ -9,10 +9,25 @@
   import { blobUrls } from "./blobs.ts";
 
   let input: HTMLInputElement | undefined = $state();
+  let q = $state("");
+  let kind = $state<"all" | "image" | "file">("all");
+
+  /** 搜索 + 类型过滤(云端文件可能很多,列表要能收窄)。 */
+  const shown = $derived.by(() => {
+    const key = q.trim().toLowerCase();
+    return app.cloud.filter((f) => {
+      const img = f.mime.startsWith("image/");
+      if (kind === "image" && !img) return false;
+      if (kind === "file" && img) return false;
+      return !key || f.name.toLowerCase().includes(key);
+    });
+  });
   let thumbs = $state<Record<string, string | null | undefined>>({});
 
   $effect(() => {
-    if (!app.demo && app.screen === "files") void app.loadFiles();
+    // 等连接真的上线再拉:登录刚提交时壳已经渲染,这时还没有 access token,
+    // 早退一步就是"文件页一直空着/报未鉴权"(实测踩过)。上线后依赖变化会自动重跑。
+    if (!app.demo && app.screen === "files" && app.connection === "online") void app.loadFiles();
   });
 
   $effect(() => {
@@ -35,6 +50,12 @@
     if (f) await app.uploadToCloud(f);
   }
 
+  /** 占位图标显示扩展名(比首字母有信息量)。 */
+  function ext(name: string): string {
+    const i = name.lastIndexOf(".");
+    return i > 0 ? name.slice(i + 1, i + 5).toUpperCase() : "FILE";
+  }
+
   function pct(): number {
     const u = app.uploading;
     if (!u || u.total <= 0) return 0;
@@ -47,6 +68,12 @@
     <p class="files__hint">
       单文件上限 100MiB;大于这个尺寸请走共享目录(浏览器不承载流式转发)。
     </p>
+    <input class="input" bind:value={q} placeholder="搜文件名" aria-label="搜索云盘文件" style="max-width:220px" />
+    <div class="seg">
+      {#each [["all", "全部"], ["image", "图片"], ["file", "文件"]] as [id, label] (id)}
+        <button class="seg__i" class:seg__i--on={kind === id} type="button" onclick={() => (kind = id as typeof kind)}>{label}</button>
+      {/each}
+    </div>
     <button class="btn btn--sm" type="button" onclick={pick}>上传文件</button>
     <input
       bind:this={input}
@@ -77,29 +104,45 @@
     </div>
   {:else if app.cloudLoading && app.cloud.length === 0}
     <div class="empty"><h2>正在取文件列表…</h2></div>
+  {:else if app.error && app.cloud.length === 0}
+    <div class="empty">
+      <h2>没取到文件列表</h2>
+      <p>{app.error}</p>
+      <button class="btn btn--sm" type="button" onclick={() => app.loadFiles()}>重试</button>
+    </div>
   {:else if app.cloud.length === 0}
     <div class="empty">
       <h2>云盘还是空的</h2>
       <p>点右上角"上传文件",或者直接在会话里发附件。</p>
     </div>
+  {:else if shown.length === 0}
+    <div class="empty">
+      <h2>没有匹配的文件</h2>
+      <p>换个关键词,或者把筛选切回"全部"。</p>
+    </div>
   {:else}
     <ul class="flist">
-      {#each app.cloud as f (f.id)}
+      <li class="frow frow--head" aria-hidden="true">
+        <span></span>
+        <span>名称</span>
+        <span>大小</span>
+        <span>状态</span>
+        <span></span>
+      </li>
+      {#each shown as f (f.id)}
         <li class="frow">
           <div class="frow__ic" aria-hidden="true">
             {#if thumbs[f.id]}
               <img src={thumbs[f.id]!} alt="" loading="lazy" />
             {:else}
-              {(f.name[0] ?? "文").toUpperCase()}
+              {ext(f.name)}
             {/if}
           </div>
-          <div class="frow__meta">
-            <span class="frow__name">{f.name}</span>
-            <span class="frow__sub">
-              {fileSize(f.size)}
-              {#if f.status === "linked"}· 已在会话里{:else if f.status === "ready"}· 未使用{/if}
-            </span>
-          </div>
+          <span class="frow__name" title={f.name}>{f.name}</span>
+          <span class="frow__size num">{fileSize(f.size)}</span>
+          <span class="frow__state">
+            {#if f.status === "linked"}已在会话里{:else if f.status === "ready"}未使用{/if}
+          </span>
           <div class="frow__act">
             <button class="link" type="button" onclick={() => app.saveAttachment(f.id, f.name)}>下载</button>
             <button class="link link--danger" type="button" onclick={() => app.removeFile(f.id)}>删除</button>

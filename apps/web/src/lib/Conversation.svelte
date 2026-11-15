@@ -2,11 +2,13 @@
   import { tick } from "svelte";
   import { app } from "./state.svelte.ts";
   import Attachments from "./Attachments.svelte";
+  import ConvFiles from "./ConvFiles.svelte";
   import { clockTime, dayLabel } from "./format.ts";
   import type { UiMessage } from "./demo.ts";
 
   let draft = $state("");
   let fileInput: HTMLInputElement | undefined = $state();
+  let filesOpen = $state(false);
 
   function pickFile(): void {
     fileInput?.click();
@@ -98,6 +100,12 @@
   <h1 class="chat__name">{conv?.name ?? "未选择对话"}</h1>
   {#if conv?.kind === "grp"}<span class="chat__meta">{conv.members} 人</span>{/if}
   <div class="chat__right">
+    {#if conv}
+      {@const fileCount = conv.messages.reduce((n, m) => n + (m.attachments?.length ?? 0), 0)}
+      <button class="btn btn--quiet btn--sm" type="button" onclick={() => (filesOpen = !filesOpen)}>
+        文件{fileCount > 0 ? ` ${fileCount}` : ""}
+      </button>
+    {/if}
     {#if conv?.kind === "grp" && conv?.myRole === "owner"}
       <button class="btn btn--quiet btn--sm" type="button" onclick={() => (app.dialog = "group")}>群管理</button>
     {/if}
@@ -199,6 +207,8 @@
     <span>· 断网自动补发 · 最近一条 {clockTime(app.pending[app.pending.length - 1]?.ts ?? Date.now())}</span>
   </p>
 {/if}
+
+<ConvFiles open={filesOpen} onclose={() => (filesOpen = false)} />
 
 {#if app.uploading}
   <div class="progress progress--inline" role="status">

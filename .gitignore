@@ -5,6 +5,8 @@ workspace/fixcheck/
 state*.json
 dist/
 workspace/*.py
+workspace/*.mjs
+workspace/*.png
 workspace/s3-backend/
 .taste-skill/
 workspace/*.log

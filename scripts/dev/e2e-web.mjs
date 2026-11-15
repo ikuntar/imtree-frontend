@@ -95,10 +95,20 @@ async function login(ctx, user, pass) {
 
 /** 打开与某人的会话(优先点列表里已有的,其次用"新建")。 */
 async function openConvWith(page, peerName) {
-  const row = page.locator(".conv", { hasText: peerName }).first();
+  // 只认"会话名"这一列,不要整行文本匹配:群行里有消息预览,预览里出现 "bob" 会误点成群
+  // (实测:附件消息发进群、对端在私聊里等,整条用例假红)
+  const row = page
+    .locator(".conv")
+    .filter({ has: page.locator(".conv__name", { hasText: new RegExp(`^${peerName}(\\s|$)`) }) })
+    .first();
   if (await row.count()) {
     await row.click();
     await page.locator(".composer textarea").waitFor({ timeout: 10000 });
+    // 再核一次标题,确认打开的就是这个人的私聊
+    const title = (await page.locator(".chat__name").first().innerText()).trim();
+    if (!title.startsWith(peerName)) {
+      throw new Error(`打开的不是与 ${peerName} 的会话,而是「${title}」`);
+    }
     return;
   }
   await page.locator(".list-pane__new").click();
@@ -185,7 +195,8 @@ try {
   check("设备列表标出本机", curDevice === "本机", curDevice);
 
   await alice.locator('.rail__item[aria-label="对话"]').click();
-  await alice.locator(".conv").first().click();
+  // 回到与 bob 的私聊(不能点"第一条":列表按最后消息排序,可能是群)
+  await openConvWith(alice, "bob");
   await alice.waitForTimeout(600);
 
   // 附件:上传 → 消息里出现附件卡片 → 对端也看到同一条(云盘 M3)
@@ -243,6 +254,12 @@ try {
     globalThis.go = {
       main: {
         App: {
+          // 壳里登录先起本地反代:这里返回页面自身 origin(Vite 会把 /v1、/ws 代理到后端),
+          // 语义上等价于"反代已就绪",同时把入参记下来可断言。
+          StartProxy: async (backend, caMode, caPath) => {
+            calls.push({ fn: "StartProxy", backend, caMode, caPath });
+            return location.origin;
+          },
           DefaultCloud: async (host) => `${host}:8444`,
           EngineStatus: async () => ({ running: state.running, cloud: state.cloud, mappings: null, state: "online", lastErr: "" }),
           StartEngine: async (cloud, caMode, caPath, code, mappings) => {
