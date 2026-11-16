@@ -69,6 +69,19 @@ func (s *Server) Set(specs []Spec) error {
 				req.URL.Path = "/"
 			}
 			req.Host = u.Host
+			// MOVE/COPY 的 Destination 是绝对地址(浏览器写的是聚合根),上游 webdav
+			// 会校验"同主机",不改写就 502 Bad Gateway。
+			if d := req.Header.Get("Destination"); d != "" {
+				if du, err := url.Parse(d); err == nil {
+					du.Scheme = "http"
+					du.Host = u.Host
+					du.Path = strings.TrimPrefix(du.Path, prefix)
+					if du.Path == "" {
+						du.Path = "/"
+					}
+					req.Header.Set("Destination", du.String())
+				}
+			}
 		}
 		rp.ModifyResponse = func(resp *http.Response) error {
 			return rewrite(resp, prefix)
