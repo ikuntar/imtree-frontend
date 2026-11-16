@@ -204,3 +204,35 @@ CREATE INDEX IF NOT EXISTS idx_grants_conv_principal
 - 会话头部「资源」抽屉:按 `conv_share` + `bind_conv` 目录先上,P1-3/P1-4 上线后自动补全;
 - 服务页「分享 → 给某个群」已经是 `principal: conv:<id>` 的现成路径,不用改;
 - 「我的 → 共享目录」目前只读,等 P1-4 才有"挂到会话"的按钮。
+
+---
+
+## 11. 验收中发现的一个缺口(2026-11-15,前端实测,建议 P1)
+
+**现象**:目录属主解绑后,`GET /v1/shares` 里**看不到自己的目录了**,于是前端「我的 → 共享目录」
+里这一行消失,想再挂回去也没有入口(API 还认属主,但 UI 上没有对象可操作)。
+
+**复现**(前端脚本 `workspace/probe-share-owner.ts`,dev 网关):
+
+```
+绑定前: ['share:node-dev:docs@bind_conv/conv:c-…']
+解绑后属主还能看见自己的目录吗: 不能(缺口)   ← listShares 返回 []
+(用 id 直接 POST /bind 仍成功 → 数据没坏,只是列不出来)
+```
+
+**原因**:`ListSharesForUser` 的 WHERE 只有 public / bind_conv 成员 / grants 三条,
+没有"我是属主"这一条(`shares.owner_id`)。
+
+**建议**:加一条分支,并给 `visible_reason='owner'`(优先级放最前,便于 UI 标"我的"):
+
+```sql
+OR s.owner_id = :uid
+```
+
+```json
+{ "id":"share:node-dev:docs", "visible_reason":"owner", "via":"" }
+```
+
+**验收**:属主解绑后仍能在 `/v1/shares` 看到该行(reason=owner),可再次 bind;
+非属主看不到;其余可见性判定顺序不变(owner > public > bind_conv > grant)。
+前端拿到 `owner` 后会显示"属主的目录"并恢复「挂载」入口。

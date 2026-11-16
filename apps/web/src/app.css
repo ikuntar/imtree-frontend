@@ -1456,3 +1456,12 @@ time,
     display: none;
   }
 }
+
+/* 会话资源抽屉的分组标题(服务 / 目录) */
+.cfiles__group {
+  padding: 10px 12px 4px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  border-top: 1px solid var(--rule);
+}

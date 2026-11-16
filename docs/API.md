@@ -577,6 +577,68 @@ Query:
 
 ---
 
+
+#### GET `/v1/convs/{id}/resources` — 会话资源聚合(2026-11-15)
+需是该会话成员;已解散按不存在(404 `ERR_CONV_NOT_FOUND`)。
+
+```json
+{ "services": [{ "service_id": "node:webdav", "node_id": "node-dev", "name": "",
+                 "proto": "tcp", "direct_hint": "relay", "bind_conv": "c-1",
+                 "via": "bind | grant:<id>" }],
+  "shares":   [{ "id": "share:node:docs", "name": "docs", "node_id": "node-dev",
+                 "online": true, "bind_conv": "", "visible_reason": "grant",
+                 "via": "grant:<id>" }] }
+```
+
+数据来源二选一合并:`services.bind_conv`/`shares.bind_conv` 直接指向该会话,或
+`grants` 里 `principal='conv:<id>'` 的 `svc:connect` / `dav:mount|file:read` 授权行。
+只做聚合,不改变鉴权路径。
+
+#### POST/DELETE `/v1/shares/{id}/bind` — 目录挂到会话 / 解绑(2026-11-15)
+
+```
+POST   /v1/shares/{id}/bind   {"conv_id":"c-…"}  → 200 {"id":"…","bind_conv":"c-…"}
+DELETE /v1/shares/{id}/bind                      → 200 {"id":"…","bind_conv":""}
+```
+
+- 权限:目录 `owner_id` 或 `role=admin`;目标会话必须存在、未解散,且调用者是成员;
+- 幂等:重复绑定/解绑均 200;绑定只改 `bind_conv`,不触碰授权行;
+- 审计:`share_bind` / `share_unbind`(detail: conv_id);
+- 错误:目录不存在 404、会话不存在/已解散 404、非成员或非属主 403。
+
+#### `GET /v1/shares` 的可见性(2026-11-15 变更)
+
+可见来源有三类,按优先级判定并回填:
+
+| `visible_reason` | 条件 | `via` |
+|---|---|---|
+| `public` | `bind_conv` 为空 **且 `shares.public=1`**(从未挂载过的公共目录) | `""` |
+| `bind_conv` | 我是绑定会话的成员 | `conv:<id>` |
+| `grant` | 命中 `grants`(user:/agent:/conv: 三类主体,acl 行不过期) | `grant:<id>` |
+
+需要 `perm` 为 `dav:mount` 或 `file:read`,`resource` 为 `share:<id>` 或裸 `<id>`。
+
+`shares.public` 为 1 表示「从未挂载 = 对全体可见」(旧语义保留);一旦发生绑定/解绑/解散,
+该列置 0,此后只看授权行 —— 否则「解绑」会把目录意外变成公开目录。
+
+#### `POST /v1/grants` 扩展(2026-11-15)
+
+- `resource` 新增 `share:<id>`(原 `svc:<id>` 不变);`file:` 暂不开放;
+- 共享目录授权的 `perm` 为 `dav:mount` 或 `file:read`,默认 `dav:mount`;
+- 新可选字段 `kind`: `token`(默认,短时凭证)| `acl`(长期策略行,`exp=0` 不自动过期);
+  `share:` 资源默认 `acl`;
+- 属主校验:服务看注册表 `Entry.Owner`,目录看 `shares.owner_id`。
+
+#### `GET /v1/grants` 新增字段
+
+每行新增 `kind`(`token|acl`)与 `revoked_reason`(`conv_dissolved` / `owner_revoke` / 空)。
+
+#### 解散会话的连带动作(2026-11-15)
+
+`POST /v1/convs/{id}/dissolve` 在同一事务里还会:撤销该会话全部 `conv:` 授权
+(`revoked=1`,`revoked_reason='conv_dissolved'`)、把绑定到该会话的共享目录置为未绑定。
+响应新增 `revoked_grants`(本次撤销条数);审计新增 `grant_revoke_bulk`(detail 含条数)。
+
 ## 2. `/files/*` 云盘数据面
 
 实现:`internal/files/handlers.go`。所有端点都要求 Bearer L2;`file_id` 只允许小写十六进制 `[0-9a-f]`、长度 ≤64,否则按 404 处理(防路径注入)。除 `POST /files` 外均走 `KindHTTP` 240/分钟。

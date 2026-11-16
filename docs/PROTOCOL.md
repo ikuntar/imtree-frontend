@@ -160,6 +160,12 @@ offset  size  field     说明
 
 **PING**(双向):`{nonce: string(可选)}`;**PONG**:`{nonce: string(回填)}`。存活语义唯一化(勘误 2026-10-16,三套合一):**服务端**每 `heartbeat_interval` 主动 PING(v1 示意 **15s**;客户端以 `AUTH_OK` 下发值为准,不要硬编码),客户端必须 PONG(客户端也可 PING,服务端必须 PONG);失联判定 = 连续 3 个周期无 PONG **且**无任何入站帧(`idle = 3 × heartbeat_interval`,以服务端计时);超时动作 = 先对该会话绑定的流逐个回 `CLOSE(ERR_STREAM_TIMEOUT)` 再断连接。PING/PONG 直接入队,不受 bulk 限速与背压影响。yamux 隧道的 KeepAlive/流 deadline 为传输层自保活,与本节语义互不替代。
 
+**实现红线(2026-11-12)**:PING→PONG 不是可选项。节点隧道(`imtree-node`)与引擎(`pkg/imtreeclient`)
+两端都曾把 PING 落进「未知帧型忽略」分支,结果服务端在 3×heartbeat_interval(45s)后按失联拆会话——
+症状是隧道/引擎会话每 45 秒断一次,错误显示为 `ERR_BAD_FRAME … 长度前缀截断(i/o deadline reached)`。
+任何新增的会话实现都必须应答 PING;回归测试:`internal/noded/heartbeat_test.go`、
+`pkg/imtreeclient/heartbeat_test.go`。
+
 ## 3. 会话与鉴权(一次鉴权,全连接复用)
 
 三层凭证体系(依据 PARAMS「凭证与 PKI」):

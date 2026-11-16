@@ -467,3 +467,12 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
    浏览器给"在桌面端打开",不假装能连。
 
 后端改动见 `BACKEND-HANDOFF-RESOURCE-LIFECYCLE-20261115.md`。
+
+### 13.1 落地(2026-11-15,后端 v0.3.10)
+
+- `GET /v1/convs/{id}/resources` 驱动会话「资源」抽屉(服务/目录两组);抽屉里可解绑,也可从「我的 → 共享目录」挂载。
+- `/v1/shares` 每行带 `visible_reason`:公共 / 挂在本群 / 授权可见,UI 直接展示来源。
+- 解散回执里的 `revoked_grants` 显示成提示("群已解散,同时撤销了 N 条授权")。
+- `grants.kind` 区分长期策略(auth=acl, exp=0)与短时凭证;`revoked_reason` 回答"为什么失效"。
+- 已知缺口:属主解绑后自己也会从 `/v1/shares` 消失(`ListSharesForUser` 没有 owner 分支),
+  已登记交接文档 §11;前端在解绑前加了二次确认。

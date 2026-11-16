@@ -16,6 +16,10 @@
   let pwdMsg = $state<string | null>(null);
   let busy = $state(false);
   let confirmLogout = $state(false);
+  /** 每个目录行选择的"挂到哪个会话"(会话 id)。 */
+  let bindTarget = $state<Record<string, string>>({});
+  /** 待确认解绑的目录 id(解绑后属主暂时也看不见它,见后端 #17,所以先确认)。 */
+  let confirmUnbind = $state<string | null>(null);
 
   $effect(() => {
     if (!app.demo && app.screen === "me") void app.loadAccount();
@@ -167,8 +171,18 @@
     {/if}
   </section>
 
+  {#if app.notice}
+    <div class="notice">
+      {app.notice}
+      <button class="btn btn--text" type="button" onclick={() => (app.notice = "")}>知道了</button>
+    </div>
+  {/if}
+
   <section class="acct__block">
     <h2>共享目录</h2>
+    <p class="acct__hint">
+      目录属于属主,不跟着群走:挂到某个会话只是让该会话成员看见;也可以按授权给个人/别的群(多受众)。
+    </p>
     {#if app.shares.length === 0}
       <p class="acct__hint">没有可挂载的共享目录(由节点侧配置)。</p>
     {:else}
@@ -180,12 +194,34 @@
               <span class="frow__name">{s.name} <span class="frow__sub">{s.node}</span></span>
               <span class="frow__sub">
                 {s.path}
-                {#if s.bindConv}· 仅群「{convName(s.bindConv)}」成员可见{:else}· 全员可见{/if}
+                {#if s.reason === "bind_conv"}· 挂在本群「{convName(s.bindConv)}」
+                {:else if s.reason === "grant"}· 授权可见
+                {:else if s.reason === "owner"}· 我的目录
+                {:else}· 公共目录{/if}
                 {#if !s.online}· 节点离线,恢复后可用{/if}
               </span>
             </div>
             <div class="frow__act">
-              <span class="frow__sub">挂盘符要用桌面端(M6)</span>
+              {#if s.bindConv}
+                {#if confirmUnbind === s.id}
+                  <button class="link link--danger" type="button" onclick={() => { confirmUnbind = null; void app.unbindShare(s.id); }}>确认解绑</button>
+                  <button class="link" type="button" onclick={() => (confirmUnbind = null)}>算了</button>
+                {:else}
+                  <button class="link" type="button" onclick={() => (confirmUnbind = s.id)}>解绑</button>
+                {/if}
+              {:else}
+                <select class="input" style="max-width:150px" aria-label={`把 ${s.name} 挂到会话`} bind:value={bindTarget[s.id]}>
+                  <option value="">挂到…</option>
+                  {#each app.convs as c (c.id)}
+                    <option value={c.id}>{c.name}</option>
+                  {/each}
+                </select>
+                <button
+                  class="link"
+                  type="button"
+                  disabled={!bindTarget[s.id]}
+                  onclick={() => app.bindShareToConv(s.id, bindTarget[s.id])}>挂载</button>
+              {/if}
             </div>
           </li>
         {/each}

@@ -3,12 +3,14 @@
   import { app } from "./state.svelte.ts";
   import Attachments from "./Attachments.svelte";
   import ConvFiles from "./ConvFiles.svelte";
+  import ConvResources from "./ConvResources.svelte";
   import { clockTime, dayLabel } from "./format.ts";
   import type { UiMessage } from "./demo.ts";
 
   let draft = $state("");
   let fileInput: HTMLInputElement | undefined = $state();
   let filesOpen = $state(false);
+  let resOpen = $state(false);
 
   function pickFile(): void {
     fileInput?.click();
@@ -102,6 +104,9 @@
   <div class="chat__right">
     {#if conv}
       {@const fileCount = conv.messages.reduce((n, m) => n + (m.attachments?.length ?? 0), 0)}
+      <button class="btn btn--quiet btn--sm" type="button" onclick={() => (resOpen = !resOpen)}>
+        资源{(app.convRes.services.length + app.convRes.shares.length) > 0 ? ` ${app.convRes.services.length + app.convRes.shares.length}` : ""}
+      </button>
       <button class="btn btn--quiet btn--sm" type="button" onclick={() => (filesOpen = !filesOpen)}>
         文件{fileCount > 0 ? ` ${fileCount}` : ""}
       </button>
@@ -133,6 +138,13 @@
   <div class="notice">
     {app.error}
     <button class="btn btn--text" type="button" onclick={() => (app.error = null)}>知道了</button>
+  </div>
+{/if}
+
+{#if app.notice}
+  <div class="notice">
+    {app.notice}
+    <button class="btn btn--text" type="button" onclick={() => (app.notice = "")}>知道了</button>
   </div>
 {/if}
 
@@ -209,6 +221,7 @@
 {/if}
 
 <ConvFiles open={filesOpen} onclose={() => (filesOpen = false)} />
+<ConvResources open={resOpen} onclose={() => (resOpen = false)} />
 
 {#if app.uploading}
   <div class="progress progress--inline" role="status">

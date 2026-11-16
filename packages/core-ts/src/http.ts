@@ -53,6 +53,10 @@ export class HttpError extends Error {
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface GrantRow {
+  /** token=短时凭证(有 exp);acl=长期策略行(exp=0,不自动过期,只能显式撤销)。 */
+  kind?: "token" | "acl";
+  /** 撤销原因:`conv_dissolved` / `owner_revoke`;未撤销时缺省。 */
+  revoked_reason?: string;
   id: string;
   principal: string;
   resource: string;
@@ -350,7 +354,13 @@ export class ImtreeHttp {
   }
 
   /** POST /v1/convs/{id}/dissolve —— 群主解散群(不可逆;p2p 不可解散)。 */
-  dissolveConv(convId: string): Promise<{ conv_id: string; dissolved: boolean; already: boolean }> {
+  dissolveConv(convId: string): Promise<{
+    conv_id: string;
+    dissolved: boolean;
+    already: boolean;
+    /** 本次一并撤销的授权条数(旧后端没有这个字段)。 */
+    revoked_grants?: number;
+  }> {
     return this.post(`/v1/convs/${encodeURIComponent(convId)}/dissolve`, {});
   }
 
@@ -403,10 +413,12 @@ export class ImtreeHttp {
   createGrant(body: {
     resource: string;
     principal: string;
-    perm?: "svc:connect";
+    perm?: "svc:connect" | "dav:mount" | "file:read";
+    /** acl=长期策略(exp 恒 0);缺省 token。share: 资源缺省按 acl。 */
+    kind?: "token" | "acl";
     exp_seconds?: number;
     device_pubkey?: string;
-  }): Promise<{ id: string; exp: number; principal: string; cnf_pubkey?: string }> {
+  }): Promise<{ id: string; exp: number; principal: string; kind?: "token" | "acl"; cnf_pubkey?: string }> {
     return this.post("/v1/grants", body, { noRetry: true });
   }
 
@@ -426,9 +438,50 @@ export class ImtreeHttp {
       mode: string;
       bind_conv?: string;
       online: boolean;
+      /** `public` | `bind_conv` | `grant` —— 为什么我能看见它。 */
+      visible_reason?: "public" | "bind_conv" | "grant";
+      /** `conv:<id>` / `grant:<id>` / 空串。 */
+      via?: string;
     }>;
   }> {
     return this.get("/v1/shares");
+  }
+
+  /** GET /v1/convs/{id}/resources —— 本会话的服务与目录(服务端求并集,前端不再自己拼)。 */
+  convResources(convId: string): Promise<{
+    services: Array<{
+      service_id: string;
+      node_id: string;
+      name: string;
+      proto: string;
+      direct_hint: "lan" | "relay";
+      bind_conv?: string;
+      via?: string;
+      node_online?: boolean;
+    }>;
+    shares: Array<{
+      id: string;
+      name: string;
+      node_id: string;
+      node?: string;
+      path?: string;
+      online: boolean;
+      bind_conv?: string;
+      visible_reason?: "public" | "bind_conv" | "grant";
+      via?: string;
+    }>;
+  }> {
+    return this.get(`/v1/convs/${encodeURIComponent(convId)}/resources`);
+  }
+
+  /** POST /v1/shares/{id}/bind —— 把目录挂到某个会话(属主/管理员,且必须是目标会话成员)。 */
+  bindShare(shareId: string, convId: string): Promise<{ id: string; bind_conv: string }> {
+    return this.post(`/v1/shares/${shareId}/bind`, { conv_id: convId }, { noRetry: true });
+  }
+
+  /** DELETE /v1/shares/{id}/bind —— 解绑(幂等)。 */
+  unbindShare(shareId: string): Promise<{ id: string; bind_conv: string }> {
+    return this.del(`/v1/shares/${shareId}/bind`);
   }
 
   /** POST /v1/password —— 改密(副作用:除当前设备外全部凭证吊销)。 */

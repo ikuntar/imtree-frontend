@@ -107,8 +107,22 @@ class AppState {
   servicesLoading = $state(false);
   /** 授权:我持有的 / 我签发的。 */
   grants = $state<{ held: GrantRow[]; issued: GrantRow[] }>({ held: [], issued: [] });
-  /** 可挂载共享目录(只做发现)。 */
-  shares = $state<Array<{ id: string; nodeId: string; node: string; name: string; path: string; bindConv: string; online: boolean }>>([]);
+  /** 可挂载共享目录(只做发现)。`reason` 解释"为什么我能看见它"。 */
+  shares = $state<Array<{
+    id: string;
+    nodeId: string;
+    node: string;
+    name: string;
+    path: string;
+    bindConv: string;
+    online: boolean;
+    reason: "public" | "bind_conv" | "grant" | "owner";
+    via: string;
+  }>>([]);
+  /** 本会话的资源(服务 + 目录),由 GET /v1/convs/{id}/resources 聚合。 */
+  convRes = $state<{ convId: string; services: Array<{ id: string; name: string; proto: string; nodeId: string; hint: string; via: string }>; shares: Array<{ id: string; name: string; node: string; path: string; online: boolean; reason: string; via: string }>; loading: boolean }>({ convId: "", services: [], shares: [], loading: false });
+  /** 一次性提示(解散撤销了几条授权之类),显示后手动关掉。 */
+  notice = $state("");
   /** 我的设备。 */
   devices = $state<Array<{ id: string; ua: string; lastSeen: number; current: boolean }>>([]);
   /** 刚签发的配对口令(明文只留内存,关掉对话框即清)。 */
@@ -970,11 +984,12 @@ class AppState {
         id: s.id,
         nodeId: s.node_id,
         node: s.node ?? s.node_id,
-        // 节点可能不给展示名(SVC_LIST.name 可空):退回 service_id 的后半段,别显示空白
-        name: s.name || s.service_id.replace(/^[^:]+:/, "") || s.service_id,
-        path: s.path,
+        name: s.name || s.id.replace(/^share:[^:]*:/, ""),
+        path: s.path ?? "",
         bindConv: s.bind_conv ?? "",
         online: Boolean(s.online),
+        reason: (s.visible_reason ?? (s.bind_conv ? "bind_conv" : "public")) as "public" | "bind_conv" | "grant" | "owner",
+        via: s.via ?? "",
       }));
       await this.loadGrants();
     } catch (e) {
@@ -1033,12 +1048,71 @@ class AppState {
     const conv = this.active;
     if (!conv || !this.svc) return;
     try {
-      await this.svc.dissolveGroup(conv.id);
+      const revoked = await this.svc.dissolveGroup(conv.id);
       this.convs = this.convs.filter((c) => c.id !== conv.id);
       this.activeId = this.convs[0]?.id ?? null;
       this.dialog = null;
+      this.notice = revoked > 0 ? `群已解散,同时撤销了 ${revoked} 条授权。` : "群已解散。";
     } catch (e) {
       this.error = friendlyGroupError(e);
+    }
+  }
+
+  /** 拉本会话资源(抽屉打开 / 切会话时调)。 */
+  async loadConvResources(convId: string): Promise<void> {
+    if (!this.svc) return;
+    this.convRes = { ...this.convRes, convId, loading: true };
+    try {
+      const r = await this.svc.convResources(convId);
+      this.convRes = {
+        convId,
+        loading: false,
+        services: r.services.map((x) => ({
+          id: x.service_id,
+          name: x.name || x.service_id.replace(/^[^:]+:/, ""),
+          proto: x.proto,
+          nodeId: x.node_id,
+          hint: x.direct_hint,
+          via: x.via ?? (x.bind_conv ? `conv:${x.bind_conv}` : ""),
+        })),
+        shares: r.shares.map((x) => ({
+          id: x.id,
+          name: x.name || x.id.replace(/^share:[^:]*:/, ""),
+          node: x.node ?? x.node_id,
+          path: x.path ?? "",
+          online: Boolean(x.online),
+          reason: x.visible_reason ?? "",
+          via: x.via ?? "",
+        })),
+      };
+    } catch (e) {
+      this.convRes = { convId, services: [], shares: [], loading: false };
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  /** 把目录挂到会话 / 解绑(仅属主或管理员;失败信息由后端给)。 */
+  async bindShareToConv(shareId: string, convId: string): Promise<void> {
+    if (!this.svc) return;
+    try {
+      await this.svc.bindShare(shareId, convId);
+      await this.loadServiceData();
+      if (this.activeId === convId) await this.loadConvResources(convId);
+      this.notice = "已挂到会话。";
+    } catch (e) {
+      this.error = friendlyServiceError(e);
+    }
+  }
+
+  async unbindShare(shareId: string): Promise<void> {
+    if (!this.svc) return;
+    try {
+      await this.svc.unbindShare(shareId);
+      await this.loadServiceData();
+      if (this.activeId) await this.loadConvResources(this.activeId);
+      this.notice = "已解绑(此后只按授权行可见)。";
+    } catch (e) {
+      this.error = friendlyServiceError(e);
     }
   }
 

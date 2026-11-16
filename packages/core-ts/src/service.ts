@@ -507,6 +507,32 @@ export class ChatService {
     return r.shares ?? [];
   }
 
+  /** 本会话可见的服务与目录(服务端聚合,权限由后端裁决)。 */
+  async convResources(convId: string) {
+    const r = await this.http.convResources(convId);
+    return { services: r.services ?? [], shares: r.shares ?? [] };
+  }
+
+  /** 把目录挂到会话 / 解绑(只有目录属主或管理员会成功)。 */
+  async bindShare(shareId: string, convId: string): Promise<void> {
+    await this.http.bindShare(shareId, convId);
+  }
+
+  async unbindShare(shareId: string): Promise<void> {
+    await this.http.unbindShare(shareId);
+  }
+
+  /** 把目录按 ACL 分享给某个群(长期策略行;与"绑定到会话"不同,可多受众)。 */
+  async shareDirToConv(shareId: string, convId: string): Promise<string> {
+    const r = await this.http.createGrant({
+      resource: shareId.startsWith("share:") ? shareId : `share:${shareId}`,
+      principal: convId.startsWith("conv:") ? convId : `conv:${convId}`,
+      perm: "dav:mount",
+      kind: "acl",
+    });
+    return r.id;
+  }
+
   async listDevices() {
     const r = await this.http.devices();
     return r.devices ?? [];
@@ -627,9 +653,10 @@ export class ChatService {
     return this.http.deleteFile(fileId);
   }
 
-  async dissolveGroup(convId: string): Promise<void> {
-    await this.http.dissolveConv(convId);
+  async dissolveGroup(convId: string): Promise<number> {
+    const r = await this.http.dissolveConv(convId);
     await this.refreshConvs();
+    return r.revoked_grants ?? 0;
   }
 
   /** 找人(按名字模糊);结果进用户名目录缓存。 */
