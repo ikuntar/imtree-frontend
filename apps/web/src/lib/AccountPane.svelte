@@ -195,7 +195,7 @@
               <span class="frow__sub">
                 {s.path}
                 {#if s.reason === "owner"}
-                  · 我的目录{#if s.bindConv} · 挂在本群「{convName(s.bindConv)}」{:else} · 未挂载{/if}
+                  · 我的目录{#if s.bindConv}{" · "}挂在本群「{convName(s.bindConv)}」{:else}{" · "}未挂载{/if}
                 {:else if s.reason === "bind_conv"}· 挂在本群「{convName(s.bindConv)}」
                 {:else if s.reason === "grant"}· 授权可见
                 {:else}· 公共目录{/if}
