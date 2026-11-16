@@ -7,9 +7,47 @@
   import { app } from "./state.svelte.ts";
   import { fileSize } from "./format.ts";
   import { blobUrls } from "./blobs.ts";
+  import FileBrowser from "./FileBrowser.svelte";
 
   let input: HTMLInputElement | undefined = $state();
   let q = $state("");
+  /** 两个页签:我的云盘 / 共享目录(共享目录就是内置文件浏览器,不需要挂盘符)。 */
+  let tab = $state<"cloud" | "shared">("cloud");
+  let mountRoot = $state("");
+  let mountBusy = $state(false);
+  let mountErr = $state<string | null>(null);
+
+  type ShellApi = {
+    MapService(serviceId: string, port: number): Promise<string>;
+    StartMount(specs: Array<{ prefix: string; upstream: string }>): Promise<string>;
+  };
+  const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
+
+  /** 打开「共享目录」页签:把所有可见目录聚合到一个本地根(按需映射上游),交给文件浏览器。 */
+  async function openShared(): Promise<void> {
+    tab = "shared";
+    if (!shell || mountRoot || mountBusy) return;
+    mountBusy = true;
+    mountErr = null;
+    try {
+      const specs: Array<{ prefix: string; upstream: string }> = [];
+      for (const sh of app.shares) {
+        const svc = app.services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
+        if (!svc) continue;
+        const addr = await shell.MapService(svc.serviceId, 0);
+        specs.push({ prefix: sh.name, upstream: addr });
+      }
+      if (specs.length === 0) {
+        mountErr = "没有可浏览的共享目录:需要节点注册 `<node>:webdav` 服务,且目录对你有可见性。";
+        return;
+      }
+      mountRoot = await shell.StartMount(specs);
+    } catch (e) {
+      mountErr = e instanceof Error ? e.message : String(e);
+    } finally {
+      mountBusy = false;
+    }
+  }
   let kind = $state<"all" | "image" | "file">("all");
 
   /** 搜索 + 类型过滤(云端文件可能很多,列表要能收窄)。 */
@@ -64,6 +102,20 @@
 </script>
 
 <div class="files">
+  <div class="seg files__tabs" role="tablist">
+    <button class="seg__i" class:seg__i--on={tab === "cloud"} type="button" onclick={() => (tab = "cloud")}>我的云盘</button>
+    <button class="seg__i" class:seg__i--on={tab === "shared"} type="button" onclick={openShared}>共享目录</button>
+  </div>
+
+  {#if tab === "shared"}
+    {#if mountErr}
+      <p class="acct__hint">{mountErr}</p>
+    {:else if mountBusy || !mountRoot}
+      <p class="acct__hint">正在准备共享目录…</p>
+    {:else}
+      <FileBrowser root={mountRoot} onclose={() => (tab = "cloud")} />
+    {/if}
+  {:else}
   <div class="files__bar">
     <p class="files__hint">
       单文件上限 100MiB;大于这个尺寸请走共享目录(浏览器不承载流式转发)。
@@ -150,5 +202,6 @@
         </li>
       {/each}
     </ul>
+  {/if}
   {/if}
 </div>

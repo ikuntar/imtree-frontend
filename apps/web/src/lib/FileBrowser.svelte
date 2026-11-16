@@ -72,10 +72,6 @@
   function full(e: Entry): string {
     return `${root}${e.href}`;
   }
-  function dirUrl(name: string): string {
-    return `${root}${path.replace(/\/$/, "")}/${encodeURIComponent(name)}/`;
-  }
-
   function toggleSort(k: typeof sortKey): void {
     if (sortKey === k) sortAsc = !sortAsc;
     else {
@@ -106,7 +102,8 @@
   }
 
   function open(en: Entry): void {
-    if (en.dir) void load(path.replace(/\/$/, "") + "/" + en.name + "/");
+    // 用 href 而不是 path+name:href 里带挂载前缀(/docs/…),自己拼会把前缀弄丢
+    if (en.dir) void load(en.href.replace(/\/$/, "") + "/");
     else window.open(full(en), "_blank", "noreferrer");
   }
 
@@ -229,7 +226,7 @@
     <button class="btn btn--text btn--sm" type="button" disabled={selected.size === 0} onclick={removeSelected}>删除</button>
     <span class="fb__spacer"></span>
     <span class="frow__sub">{loading ? "读取中…" : `共 ${shown.length} 项`}{selected.size ? ` · 选中 ${selected.size}` : ""}</span>
-    <button class="btn btn--text btn--sm" type="button" onclick={onclose}>关闭</button>
+    <button class="btn btn--text btn--sm" type="button" onclick={onclose}>返回云盘</button>
   </div>
 
   {#if uploading}

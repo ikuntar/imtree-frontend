@@ -1581,3 +1581,9 @@ time,
   padding: 10px 12px;
   border-top: 1px solid var(--rule);
 }
+
+/* 文件页的两个页签(我的云盘 / 共享目录) */
+.files__tabs {
+  align-self: flex-start;
+  margin-bottom: 2px;
+}
