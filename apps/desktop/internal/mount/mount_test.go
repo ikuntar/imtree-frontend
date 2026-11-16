@@ -1,6 +1,7 @@
 package mount
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -67,6 +68,35 @@ func TestAggregateRoutesAndRewrites(t *testing.T) {
 	// 3) 未知前缀 → 404(不能落到别的挂载点)
 	if r, _ := http.Get("http://" + addr + "/nope/"); r != nil && r.StatusCode != 404 {
 		t.Fatalf("未知前缀应 404,实际 %d", r.StatusCode)
+	}
+}
+
+func TestListEndpoint(t *testing.T) {
+	a := fakeDAV("a")
+	defer a.Close()
+	s := New()
+	if err := s.Set([]Spec{{Prefix: "docs", Upstream: strings.TrimPrefix(a.URL, "http://")}}); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	addr, err := s.Start()
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer s.Stop()
+
+	resp, err := http.Get("http://" + addr + "/__list?p=/docs/")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	defer resp.Body.Close()
+	var got struct {
+		Entries []ListEntry `json:"entries"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Entries) == 0 || got.Entries[0].Name != "a.txt" || got.Entries[0].Href != "/docs/a.txt" {
+		t.Fatalf("列表解析不对: %+v", got.Entries)
 	}
 }
 

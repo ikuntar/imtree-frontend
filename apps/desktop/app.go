@@ -181,12 +181,26 @@ func (a *App) MountStatus() string {
 	return a.mountSrv.Addr()
 }
 
+// WebClientReady 只**查询** Windows WebDAV 重定向器是否在运行:
+// 不做 sc start、不写注册表、不触发 UAC —— 没准备好就让界面退回"内置浏览"。
+func (a *App) WebClientReady() bool {
+	out, err := exec.Command("sc", "query", "webclient").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "RUNNING")
+}
+
 // MountDrive 把聚合根挂成一个盘符(默认 W:)。
 // 只对 127.0.0.1 生效;WebClient 未启动/被禁用时 net use 会失败,错误原样返回给界面。
 func (a *App) MountDrive(drive string) error {
 	addr := a.MountStatus()
 	if addr == "" {
 		return errors.New("聚合根还没起:先调用 StartMount")
+	}
+	if !a.WebClientReady() {
+		// 按约定:不为了挂盘符去提权/启动服务,交给界面退到内置浏览。
+		return errors.New("WebClient(WebDAV 重定向器)未运行:不触发 UAC,已改用应用内浏览")
 	}
 	if drive == "" {
 		drive = "W:"

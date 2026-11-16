@@ -33,6 +33,7 @@ type Spec struct {
 type Server struct {
 	mu      sync.RWMutex
 	specs   map[string]*httputil.ReverseProxy
+	upstreams map[string]string
 	order   []string
 	httpSrv *http.Server
 	bound   string
@@ -40,12 +41,13 @@ type Server struct {
 
 // New 创建聚合根(尚未监听)。
 func New() *Server {
-	return &Server{specs: map[string]*httputil.ReverseProxy{}}
+	return &Server{specs: map[string]*httputil.ReverseProxy{}, upstreams: map[string]string{}}
 }
 
 // Set 全量替换挂载点;空表表示根目录什么都不挂。
 func (s *Server) Set(specs []Spec) error {
 	next := map[string]*httputil.ReverseProxy{}
+	ups := map[string]string{}
 	order := make([]string, 0, len(specs))
 	for _, sp := range specs {
 		p := strings.Trim(sp.Prefix, "/")
@@ -72,23 +74,43 @@ func (s *Server) Set(specs []Spec) error {
 			return rewrite(resp, prefix)
 		}
 		next[p] = rp
+		ups[p] = sp.Upstream
 		order = append(order, p)
 	}
 	sort.Strings(order)
 	s.mu.Lock()
 	s.specs = next
+	s.upstreams = ups
 	s.order = order
 	s.mu.Unlock()
 	return nil
 }
 
+// ListEntry 是 /__list 返回的一项(界面内置浏览用)。
+type ListEntry struct {
+	Name  string `json:"name"`
+	Dir   bool   `json:"dir"`
+	Size  int64  `json:"size"`
+	Href  string `json:"href"`
+}
+
 // ServeHTTP 按第一段路径分发;根路径给一个可读的索引页(排障用)。
+// 另外提供两个给"内置浏览"用的 JSON 端点(不依赖盘的挂载):
+//   GET /__list?p=/docs/   → 列目录(PROPFIND 解析成 JSON)
+//   GET /__file?p=/docs/x  → 下载文件(直接转发 GET)
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	seg := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)[0]
 	s.mu.RLock()
 	rp := s.specs[seg]
 	order := append([]string(nil), s.order...)
 	s.mu.RUnlock()
+
+	// 内置浏览:跨源 GET,给界面用
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if seg == "__list" {
+		s.serveList(w, r)
+		return
+	}
 
 	if seg == "" {
 		w.Header().Set("content-type", "text/html; charset=utf-8")

@@ -27,9 +27,37 @@
     StartMount(specs: Array<{ prefix: string; upstream: string }>): Promise<string>;
     MountDrive(drive: string): Promise<void>;
     UnmountDrive(drive: string): Promise<void>;
+    WebClientReady(): Promise<boolean>;
   };
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
   let mountBusy = $state(false);
+  /** 选项:是否自动尝试挂盘符(默认试一次,失败不弹 UAC,直接退到内置浏览)。 */
+  let autoMount = $state(localStorage.getItem("imtree.automount") !== "0");
+  function setAutoMount(v: boolean): void {
+    autoMount = v;
+    localStorage.setItem("imtree.automount", v ? "1" : "0");
+  }
+  /** 内置浏览(盘符不可用时的兜底):聚合根地址 + 当前路径 + 列表。 */
+  let browseRoot = $state("");
+  let browsePath = $state("/");
+  let browseEntries = $state<Array<{ name: string; dir: boolean; size: number; href: string }>>([]);
+  let browseBusy = $state(false);
+
+  async function browseTo(path: string): Promise<void> {
+    if (!browseRoot) return;
+    browseBusy = true;
+    browsePath = path;
+    try {
+      const r = await fetch(`${browseRoot}/__list?p=${encodeURIComponent(path)}`);
+      const data = (await r.json()) as { entries?: typeof browseEntries };
+      browseEntries = data.entries ?? [];
+    } catch (e) {
+      app.error = e instanceof Error ? e.message : String(e);
+      browseEntries = [];
+    } finally {
+      browseBusy = false;
+    }
+  }
 
   /**
    * 把所有可见共享目录聚合到**一个**盘符:每个目录按名字挂到聚合根下,
@@ -57,9 +85,24 @@
           : "没有可挂载的共享目录。";
         return;
       }
-      await shell.StartMount(specs);
-      await shell.MountDrive("W:");
-      app.notice = `已挂到 W:(聚合了 ${specs.length} 个目录${missing.length ? `,${missing.length} 个缺 WebDAV 服务` : ""})`;
+      const root = await shell.StartMount(specs);
+      // 按约定:默认尝试一次挂盘符,但**绝不触发 UAC**;不行就退到应用内浏览。
+      const ready = autoMount ? await shell.WebClientReady() : false;
+      if (ready) {
+        try {
+          await shell.MountDrive("W:");
+          app.notice = `已挂到 W:(聚合了 ${specs.length} 个目录${missing.length ? `,${missing.length} 个缺 WebDAV 服务` : ""})`;
+          return;
+        } catch (e) {
+          app.notice = `挂盘符失败(${e instanceof Error ? e.message : String(e)}),改用应用内浏览。`;
+        }
+      } else if (!autoMount) {
+        app.notice = "按设置不挂盘符,用应用内浏览。";
+      } else {
+        app.notice = "WebClient 未运行(不触发 UAC),改用应用内浏览。";
+      }
+      browseRoot = root;
+      await browseTo("/");
     } catch (e) {
       app.error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -249,6 +292,10 @@
         </button>
         <button class="btn btn--text btn--sm" type="button" disabled={mountBusy} onclick={unmountAll}>断开 W:</button>
         <span class="frow__sub">只占一个盘符;每个目录是 W: 下的一个文件夹</span>
+        <label class="frow__sub" style="display:flex;gap:6px;align-items:center">
+          <input type="checkbox" checked={autoMount} onchange={(e) => setAutoMount((e.currentTarget as HTMLInputElement).checked)} />
+          自动尝试挂盘符(失败不弹 UAC)
+        </label>
       </div>
     {/if}
     {#if app.shares.length === 0}
@@ -297,6 +344,44 @@
       </ul>
     {/if}
   </section>
+
+  {#if browseRoot}
+    <section class="acct__block">
+      <h2>浏览共享目录(不挂盘符)</h2>
+      <p class="acct__hint">
+        当前:{browsePath}
+        <button class="btn btn--text btn--sm" type="button" onclick={() => {
+          const parts = browsePath.replace(/\/$/, "").split("/").filter(Boolean);
+          parts.pop();
+          void browseTo(parts.length ? "/" + parts.join("/") + "/" : "/");
+        }}>上一级</button>
+        <button class="btn btn--text btn--sm" type="button" onclick={() => { browseRoot = ""; browseEntries = []; }}>关闭</button>
+        {#if browseBusy}· 读取中…{/if}
+      </p>
+      {#if browseEntries.length === 0}
+        <p class="acct__hint">这个目录是空的,或者上游不支持 WebDAV 列目录。</p>
+      {:else}
+        <ul class="flist">
+          {#each browseEntries as e (e.href)}
+            <li class="frow">
+              <div class="frow__ic" aria-hidden="true">{e.dir ? "目" : "文"}</div>
+              <div class="frow__meta">
+                <span class="frow__name">{e.name}</span>
+                <span class="frow__sub">{e.dir ? "目录" : `${e.size} B`}</span>
+              </div>
+              <div class="frow__act">
+                {#if e.dir}
+                  <button class="link" type="button" onclick={() => browseTo(browsePath.replace(/\/$/, "") + "/" + e.name + "/")}>进入</button>
+                {:else}
+                  <a class="link" href={browseRoot + e.href} target="_blank" rel="noreferrer">下载</a>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
 
   <section class="acct__block">
     <h2>登出</h2>
