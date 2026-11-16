@@ -84,7 +84,9 @@
       } else {
         app.notice = "WebClient 未运行(不触发 UAC),改用应用内浏览。";
       }
-      browseRoot = root;
+      // 浏览统一收在「文件 → 共享目录」,这里只提示并跳过去
+      app.screen = "files";
+      app.notice = "已切到「文件 → 共享目录」浏览。";
     } catch (e) {
       app.error = e instanceof Error ? e.message : String(e);
     } finally {
