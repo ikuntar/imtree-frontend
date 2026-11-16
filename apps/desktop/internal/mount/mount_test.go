@@ -100,6 +100,29 @@ func TestListEndpoint(t *testing.T) {
 	}
 }
 
+func TestCORSPreflightAllowsWrites(t *testing.T) {
+	s := New()
+	addr, err := s.Start()
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer s.Stop()
+	req, _ := http.NewRequest("OPTIONS", "http://"+addr+"/docs/a.txt", nil)
+	req.Header.Set("Origin", "http://wails.localhost")
+	req.Header.Set("Access-Control-Request-Method", "PUT")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("options: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("预检应 204,实际 %d", resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("Access-Control-Allow-Methods"), "PUT") {
+		t.Fatalf("预检没放行 PUT: %q", resp.Header.Get("Access-Control-Allow-Methods"))
+	}
+}
+
 func TestSetRejectsBadSpec(t *testing.T) {
 	s := New()
 	if err := s.Set([]Spec{{Prefix: "a/b", Upstream: "127.0.0.1:1"}}); err == nil {

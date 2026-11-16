@@ -8,6 +8,7 @@
    *  - 群授权的目标显示**群名**,拿不到就显示 id 尾巴,不显示 `conv:xxx` 原串。
    */
   import { app } from "./state.svelte.ts";
+  import FileBrowser from "./FileBrowser.svelte";
   import { shortTime } from "./format.ts";
 
   let oldPwd = $state("");
@@ -39,25 +40,7 @@
   }
   /** 内置浏览(盘符不可用时的兜底):聚合根地址 + 当前路径 + 列表。 */
   let browseRoot = $state("");
-  let browsePath = $state("/");
-  let browseEntries = $state<Array<{ name: string; dir: boolean; size: number; href: string }>>([]);
-  let browseBusy = $state(false);
 
-  async function browseTo(path: string): Promise<void> {
-    if (!browseRoot) return;
-    browseBusy = true;
-    browsePath = path;
-    try {
-      const r = await fetch(`${browseRoot}/__list?p=${encodeURIComponent(path)}`);
-      const data = (await r.json()) as { entries?: typeof browseEntries };
-      browseEntries = data.entries ?? [];
-    } catch (e) {
-      app.error = e instanceof Error ? e.message : String(e);
-      browseEntries = [];
-    } finally {
-      browseBusy = false;
-    }
-  }
 
   /**
    * 把所有可见共享目录聚合到**一个**盘符:每个目录按名字挂到聚合根下,
@@ -102,7 +85,6 @@
         app.notice = "WebClient 未运行(不触发 UAC),改用应用内浏览。";
       }
       browseRoot = root;
-      await browseTo("/");
     } catch (e) {
       app.error = e instanceof Error ? e.message : String(e);
     } finally {

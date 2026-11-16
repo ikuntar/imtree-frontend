@@ -2,6 +2,7 @@ package mount
 
 import (
 	"encoding/json"
+	"time"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ type davMultistatus struct {
 					Collection *struct{} `xml:"collection"`
 				} `xml:"resourcetype"`
 				Length string `xml:"getcontentlength"`
+				MTime  string `xml:"getlastmodified"`
 			} `xml:"prop"`
 		} `xml:"propstat"`
 	} `xml:"response"`
@@ -73,6 +75,11 @@ func (s *Server) serveList(w http.ResponseWriter, r *http.Request) {
 			for _, ps := range r.Props {
 				if ps.Prop.ResourceType.Collection != nil {
 					e.Dir = true
+				}
+				if ps.Prop.MTime != "" {
+					if ts, err := http.ParseTime(ps.Prop.MTime); err == nil {
+						e.MTime = ts.Format(time.RFC3339)
+					}
 				}
 				if ps.Prop.Length != "" {
 					var n int64

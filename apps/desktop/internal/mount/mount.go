@@ -92,6 +92,7 @@ type ListEntry struct {
 	Dir   bool   `json:"dir"`
 	Size  int64  `json:"size"`
 	Href  string `json:"href"`
+	MTime string `json:"mtime,omitempty"` // RFC3339(上游没给就省略)
 }
 
 // ServeHTTP 按第一段路径分发;根路径给一个可读的索引页(排障用)。
@@ -105,8 +106,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	order := append([]string(nil), s.order...)
 	s.mu.RUnlock()
 
-	// 内置浏览:跨源 GET,给界面用
+	// 内置浏览:跨源 + 允许文件浏览器需要的写方法(MKCOL/PUT/DELETE/MOVE 都会走预检)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "content-type, depth, destination, overwrite, if-match")
+	w.Header().Set("Access-Control-Expose-Headers", "content-length, etag, last-modified")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if seg == "__list" {
 		s.serveList(w, r)
 		return

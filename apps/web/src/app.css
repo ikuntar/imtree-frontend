@@ -1465,3 +1465,119 @@ time,
   color: var(--faint);
   border-top: 1px solid var(--rule);
 }
+
+/* ------------------------------------------------ 内置文件浏览器(不挂盘符时的兜底) */
+.fb {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  overflow: hidden;
+  outline: none;
+}
+.fb__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
+}
+.fb__crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.fb__sep {
+  color: var(--faint);
+}
+.fb__filter {
+  max-width: 200px;
+}
+.fb__spacer {
+  flex: 1;
+}
+.fb__body {
+  max-height: 52vh;
+  overflow: auto;
+  position: relative;
+}
+.fb__body--drop {
+  outline: 2px dashed var(--data);
+  outline-offset: -6px;
+}
+.fb__head,
+.fb__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 96px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+}
+.fb__head {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--rule);
+  height: 30px;
+  z-index: 1;
+}
+.fb__col {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--faint);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-align: left;
+  cursor: pointer;
+}
+.fb__col--time,
+.fb__col--size {
+  text-align: right;
+  justify-self: end;
+}
+.fb__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.fb__row {
+  height: 32px;
+  border-bottom: 1px solid var(--rule);
+  cursor: default;
+  font-size: 13px;
+}
+.fb__row:hover {
+  background: var(--raised);
+}
+.fb__row--on {
+  background: color-mix(in srgb, var(--data) 12%, transparent);
+}
+.fb__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fb__icon {
+  width: 18px;
+  display: inline-block;
+  text-align: center;
+}
+.fb__col--name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink);
+}
+.fb__new {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--rule);
+}
