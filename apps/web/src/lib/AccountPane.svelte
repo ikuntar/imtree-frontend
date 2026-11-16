@@ -311,7 +311,7 @@
                 {/if}
               {:else}
                 <select class="input" style="max-width:150px" aria-label={`把 ${s.name} 挂到会话`} bind:value={bindTarget[s.id]}>
-                  <option value="">挂到…</option>
+                  <option value="">挂到会话…</option>
                   {#each app.convs as c (c.id)}
                     <option value={c.id}>{c.name}</option>
                   {/each}
@@ -320,7 +320,7 @@
                   class="link"
                   type="button"
                   disabled={!bindTarget[s.id]}
-                  onclick={() => app.bindShareToConv(s.id, bindTarget[s.id])}>挂载</button>
+                  onclick={() => app.bindShareToConv(s.id, bindTarget[s.id])}>绑定</button>
               {/if}
             </div>
           </li>

@@ -29,10 +29,19 @@
 
   function grantTarget(g: { principal: string }): string {
     const [kind, id] = g.principal.split(":");
-    if (kind === "conv") return `群 ${id.slice(0, 8)}…`;
+    if (kind === "conv") {
+      const c = app.convs.find((x) => x.id === id);
+      return c ? `群「${c.name}」` : `群 ${id.slice(0, 8)}…`;
+    }
     if (kind === "agent") return `agent ${id}`;
     return id;
   }
+
+  // 切到「我的分享」时按需拉一次授权(否则要先进过「我的」页才有数据)
+  $effect(() => {
+    if (app.demo || app.screen !== "services" || tab !== "grants") return;
+    if (app.grants.issued.length === 0) void app.loadGrants();
+  });
 
   function share(s: { serviceId: string; name: string }): void {
     app.grantFor = { serviceId: s.serviceId, name: s.name };
@@ -104,7 +113,7 @@
       <ul class="flist">
         {#each app.grants.issued as g (g.id)}
           <li class="frow">
-            <div class="frow__ic" aria-hidden="true">{g.kind === "acl" ? "长" : "短"}</div>
+            <div class="frow__ic" aria-hidden="true">{g.kind === "acl" ? "策" : "授"}</div>
             <div class="frow__meta">
               <span class="frow__name">{g.resource}</span>
               <span class="frow__sub">

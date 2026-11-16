@@ -1408,7 +1408,7 @@ time,
 .flist {
   max-width: none;
 }
-.frow,
+.flist > .frow,
 .frow--head {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) 88px 132px 128px;
@@ -1445,7 +1445,7 @@ time,
 }
 
 @media (max-width: 760px) {
-  .frow,
+  .flist > .frow,
   .frow--head {
     grid-template-columns: 32px minmax(0, 1fr) auto;
   }
@@ -1607,4 +1607,39 @@ time,
 }
 .input--port {
   min-width: 118px;
+}
+
+
+/* 服务页:和文件页一样收在阅读宽度,条目不要横跨整个 2560 宽的窗口 */
+.svcs {
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+}
+.svcs .frow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.svcs .frow__meta {
+  flex: 1;
+  min-width: 0;
+}
+.svcs .frow__act {
+  flex: 0 0 auto;
+}
+
+
+/* 「我的」页里的列表行:两列(信息 + 操作),不要套文件列表的五列账本 */
+.acct .flist > .frow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.acct .flist > .frow .frow__meta {
+  flex: 1;
+  min-width: 0;
+}
+.acct .flist > .frow .frow__act {
+  flex: 0 0 auto;
 }
