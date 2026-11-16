@@ -608,10 +608,12 @@ DELETE /v1/shares/{id}/bind                      → 200 {"id":"…","bind_conv"
 
 #### `GET /v1/shares` 的可见性(2026-11-15 变更)
 
-可见来源有三类,按优先级判定并回填:
+可见来源有四类,按 `owner > public > bind_conv > grant` 判定并回填
+(属主恒可见:解绑后仍能看见自己的目录并重新挂载,否则 UI 会失去操作对象):
 
 | `visible_reason` | 条件 | `via` |
 |---|---|---|
+| `owner` | 我是目录属主(`shares.owner_id`) | `""` |
 | `public` | `bind_conv` 为空 **且 `shares.public=1`**(从未挂载过的公共目录) | `""` |
 | `bind_conv` | 我是绑定会话的成员 | `conv:<id>` |
 | `grant` | 命中 `grants`(user:/agent:/conv: 三类主体,acl 行不过期) | `grant:<id>` |

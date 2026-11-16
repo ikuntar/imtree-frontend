@@ -349,7 +349,7 @@ GET /v1/convs/{conv_id}/attachments?before=<seq|ts>&limit=50
 **另外**:若要支持"网页上把目录挂到会话",需要写接口(如 `POST /v1/shares/{id}/bind` + 属主校验)。
 **优先级**:P2(不影响已有分享/授权/连接;影响的是会话内"一眼看到本会话资源"的体验)。
 
-## 17. 目录属主解绑后看不到自己的目录(`/v1/shares` 缺 owner 分支)
+## 17. 目录属主解绑后看不到自己的目录(**已修:后端 361cd38**,`visible_reason=owner`,优先级 owner>public>bind_conv>grant;前端已接)
 
 **发现**:2026-11-15 前端真链验收(后端 `v0.3.10` / `6925749`),详细记录见
 `BACKEND-HANDOFF-RESOURCE-LIFECYCLE-20261115.md` §11。

@@ -78,7 +78,7 @@
                 <span class="cfiles__name" title={d.id}>{d.name}</span>
                 <span class="frow__sub">
                   {d.path || d.node}
-                  {#if d.reason === "bind_conv"}· 挂在本会话{:else if d.reason === "grant"}· 授权可见{:else if d.reason === "public"}· 公共目录{/if}
+                  {#if d.reason === "bind_conv"}· 挂在本会话{:else if d.reason === "grant"}· 授权可见{:else if d.reason === "owner"}· 我的目录{:else if d.reason === "public"}· 公共目录{/if}
                   {#if !d.online}· 节点离线{/if}
                 </span>
               </div>

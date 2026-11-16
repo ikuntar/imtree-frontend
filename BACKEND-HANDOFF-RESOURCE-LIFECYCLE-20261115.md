@@ -207,7 +207,7 @@ CREATE INDEX IF NOT EXISTS idx_grants_conv_principal
 
 ---
 
-## 11. 验收中发现的一个缺口(2026-11-15,前端实测,建议 P1)
+## 11. 验收中发现的一个缺口(**已修:后端 361cd38**,2026-11-16 前端复验通过)
 
 **现象**:目录属主解绑后,`GET /v1/shares` 里**看不到自己的目录了**,于是前端「我的 → 共享目录」
 里这一行消失,想再挂回去也没有入口(API 还认属主,但 UI 上没有对象可操作)。
@@ -236,3 +236,11 @@ OR s.owner_id = :uid
 **验收**:属主解绑后仍能在 `/v1/shares` 看到该行(reason=owner),可再次 bind;
 非属主看不到;其余可见性判定顺序不变(owner > public > bind_conv > grant)。
 前端拿到 `owner` 后会显示"属主的目录"并恢复「挂载」入口。
+
+### 复验(2026-11-16,后端 `361cd38`)
+
+- `go test -tags sqlite_fts5 ./internal/store/` → ok;
+- `scripts/e2e/resource_lifecycle.py` → 总计 17 项,通过 17 项;
+- 前端探针 `workspace/probe-share-owner.ts`:解绑后 `listShares()` 仍返回
+  `share:node-dev:docs@owner`,并能再次 `bind` 回群;
+- 界面:「我的 → 共享目录」显示 `我的目录 · 挂在本群「一号机房(夜班)」`,解绑后变 `我的目录 · 未挂载`,可再挂。
