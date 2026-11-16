@@ -17,11 +17,14 @@
     mappings: Record<string, string> | null;
     state: string;
     lastErr: string;
+    addrs?: Record<string, string>;
   }
 
   interface ShellApi {
     EngineStatus(): Promise<ShellStatus>;
     StartEngine(cloud: string, caMode: string, caPath: string, code: string, mappings: Record<string, string>): Promise<ShellStatus>;
+    MapService(serviceId: string, port: number): Promise<string>;
+    UnmapService(serviceId: string): Promise<void>;
     StopEngine(): Promise<void>;
     PickCAFile(): Promise<string>;
     DefaultCloud(host: string): Promise<string>;
@@ -46,7 +49,8 @@
 
   if (shell) {
     const host = location.hostname || "127.0.0.1";
-    void shell.DefaultCloud(host).then((c) => (cloud = cloud || c));
+    if (app.engineCloud) cloud = app.engineCloud;
+    else void shell.DefaultCloud(host).then((c) => (cloud = cloud || c));
     void shell.EngineStatus().then((s) => (status = s));
     timer = setInterval(() => {
       void shell.EngineStatus().then((s) => {
@@ -91,17 +95,51 @@
       return;
     }
     // 自签路线允许不选文件:壳会退到 %APPDATA%\\imtree\\root_ca.crt(便于预置/自动化)
-    // 默认把清单里的每个服务都映射上(端口留空 = 让系统分配,即 "0"),
-    // 否则会出现"引擎起来了、但一个映射都没有"(实测踩过)。
+    // **按需映射**:启动时不预开任何端口,用到哪个服务再点「映射」(见 mapOne)。
     const mappings: Record<string, string> = {};
-    for (const s of app.services) {
-      const v = (mappingPorts[s.serviceId] ?? "").trim();
-      mappings[s.serviceId] = v || "0";
-    }
     busy = true;
     try {
       status = await shell.StartEngine(cloud.trim(), caMode, caPath, code.trim(), mappings);
       code = ""; // 一次性码:交给引擎后立刻从界面抹掉
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** 按需映射:给某个服务开一个本地端口(空=自动)。端口冲突等错误直接显示,不动已有映射。 */
+  async function mapOne(sid: string): Promise<void> {
+    if (!shell) return;
+    err = null;
+    const raw = (mappingPorts[sid] ?? "").trim();
+    const port = raw ? Number(raw) : 0;
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      err = "端口要写 1-65535,留空=自动分配。";
+      return;
+    }
+    busy = true;
+    try {
+      const addr = await shell.MapService(sid, port);
+      localAddrs = { ...localAddrs, [sid]: addr };
+      status = await shell.EngineStatus();
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function unmapOne(sid: string): Promise<void> {
+    if (!shell) return;
+    err = null;
+    busy = true;
+    try {
+      await shell.UnmapService(sid);
+      const next = { ...localAddrs };
+      delete next[sid];
+      localAddrs = next;
+      status = await shell.EngineStatus();
     } catch (e) {
       err = e instanceof Error ? e.message : String(e);
     } finally {
@@ -189,8 +227,15 @@
               {#if localPortOf(s.serviceId)}
                 <span class="frow__sub">{localAddrOf(s.serviceId)}</span>
                 <button class="link" type="button" onclick={() => shell!.OpenLocalMapping(localPortOf(s.serviceId)!)}>打开</button>
+                <button class="link" type="button" onclick={() => unmapOne(s.serviceId)}>停止</button>
               {:else}
-                <span class="frow__sub">未映射</span>
+                <input
+                  class="input input--port"
+                  bind:value={mappingPorts[s.serviceId]}
+                  placeholder="端口(空=自动)"
+                  aria-label={`${s.name} 的本地端口`}
+                />
+                <button class="link" type="button" disabled={busy} onclick={() => mapOne(s.serviceId)}>映射</button>
               {/if}
             {:else}
               <input
@@ -204,6 +249,8 @@
         </li>
       {/each}
     </ul>
-    <p class="acct__hint">映射只在桌面端本机可用;端口留空由系统分配。</p>
+    <p class="acct__hint">
+      映射只在桌面端本机可用,且按需开端口:启动引擎不占用任何端口,点「映射」才监听;留空由系统分配。
+    </p>
   </section>
 {/if}

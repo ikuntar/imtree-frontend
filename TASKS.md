@@ -129,6 +129,7 @@
 - [x] 引擎接线(Windows 实测):配对(L1)→ online → 自动映射 → 本地端口可取到上游内容 → 「打开」拉系统浏览器;
       device_id/refresh 落 `%APPDATA%\imtree\engine.json`(待换 Windows 凭据库)
 - [x] 映射管理页:起映射(端口可指定,留空自动)、显示真实映射地址、「打开本地映射」可用
+- [x] 服务转发改为**按需映射**:启动引擎不占端口,点「映射」才监听,可单独停止(headless 探针验收)
 - [ ] `Platform` 接口 Windows 实现:托盘、开机自启(默认关)、装根 CA、`net use` 挂载与回退
 - [ ] 单实例锁(第二次启动聚焦已有窗口)
 - [ ] 打包:exe + WebView2 检测/引导;安装包(NSIS)可选

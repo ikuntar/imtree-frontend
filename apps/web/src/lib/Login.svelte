@@ -41,6 +41,10 @@
     busy = true;
     try {
       let target = server.replace(/\/+$/, "");
+      // 记下真实的云端主机(给桌面引擎的默认帧口用):https://host:8443 → host:8444
+      const bare = target.replace(/^https?:\/\//, "");
+      const host = bare.replace(/:\d+$/, "");
+      if (host && host !== "dev") app.engineCloud = `${host}:8444`;
       if (shell) {
         // 壳里:后端地址交给 Go 起本地反代,界面只连 127.0.0.1(证书由 Go 处理)
         target = await shell.StartProxy(target, caMode, caPath);

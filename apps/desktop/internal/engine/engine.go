@@ -10,6 +10,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -46,6 +47,13 @@ type Event struct {
 	LocalAddr string `json:"localAddr"`
 	Reason    string `json:"reason"`
 	TS        int64  `json:"ts"`
+}
+
+// mapper 是"运行期按需映射"的能力(真实实现是 *imtreeclient.Client)。
+// 引擎跑起来之后才允许加/减映射:端口按需占用,不预先给每个服务都开一个。
+type mapper interface {
+	Map(serviceID string, port int) (string, error)
+	Unmap(serviceID string) error
 }
 
 // runner 是引擎的可替换内核:真实实现跑 imtreeclient.Client.Run,测试用假实现。
@@ -147,6 +155,61 @@ func (m *Manager) Stop() {
 		cancel()
 	}
 	m.safeEmitStatus(Status{})
+}
+
+// Map 在运行中的引擎上临时开一个本地端口(port=0 由系统分配)。
+// 返回实际监听地址(127.0.0.1:<port>)。端口冲突等错误原样返回,不改已有映射。
+func (m *Manager) Map(serviceID string, port int) (string, error) {
+	if serviceID == "" {
+		return "", errors.New("缺 service_id")
+	}
+	m.mu.Lock()
+	cur := m.current
+	m.mu.Unlock()
+	if cur == nil {
+		return "", errors.New("引擎未运行:先配对启动")
+	}
+	mp, ok := cur.(mapper)
+	if !ok {
+		return "", errors.New("当前引擎不支持运行期映射")
+	}
+	addr, err := mp.Map(serviceID, port)
+	if err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	if m.status.Addrs == nil {
+		m.status.Addrs = map[string]string{}
+	}
+	m.status.Addrs[serviceID] = addr
+	if m.status.Mappings == nil {
+		m.status.Mappings = map[string]string{}
+	}
+	m.status.Mappings[serviceID] = fmt.Sprintf("%d", port)
+	m.mu.Unlock()
+	return addr, nil
+}
+
+// Unmap 关掉某服务的本地端口;幂等(没映射过也算成功)。
+func (m *Manager) Unmap(serviceID string) error {
+	m.mu.Lock()
+	cur := m.current
+	m.mu.Unlock()
+	if cur == nil {
+		return errors.New("引擎未运行")
+	}
+	mp, ok := cur.(mapper)
+	if !ok {
+		return errors.New("当前引擎不支持运行期映射")
+	}
+	if err := mp.Unmap(serviceID); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.status.Addrs, serviceID)
+	delete(m.status.Mappings, serviceID)
+	m.mu.Unlock()
+	return nil
 }
 
 // Status 返回当前状态。

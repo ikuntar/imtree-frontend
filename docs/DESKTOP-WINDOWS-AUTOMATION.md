@@ -144,3 +144,35 @@ WebView 根本不碰证书,Windows 证书库支持与否不再相关。
 
 验证脚本:`scripts/windows/capture-window.ps1`(DPI aware 整窗截图)、
 `scripts/windows/open-conv-files.ps1`(对话 → 打开某个会话 → 点「文件 N」拉抽屉)。
+
+
+---
+
+## 八、服务转发改成"按需映射"(2026-11-16)
+
+以前是启动引擎就把清单里每个服务都开一个本地端口;现在**启动不占端口**,点「映射」才监听。
+
+- 壳:`engine.Manager.Map(serviceID, port)` / `Unmap(serviceID)`,底层是 `imtreeclient.Client.Map/Unmap`
+  (运行期可加/减映射,端口冲突原样返回、不动已有映射)。
+- 界面:服务行在运行态显示「端口(空=自动) + 映射」;映射后显示 `127.0.0.1:<port>`、「打开」、「停止」。
+- 单测:`go test ./internal/engine` 覆盖"未运行时拒绝映射、映射写状态、解映射清状态、端口冲突不脏状态"。
+
+### 验收(headless,可重复)
+
+```bash
+bash workspace/probe-ondemand.sh
+```
+
+引擎 `-on-demand node-dev:webdav` 启动后按顺序输出:
+
+```
+state online → probe before-map → mapping 127.0.0.1:44502 → probe mapped-on-demand
+→ probe http-200 "<!DOCTYPE HTML>…" → mapping unmapped
+```
+
+即:启动时没有任何映射;点映射才监听;端口真的能转发(取到上游 200);关掉后事件里地址为空。
+
+### 附:壳里的默认云端地址
+
+壳内界面跑在 `wails.localhost`,直接取 `location.hostname` 会得到 `wails.localhost:8444`(连不上)。
+现在登录时把用户填的后端地址记下来(`https://host:8443` → `host:8444`)作为引擎默认值。

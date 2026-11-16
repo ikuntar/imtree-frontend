@@ -60,6 +60,9 @@ export function deviceName(): string {
 class AppState {
   demo = $state(true);
   screen = $state<Screen>("chats");
+  /** 用户登录时填的后端地址推导出的"帧口地址"(host:8444),给桌面壳的引擎做默认值。
+   *  壳里界面跑在 wails.localhost 上,直接用 location.hostname 会得到 wails.localhost:8444(连不上)。 */
+  engineCloud = $state("");
   connection = $state<Connection>("offline");
   /** 进入 offline 的时刻:短暂抖动(引擎/WS 1 秒级重连)不该被渲染成"连接已断开"。 */
   offlineAt = $state<number | null>(null);

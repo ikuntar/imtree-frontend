@@ -142,6 +142,20 @@ func (a *App) StartEngine(cloud, caMode, caPath, code string, mappings map[strin
 	})
 }
 
+// MapService 在运行中的引擎上**按需**开一个本地端口(port=0 自动分配)。
+// 这是"服务转发按需映射"的入口:不再启动时把所有服务都映射一遍。
+func (a *App) MapService(serviceID string, port int) (string, error) {
+	if port < 0 || port > 65535 {
+		return "", errors.New("端口不合法(0-65535)")
+	}
+	return a.mgr.Map(serviceID, port)
+}
+
+// UnmapService 关掉某服务的本地端口(幂等)。
+func (a *App) UnmapService(serviceID string) error {
+	return a.mgr.Unmap(serviceID)
+}
+
 // StopEngine 停止引擎(幂等)。
 func (a *App) StopEngine() { a.mgr.Stop() }
 
