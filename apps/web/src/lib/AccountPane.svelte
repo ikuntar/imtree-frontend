@@ -21,6 +21,65 @@
   /** 待确认解绑的目录 id(解绑后属主暂时也看不见它,见后端 #17,所以先确认)。 */
   let confirmUnbind = $state<string | null>(null);
 
+  /** 桌面壳 API(浏览器里没有 → 挂载按钮不渲染)。 */
+  type ShellApi = {
+    MapService(serviceId: string, port: number): Promise<string>;
+    StartMount(specs: Array<{ prefix: string; upstream: string }>): Promise<string>;
+    MountDrive(drive: string): Promise<void>;
+    UnmountDrive(drive: string): Promise<void>;
+  };
+  const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
+  let mountBusy = $state(false);
+
+  /**
+   * 把所有可见共享目录聚合到**一个**盘符:每个目录按名字挂到聚合根下,
+   * 上游用该目录所在节点的 WebDAV 服务映射端口(按需映射,不预开)。
+   */
+  async function mountAll(): Promise<void> {
+    if (!shell) return;
+    app.error = null;
+    mountBusy = true;
+    try {
+      const specs: Array<{ prefix: string; upstream: string }> = [];
+      const missing: string[] = [];
+      for (const sh of app.shares) {
+        const svc = app.services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
+        if (!svc) {
+          missing.push(sh.name);
+          continue;
+        }
+        const addr = await shell.MapService(svc.serviceId, 0);
+        specs.push({ prefix: sh.name, upstream: addr });
+      }
+      if (specs.length === 0) {
+        app.error = missing.length
+          ? `这些目录所在节点没有注册 WebDAV 服务:${missing.join("、")}`
+          : "没有可挂载的共享目录。";
+        return;
+      }
+      await shell.StartMount(specs);
+      await shell.MountDrive("W:");
+      app.notice = `已挂到 W:(聚合了 ${specs.length} 个目录${missing.length ? `,${missing.length} 个缺 WebDAV 服务` : ""})`;
+    } catch (e) {
+      app.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      mountBusy = false;
+    }
+  }
+
+  async function unmountAll(): Promise<void> {
+    if (!shell) return;
+    mountBusy = true;
+    try {
+      await shell.UnmountDrive("W:");
+      app.notice = "已断开 W:。";
+    } catch (e) {
+      app.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      mountBusy = false;
+    }
+  }
+
   $effect(() => {
     if (!app.demo && app.screen === "me") void app.loadAccount();
   });
@@ -183,6 +242,15 @@
     <p class="acct__hint">
       目录属于属主,不跟着群走:挂到某个会话只是让该会话成员看见;也可以按授权给个人/别的群(多受众)。
     </p>
+    {#if shell && app.shares.length > 0}
+      <div class="acct__form">
+        <button class="btn btn--sm" type="button" disabled={mountBusy} onclick={mountAll}>
+          全部挂到 W:
+        </button>
+        <button class="btn btn--text btn--sm" type="button" disabled={mountBusy} onclick={unmountAll}>断开 W:</button>
+        <span class="frow__sub">只占一个盘符;每个目录是 W: 下的一个文件夹</span>
+      </div>
+    {/if}
     {#if app.shares.length === 0}
       <p class="acct__hint">没有可挂载的共享目录(由节点侧配置)。</p>
     {:else}

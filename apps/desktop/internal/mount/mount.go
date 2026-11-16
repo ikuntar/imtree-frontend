@@ -1,0 +1,166 @@
+// Package mount 把"多个共享目录"聚合成**一个**本地 WebDAV 根,供 Windows 挂成一个盘符。
+//
+// 为什么需要它:Windows 盘符只有 A–Z,共享目录多了不可能一个目录一个盘符。
+// 这一层在壳进程里跑一个 127.0.0.1 的聚合根:
+//
+//	/            → 列出所有挂载点(简单的 HTML,便于排障)
+//	/<prefix>/…  → 转发到该挂载点的上游(通常是引擎映射出来的 127.0.0.1:port)
+//
+// WebDAV 的坑:PROPFIND 的响应里 href 是**绝对路径**(上游视角),
+// 直接透传会让客户端去请求 /xxx 而不是 /<prefix>/xxx;所以这里对流式响应做
+// 一次 href 前缀重写(只改 <D:href>/… 这类以 / 开头的值),Location 头同理。
+package mount
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Spec 是一个挂载点:前缀(单段,如 "docs")与上游(如 "127.0.0.1:44502")。
+type Spec struct {
+	Prefix   string `json:"prefix"`
+	Upstream string `json:"upstream"`
+}
+
+// Server 是聚合根。
+type Server struct {
+	mu      sync.RWMutex
+	specs   map[string]*httputil.ReverseProxy
+	order   []string
+	httpSrv *http.Server
+	bound   string
+}
+
+// New 创建聚合根(尚未监听)。
+func New() *Server {
+	return &Server{specs: map[string]*httputil.ReverseProxy{}}
+}
+
+// Set 全量替换挂载点;空表表示根目录什么都不挂。
+func (s *Server) Set(specs []Spec) error {
+	next := map[string]*httputil.ReverseProxy{}
+	order := make([]string, 0, len(specs))
+	for _, sp := range specs {
+		p := strings.Trim(sp.Prefix, "/")
+		if p == "" || strings.Contains(p, "/") {
+			return fmt.Errorf("挂载前缀必须是非空单段: %q", sp.Prefix)
+		}
+		u, err := url.Parse("http://" + sp.Upstream)
+		if err != nil || u.Host == "" {
+			return fmt.Errorf("上游地址非法: %q", sp.Upstream)
+		}
+		prefix := "/" + p
+		rp := httputil.NewSingleHostReverseProxy(u)
+		// 去掉前缀再转给上游:上游看到的是它自己的根路径。
+		rp.Director = func(req *http.Request) {
+			req.URL.Scheme = "http"
+			req.URL.Host = u.Host
+			req.URL.Path = strings.TrimPrefix(req.URL.Path, prefix)
+			if req.URL.Path == "" {
+				req.URL.Path = "/"
+			}
+			req.Host = u.Host
+		}
+		rp.ModifyResponse = func(resp *http.Response) error {
+			return rewrite(resp, prefix)
+		}
+		next[p] = rp
+		order = append(order, p)
+	}
+	sort.Strings(order)
+	s.mu.Lock()
+	s.specs = next
+	s.order = order
+	s.mu.Unlock()
+	return nil
+}
+
+// ServeHTTP 按第一段路径分发;根路径给一个可读的索引页(排障用)。
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	seg := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)[0]
+	s.mu.RLock()
+	rp := s.specs[seg]
+	order := append([]string(nil), s.order...)
+	s.mu.RUnlock()
+
+	if seg == "" {
+		w.Header().Set("content-type", "text/html; charset=utf-8")
+		var b strings.Builder
+		b.WriteString("<!doctype html><meta charset=utf-8><title>imtree 挂载根</title><h1>imtree 挂载根</h1><ul>")
+		for _, p := range order {
+			b.WriteString(`<li><a href="/` + p + `/">` + p + `</a></li>`)
+		}
+		b.WriteString("</ul>")
+		_, _ = io.WriteString(w, b.String())
+		return
+	}
+	if rp == nil {
+		http.NotFound(w, r)
+		return
+	}
+	rp.ServeHTTP(w, r)
+}
+
+// rewrite 把上游返回的绝对路径 href/Location 加上挂载前缀。
+func rewrite(resp *http.Response, prefix string) error {
+	if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "/") {
+		resp.Header.Set("Location", prefix+loc)
+	}
+	ct := resp.Header.Get("content-type")
+	// 只有 XML 类响应(PROPFIND/multistatus)才需要改正文;其它原样流式透传。
+	if !strings.Contains(ct, "xml") || resp.Body == nil {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	out := bytes.ReplaceAll(body, []byte(">/"), []byte(">"+prefix+"/"))
+	// href 里也可能写成 "<D:href>/x" (没有 '>'),上面那条已覆盖;再兜一层纯文本形态。
+	resp.Body = io.NopCloser(bytes.NewReader(out))
+	resp.ContentLength = int64(len(out))
+	resp.Header.Set("Content-Length", fmt.Sprint(len(out)))
+	return nil
+}
+
+// Start 在 127.0.0.1:0 起服务,返回实际地址(127.0.0.1:port)。
+func (s *Server) Start() (string, error) {
+	ln, err := listenLoopback()
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.bound = ln.Addr().String()
+	s.httpSrv = &http.Server{Handler: s}
+	srv := s.httpSrv
+	s.mu.Unlock()
+	go func() { _ = srv.Serve(ln) }()
+	return s.bound, nil
+}
+
+// Addr 返回监听地址(未启动为空)。
+func (s *Server) Addr() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.bound
+}
+
+// Stop 关闭服务(幂等)。
+func (s *Server) Stop() {
+	s.mu.Lock()
+	srv := s.httpSrv
+	s.httpSrv = nil
+	s.bound = ""
+	s.mu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+}

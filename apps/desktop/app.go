@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	_ "embed"
-	"io/fs"
 	"errors"
+	"fmt"
+	"io/fs"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"imtreefrontend/desktop/internal/engine"
+	"imtreefrontend/desktop/internal/mount"
 	"imtreefrontend/desktop/internal/proxy"
 )
 
@@ -32,6 +36,8 @@ type App struct {
 	// (Windows 的证书库不收自签根,直连必失败,而且不能要求用户装证书)
 	proxyURL string
 	proxySrv *proxy.Server
+	// 聚合挂载根:多个共享目录挂在一个本地根下,Windows 只挂一个盘符(W:)
+	mountSrv *mount.Server
 }
 
 // EngineStatus 是给界面看的状态快照(不含凭据)。字段名与 internal/engine.Status 一致。
@@ -140,6 +146,80 @@ func (a *App) StartEngine(cloud, caMode, caPath, code string, mappings map[strin
 		Mappings:   mappings,
 		StatePath:  statePath(),
 	})
+}
+
+// StartMount 起"聚合挂载根":多个共享目录挂在同一个本地根下,Windows 只挂一个盘符。
+// specs 的前缀是单段目录名(share 名),upstream 是引擎映射出来的 127.0.0.1:port。
+func (a *App) StartMount(specs []mount.Spec) (string, error) {
+	if len(specs) == 0 {
+		return "", errors.New("没有可挂载的目录")
+	}
+	if a.mountSrv == nil {
+		a.mountSrv = mount.New()
+	}
+	if err := a.mountSrv.Set(specs); err != nil {
+		return "", err
+	}
+	if a.mountSrv.Addr() == "" {
+		return a.mountSrv.Start()
+	}
+	return a.mountSrv.Addr(), nil
+}
+
+// StopMount 关掉聚合根(盘符由 UnmountDrive 单独处理)。
+func (a *App) StopMount() {
+	if a.mountSrv != nil {
+		a.mountSrv.Stop()
+	}
+}
+
+// MountStatus 返回聚合根地址(未启动为空串)。
+func (a *App) MountStatus() string {
+	if a.mountSrv == nil {
+		return ""
+	}
+	return a.mountSrv.Addr()
+}
+
+// MountDrive 把聚合根挂成一个盘符(默认 W:)。
+// 只对 127.0.0.1 生效;WebClient 未启动/被禁用时 net use 会失败,错误原样返回给界面。
+func (a *App) MountDrive(drive string) error {
+	addr := a.MountStatus()
+	if addr == "" {
+		return errors.New("聚合根还没起:先调用 StartMount")
+	}
+	if drive == "" {
+		drive = "W:"
+	}
+	// 安全检查:只允许 A-Z 单字母盘符,且不动 A/B/C
+	if len(drive) != 2 || drive[1] != ':' || drive[0] < 'D' || drive[0] > 'Z' {
+		return errors.New("盘符只接受 D:-Z:")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	_ = host // 恒为 127.0.0.1
+	target := `\\127.0.0.1@` + port + `\DavWWWRoot`
+	cmd := exec.Command("net", "use", drive, target, "/persistent:no")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("net use 失败: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// UnmountDrive 断开盘符(幂等)。
+func (a *App) UnmountDrive(drive string) error {
+	if drive == "" {
+		drive = "W:"
+	}
+	cmd := exec.Command("net", "use", drive, "/delete", "/y")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("net use /delete 失败: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // MapService 在运行中的引擎上**按需**开一个本地端口(port=0 自动分配)。

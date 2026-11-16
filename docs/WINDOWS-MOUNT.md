@@ -140,3 +140,22 @@ net use W: /delete /y
 要彻底回退 `.reg` 改动:`reg import` 前先 `reg export` 备份;或把
 `FileSizeLimitInBytes` 改回 `dword:03200000`、`Start` 改回 `dword:00000003`、
 删掉 `AuthForwardServerList`。
+
+---
+
+## 7. 多目录只挂一个盘符(聚合根,2026-11-16)
+
+壳里新增 `internal/mount`:在 127.0.0.1 起一个聚合 WebDAV 根,把**每个共享目录**挂成根下的一个文件夹:
+
+```
+W:\docs\    → 127.0.0.1:<port1>
+W:\media\   → 127.0.0.1:<port2>
+```
+
+- 每个上游是引擎**按需映射**出来的本地端口(见 §8),不预先占端口;
+- PROPFIND 响应里的绝对 `href` 会补上挂载前缀(否则客户端会去请求 `/xxx` 而不是 `/docs/xxx`);
+- 只挂一个盘符:目录再多也只是 W: 下的文件夹,不消耗 A–Z;
+- 未知前缀直接 404,不会串到别的目录。
+
+界面入口:「我的 → 共享目录 → 全部挂到 W: / 断开 W:」。当前只挂有 `\<node>:webdav` 服务的目录,
+缺该服务的会提示出来。`net use` 依赖 WebClient(见 §4 的注册表),本机尚未做真机挂载验收。
