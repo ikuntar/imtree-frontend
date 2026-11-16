@@ -1587,3 +1587,24 @@ time,
   align-self: flex-start;
   margin-bottom: 2px;
 }
+
+/* 控件文字不许被压断:窄列里"公网证书/自签 CA/配对并启动"曾被截成半个字 */
+.btn,
+.seg__i,
+.link,
+.acct__block h2,
+.frow__name {
+  white-space: nowrap;
+}
+.seg {
+  flex-wrap: wrap;
+}
+.acct__form,
+.files__bar,
+.fb__bar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.input--port {
+  min-width: 118px;
+}
