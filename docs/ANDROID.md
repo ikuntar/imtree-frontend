@@ -85,7 +85,7 @@ Playwright 的 `connectOverCDP` 在 Android WebView 上会因 `Browser.setDownlo
 | 按需映射 | `node-dev:webdav → 127.0.0.1:38337` |
 | 数据面 | `adb forward 18081→38337` 取上游内容 HTTP 200，标记串一致 |
 | 「打开」入口 | 拉起系统 Chrome，页面显示上游内容与 `127.0.0.1:38337` |
-| 息屏 30 分钟存活 | 脚本 `workspace/android-screenoff.sh` 运行中（结果回填本节） |
+| 息屏 30 分钟存活 | 通过（2026-12-01 16:20–16:50）：pid 19335 全程未变，映射监听持续存在，结束时经 adb forward 取上游仍 HTTP 200 |
 
 ## 已知边界
 
