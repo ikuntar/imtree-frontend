@@ -34,7 +34,10 @@
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
 
   let cloud = $state("");
-  let caMode = $state<"public" | "self">("public");
+  // Android 壳:自托管服务器多为自签 CA(安装包内置开发根 CA),默认自签;桌面壳维持公网证书优先。
+  let caMode = $state<"public" | "self">(
+    (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public",
+  );
   let caPath = $state("");
   let code = $state("");
   let mappingPorts = $state<Record<string, string>>({});
@@ -184,7 +187,7 @@
   <section class="acct__block">
     <h2>本地转发引擎</h2>
     <p class="acct__hint">
-      引擎用独立的设备号与配对口令(与网页聊天分开),账号里能看到第二台"Windows 桌面端"。
+      引擎用独立的设备号与配对口令(与网页聊天分开),账号里能看到第二台设备(桌面端 / 手机端)。
     </p>
 
     {#if running}
@@ -250,7 +253,7 @@
       {/each}
     </ul>
     <p class="acct__hint">
-      映射只在桌面端本机可用,且按需开端口:启动引擎不占用任何端口,点「映射」才监听;留空由系统分配。
+      映射只在本机可用,且按需开端口:启动引擎不占用任何端口,点「映射」才监听;留空由系统分配。
     </p>
   </section>
 {/if}

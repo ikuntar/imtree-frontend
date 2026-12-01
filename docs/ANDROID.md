@@ -1,0 +1,94 @@
+# Android 客户端(apps/android)
+
+状态：2026-12-01 真机跑通（LG G8 / LM-G820，Android 10 / API 29，arm64-v8a，Magisk）。
+
+## 形态
+
+```
+Kotlin 壳(MainActivity + EngineService 前台服务)
+  └─ WebView ── http://127.0.0.1:<随机端口> ──▶ 本机 Go 进程(libimtreeshell.so)
+                                                   ├─ 静态界面(apps/web 构建产物,go:embed)
+                                                   ├─ /v1 /files /ws → 反代到后端(Go TLS,pin 根 CA)
+                                                   └─ /__shell/* 引擎控制面(StartEngine/MapService/…)
+```
+
+- 一份 Web 界面（`apps/web`），桌面壳 / Android / 浏览器共用；Android 不写第二套 UI。
+- 网页里的 `window.go`（Wails API）由构建时注入的 `shell-shim.js` 映射到 `/__shell/*`，界面代码无平台分支。
+- 引擎复用桌面壳的 `internal/engine`（后端 `pkg/imtreeclient`），独立 device_id + 独立配对口令。
+
+## 为什么不是 WebView 直连后端
+
+1. 自签 CA 无法让 WebView 信任；让用户装根证书不可接受（与桌面壳同一结论）。
+2. 页面与接口同源后，CORS / `allowed_origins` / 混合内容三个坑一起消失。
+3. 引擎本来就要在本机常驻，顺手承担反代，架构与桌面壳一致（`internal/proxy`）。
+
+## Android 10+ 的 exec 限制（M7 关键结论）
+
+系统不允许 app 从可写数据目录 `execve`。做法：Go 二进制命名 `libimtreeshell.so` 放进
+`jniLibs/arm64-v8a`，`packaging.jniLibs.useLegacyPackaging = true`（合并清单里
+`extractNativeLibs=true`）→ 安装时解压到 `nativeLibraryDir`，从那里执行是允许的。
+
+**实测**：LG G8（API 29）上 `ProcessBuilder` 直接拉起成功，日志
+`LISTEN=http://127.0.0.1:39419`；进程随 App 前台服务存活。
+
+## 构建
+
+```bash
+bash scripts/android-build.sh            # Web → Go 壳 → APK
+bash scripts/android-build.sh --install  # 再装到第一台 adb 设备
+```
+
+前置：Android SDK（`ANDROID_HOME`，默认 `~/toolchains/android-sdk`）、JDK 17、后端克隆在
+`../../../imtree`（`apps/desktop/go.mod` 的 replace）。Gradle 8.7（wrapper 已配腾讯镜像），
+依赖走阿里云镜像（`~/.gradle/init.gradle` 或 settings.gradle.kts 里的仓库顺序）。
+
+构建脚本会：① `VITE_BASE=./` 构建 Web；② 拷进 `cmd/android-shell/webdist` 并注入
+`shell-shim.js`；③ 交叉编译 `GOOS=android GOARCH=arm64 CGO_ENABLED=0`；
+④ Gradle 打包。`webdist/`、`dev-root-ca.pem`、jniLibs 的 `.so` 都不入库。
+
+## 开发期真链联调（无公网）
+
+```bash
+python3 scripts/dev/gateway.py start          # WSL 本机 8443/8444
+adb reverse tcp:8443 tcp:8443                 # 手机 127.0.0.1:8443 → WSL
+adb reverse tcp:8444 tcp:8444                 # 引擎云端帧口
+# 手机 App 登录页填 https://127.0.0.1:8443，证书选「自签 CA」（Android 默认已选）
+```
+
+- 安装包内置开发根 CA（构建时从 `workspace/dev-data/pki/root_ca.crt` 拷入；没有则该模式不可用）。
+- 生产走公网证书（`caMode=public`，系统信任），不需要内置 CA。
+- 服务转发联调：起 `imtree-node`（注册服务）→ 手机「服务 → 本机引擎 → 发配对口令 → 配对并启动」
+  → 服务行点「映射」→ `adb forward tcp:18081 tcp:<映射端口>` → 从 WSL 访问验证。
+
+## 真机自动化（WebView DevTools）
+
+`WebView.setWebContentsDebuggingEnabled(true)`（debug 构建）后：
+
+```bash
+PID=$(adb shell pidof com.imtree.app)
+adb forward tcp:9333 localabstract:webview_devtools_remote_$PID
+node workspace/cdp.mjs dump|login|pair|engine|map|send|eval
+```
+
+Playwright 的 `connectOverCDP` 在 Android WebView 上会因 `Browser.setDownloadBehavior`
+失败（不支持 browser 级 context 管理），所以要连页面级 CDP（脚本已按此实现）。
+
+## 2026-12-01 真机验收记录
+
+| 项 | 结果 |
+|---|---|
+| WebView 载入本机壳界面 | 通过（`http://127.0.0.1:42767`） |
+| 登录 alice（经 adb reverse → 本机网关） | 通过，历史消息渲染 |
+| 手机发消息 | 后端库确认落库（seq=120） |
+| 对端实时推送 | 通过（bob → 手机，界面显示已发） |
+| 引擎配对启动 | `state=online`（cloud 127.0.0.1:8444） |
+| 按需映射 | `node-dev:webdav → 127.0.0.1:38337` |
+| 数据面 | `adb forward 18081→38337` 取上游内容 HTTP 200，标记串一致 |
+| 「打开」入口 | 拉起系统 Chrome，页面显示上游内容与 `127.0.0.1:38337` |
+| 息屏 30 分钟存活 | 脚本 `workspace/android-screenoff.sh` 运行中（结果回填本节） |
+
+## 已知边界
+
+- 映射端口监听 `127.0.0.1`，Android 没有「按 App 隔离回环」——映射期间同机任何 App 都能连（与后端文档一致，对策=随机端口/用完即关）。
+- 内置开发 CA 只应出现在 debug 包；发布包不要带。
+- 尚未做：SAF DocumentsProvider（把共享目录暴露给系统文件选择器）、开机自启、通知栏快捷操作、正式签名与分发。

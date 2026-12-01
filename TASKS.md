@@ -134,9 +134,14 @@
 - [ ] 单实例锁(第二次启动聚焦已有窗口)
 - [ ] 打包:exe + WebView2 检测/引导;安装包(NSIS)可选
 
-## M7 Android(spike 门槛后)
-- [ ] 真机 spike:`lib*.so` exec 引擎 / 前台服务 + 父进程自退 / 息屏 30 分钟存活
-- [ ] 通过 → 原生壳(WebView + 引擎桥)+ SAF DocumentsProvider;不通过 → 手机只用 PWA 并写明
+## M7 Android(真机已跑通,详见 `docs/ANDROID.md`)
+- [x] 真机 spike(2026-12-01,LG G8 / Android 10 / arm64):`lib*.so` 从 nativeLibraryDir exec 成功;
+      前台服务保活;父进程消失 1s 内自退
+- [x] 原生壳:WebView 载入同一份 Web 界面 + 本机 Go 进程(静态站点 / 反代 / 引擎控制面),用户零证书
+- [x] 真链:登录、收发、历史消息;服务配对 → online → 按需映射 → 数据面取到上游内容;「打开」拉起系统浏览器
+- [ ] 息屏 30 分钟存活验收(脚本已跑,结果回填 `docs/ANDROID.md`)
+- [ ] SAF DocumentsProvider(把共享目录暴露给系统文件选择器)
+- [ ] 正式签名/发布包(内置开发根 CA 只留 debug;开机自启默认关)
 
 ## M8 硬化与可选
 - [ ] 证书信任引导页(仅自签 CA 退路时才做)

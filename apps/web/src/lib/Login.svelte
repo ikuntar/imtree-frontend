@@ -15,7 +15,11 @@
   // TLS 由 Go 用 pin 的根 CA 处理 —— 用户零操作,也不需要装任何证书。
   type ShellApi = { StartProxy: (b: string, m: string, p: string) => Promise<string>; PickCAFile: () => Promise<string> };
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
-  let caMode = $state<"public" | "self">("public");
+  let caMode = $state<"public" | "self">(
+    // Android 壳:自托管服务器多为自签 CA(安装包内置了开发根 CA),默认选自签;
+    // 桌面壳/浏览器维持公网证书优先。
+    (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public",
+  );
   let caPath = $state("");
   let busy = $state(false);
 
@@ -87,7 +91,7 @@
         {/if}
       </div>
       {#if caMode === "self"}
-        <p class="login__lede" style="font-size:12px">留空则用 %APPDATA%\imtree\root_ca.crt</p>
+        <p class="login__lede" style="font-size:12px">留空则用安装包内置的 root_ca.crt(Android)或 %APPDATA%\imtree\root_ca.crt</p>
       {/if}
     {/if}
 

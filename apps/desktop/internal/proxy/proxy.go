@@ -1,5 +1,5 @@
-// Package proxy 是桌面壳的**本地回环反代**:
-// WebView 里的界面只连 http://127.0.0.1:<随机端口>,由这里用 Go 的 TLS(信任 pin 的根 CA)
+// Package proxy 是壳的**本地回环反代**:
+// 界面只连 http://127.0.0.1:<随机端口>,由这里用 Go 的 TLS(信任 pin 的根 CA)
 // 去连真正的后端。
 //
 // 为什么需要它(2026-11 实测):
@@ -7,22 +7,23 @@
 //   - 让用户"装一张根证书"不可接受(面向他人分发时更不可行);
 //   - 壳里本来就持有根 CA 的 pin(和引擎同一套信任),把 TLS 交给 Go 是唯一零操作的路径。
 //
-// 顺带解决:WebView 的页面来自 http://wails.localhost,直连后端是跨域 → 这里统一回 CORS;
+// 顺带解决:桌面壳里页面来自 http://wails.localhost,直连后端是跨域 → 这里统一回 CORS;
+// Android 端页面就由本服务提供(同源),CORS 头在那边无害但也不必要。
 // WS 升级时把 Origin 去掉(后端对"带 Origin 但不在白名单"的升级会拒,原生客户端本来就不带)。
 package proxy
 
 import (
 	"bufio"
-	"io/fs"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"os"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -52,68 +53,24 @@ type Server struct {
 	URL    string // 给界面用的基地址,如 http://127.0.0.1:51234
 	srv    *http.Server
 	closed atomic.Bool
+	// rp 是当前生效的后端反代;nil 表示后端尚未配置(Android 上页面先起、登录时才填地址)。
+	rp atomic.Pointer[httputil.ReverseProxy]
 }
 
 // Start 起反代:backend 形如 https://host:8443(也接受 http://,仅测试用);
 // caPEM 是用来校验后端证书的根 CA(空 = 用系统信任,公网证书路线)。
+// backend 允许为空:先起静态站点/控制面,之后用 SetBackend 配后端(Android 登录流程)。
 func Start(staticFS fs.FS, backend string, caPEM []byte) (*Server, error) {
-	target, err := url.Parse(strings.TrimRight(backend, "/"))
-	if err != nil || target.Host == "" {
-		return nil, fmt.Errorf("后端地址不合法: %q", backend)
-	}
-	if target.Scheme != "https" && target.Scheme != "http" {
-		return nil, errors.New("后端地址必须以 http:// 或 https:// 开头")
-	}
+	return StartWith(staticFS, backend, caPEM, nil)
+}
 
-	rp := httputil.NewSingleHostReverseProxy(target)
-	rp.FlushInterval = 100 * time.Millisecond // 流式(下载/上传)不憋着
-	// 去掉 WebView 的 Origin/Referer:后端按 allowed_origins 校验 WS 升级,
-	// 原生客户端(引擎/CLI)本来就不带 Origin,这里保持一致。
-	origDirector := rp.Director
-	rp.Director = func(r *http.Request) {
-		origDirector(r)
-		r.Header.Del("Origin")
-		r.Header.Del("Referer")
-		r.Header.Del("Cookie")
-	}
-
-	if target.Scheme == "https" {
-		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()}
-		if len(caPEM) > 0 {
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(caPEM) {
-				return nil, errors.New("根 CA 解析失败(不是合法 PEM)")
-			}
-			tlsCfg.RootCAs = pool
-		}
-		rp.Transport = &http.Transport{
-			TLSClientConfig:    tlsCfg,
-			ForceAttemptHTTP2:  false,
-			DisableCompression: true,
-			MaxIdleConns:       32,
-			IdleConnTimeout:    90 * time.Second,
-		}
-	}
-
-	// CORS:页面来源是 http://wails.localhost,而接口在 127.0.0.1:<port> → 跨域。
-	rp.ModifyResponse = func(res *http.Response) error {
-		h := res.Header
-		origin := res.Request.Header.Get("X-Imtree-Origin")
-		if origin == "" {
-			origin = "http://wails.localhost"
-		}
-		h.Set("Access-Control-Allow-Origin", origin)
-		h.Set("Access-Control-Allow-Credentials", "true")
-		h.Set("Access-Control-Expose-Headers", "Retry-After, ETag, Content-Range, Content-Length")
-		h.Add("Vary", "Origin")
-		return nil
-	}
-
-	// 诊断日志(写文件:GUI 进程的 stdout 抓不到):只记方法/路径/是否升级/状态,不落凭据
-	logf, _ := os.OpenFile(logPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	logLine := func(format string, args ...any) {
-		if logf != nil {
-			fmt.Fprintf(logf, time.Now().Format("15:04:05.000 ")+format+"\n", args...)
+// StartWith 与 Start 相同,但允许先注册额外路由(长模式优先于 "/" 兜底):
+// Android 壳把 /__shell/* 控制接口和静态站点放在同一个 origin 上。
+func StartWith(staticFS fs.FS, backend string, caPEM []byte, extra func(*http.ServeMux)) (*Server, error) {
+	s := &Server{}
+	if backend != "" {
+		if err := s.SetBackend(backend, caPEM); err != nil {
+			return nil, err
 		}
 	}
 
@@ -122,6 +79,9 @@ func Start(staticFS fs.FS, backend string, caPEM []byte) (*Server, error) {
 	fileServer := http.FileServer(http.FS(staticFS))
 
 	mux := http.NewServeMux()
+	if extra != nil {
+		extra(mux)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		apiPath := strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/files") || p == "/ws"
@@ -138,6 +98,11 @@ func Start(staticFS fs.FS, backend string, caPEM []byte) (*Server, error) {
 		}
 		if !apiPath {
 			http.NotFound(w, r)
+			return
+		}
+		rp := s.rp.Load()
+		if rp == nil {
+			http.Error(w, "后端尚未配置:先在登录页填服务器地址", http.StatusBadGateway)
 			return
 		}
 		if r.Method == http.MethodOptions {
@@ -168,14 +133,81 @@ func Start(staticFS fs.FS, backend string, caPEM []byte) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("本地反代监听失败: %w", err)
 	}
-	s := &Server{
-		URL: "http://" + ln.Addr().String(),
-		srv: &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second},
-	}
+	s.URL = "http://" + ln.Addr().String()
+	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		_ = s.srv.Serve(ln) // 关闭时返回 ErrServerClosed,忽略
 	}()
 	return s, nil
+}
+
+// SetBackend 配置/切换后端(Android 上登录时才知道地址)。调用后立即生效。
+func (s *Server) SetBackend(backend string, caPEM []byte) error {
+	target, err := url.Parse(strings.TrimRight(backend, "/"))
+	if err != nil || target.Host == "" {
+		return fmt.Errorf("后端地址不合法: %q", backend)
+	}
+	if target.Scheme != "https" && target.Scheme != "http" {
+		return errors.New("后端地址必须以 http:// 或 https:// 开头")
+	}
+
+	rp := httputil.NewSingleHostReverseProxy(target)
+	rp.FlushInterval = 100 * time.Millisecond // 流式(下载/上传)不憋着
+	// 去掉 WebView 的 Origin/Referer:后端按 allowed_origins 校验 WS 升级,
+	// 原生客户端(引擎/CLI)本来就不带 Origin,这里保持一致。
+	origDirector := rp.Director
+	rp.Director = func(r *http.Request) {
+		origDirector(r)
+		r.Header.Del("Origin")
+		r.Header.Del("Referer")
+		r.Header.Del("Cookie")
+	}
+
+	if target.Scheme == "https" {
+		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()}
+		if len(caPEM) > 0 {
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPEM) {
+				return errors.New("根 CA 解析失败(不是合法 PEM)")
+			}
+			tlsCfg.RootCAs = pool
+		}
+		rp.Transport = &http.Transport{
+			TLSClientConfig:    tlsCfg,
+			ForceAttemptHTTP2:  false,
+			DisableCompression: true,
+			MaxIdleConns:       32,
+			IdleConnTimeout:    90 * time.Second,
+		}
+	}
+
+	// CORS:桌面壳页面来源是 http://wails.localhost,而接口在 127.0.0.1:<port> → 跨域。
+	// Android 同源,这些头不会造成影响。
+	rp.ModifyResponse = func(res *http.Response) error {
+		h := res.Header
+		origin := res.Request.Header.Get("X-Imtree-Origin")
+		if origin == "" {
+			origin = "http://wails.localhost"
+		}
+		h.Set("Access-Control-Allow-Origin", origin)
+		h.Set("Access-Control-Allow-Credentials", "true")
+		h.Set("Access-Control-Expose-Headers", "Retry-After, ETag, Content-Range, Content-Length")
+		h.Add("Vary", "Origin")
+		return nil
+	}
+
+	s.rp.Store(rp)
+	return nil
+}
+
+// logLine 写诊断日志(桌面壳 GUI 进程的 stdout 抓不到;Android 上文件写不进去就静默跳过)。
+func logLine(format string, args ...any) {
+	f, _ := os.OpenFile(logPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if f == nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, time.Now().Format("15:04:05.000 ")+format+"\n", args...)
 }
 
 // logPath 诊断日志位置(与引擎状态文件同目录)。

@@ -1,0 +1,66 @@
+/**
+ * shell-shim.js:Android 壳注入的 window.go 适配层。
+ *
+ * 网页只认识桌面壳的 Wails API(window.go.main.App.*)。Android 上这些能力由本机
+ * Go 进程提供(同一 origin 的 /__shell/*),所以这里把每个方法映射成一次 POST。
+ * 页面在构建时由 scripts/android-build.sh 注入本文件(见 index.html 的 <script>)。
+ */
+(function () {
+  "use strict";
+
+  const SHELL = "/__shell/";
+
+  async function call(name, args) {
+    let res;
+    try {
+      res = await fetch(SHELL + name, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Imtree-Shell": "1" },
+        body: JSON.stringify(args || {}),
+      });
+    } catch (e) {
+      throw new Error("本机壳没有响应(" + (e && e.message ? e.message : e) + ")");
+    }
+    let body;
+    try {
+      body = await res.json();
+    } catch (e) {
+      throw new Error("本机壳返回了非 JSON(HTTP " + res.status + ")");
+    }
+    if (!body.ok) throw new Error(body.error || "壳调用失败:" + name);
+    return body.value;
+  }
+
+  // 供界面判断"这是 Android 原生壳"(证书默认值等平台差异)。
+  window.__imtreeAndroid = true;
+
+  window.go = {
+    main: {
+      App: {
+        StartProxy: (backend, caMode, caPath) => call("StartProxy", { backend, caMode, caPath }),
+        PickCAFile: () => call("PickCAFile", {}),
+        DefaultCloud: (host) => call("DefaultCloud", { host }),
+        EngineStatus: () => call("EngineStatus", {}),
+        StartEngine: (cloud, caMode, caPath, code, mappings) =>
+          call("StartEngine", { cloud, caMode, caPath, code, mappings }),
+        MapService: (serviceId, port) => call("MapService", { serviceId, port }),
+        UnmapService: (serviceId) => call("UnmapService", { serviceId }),
+        StopEngine: () => call("StopEngine", {}),
+        // 映射端口在本机回环:交给 Kotlin 用系统浏览器打开(自定义 scheme 在 WebViewClient 里拦截)。
+        OpenLocalMapping: (port) => {
+          window.location.href = "imtree-open://mapping?port=" + encodeURIComponent(String(port));
+          return Promise.resolve();
+        },
+      },
+    },
+  };
+
+  // 桌面壳用 wails 的 runtime.EventsOn 订阅引擎事件;Android 上界面轮询 EngineStatus 就够。
+  if (!window.runtime) {
+    window.runtime = {
+      EventsOn: function () {
+        return function () {};
+      },
+    };
+  }
+})();
