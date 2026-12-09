@@ -14,7 +14,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,6 +26,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -58,12 +62,22 @@ func main() {
 		log.Fatalf("嵌入的界面资源不可用: %v", err)
 	}
 
+	tok := strings.TrimSpace(os.Getenv("IMTREE_SHELL_TOKEN"))
+	if tok == "" {
+		rb := make([]byte, 32)
+		if _, err := rand.Read(rb); err != nil {
+			log.Fatalf("生成壳控制面令牌失败: %v", err)
+		}
+		tok = hex.EncodeToString(rb)
+	}
+
 	c := &control{
 		mgr:        engine.New(func(engine.Event) {}), // 界面每 2s 轮询状态,事件只用于桌面壳
 		assets:     assets,
 		caDefault:  devRootCA,
 		statePath:  *statePath,
 		deviceName: *deviceName,
+		token:      tok,
 	}
 
 	srv, err := proxy.StartWith(assets, "", nil, c.register)
@@ -94,6 +108,7 @@ type control struct {
 	caDefault  []byte
 	statePath  string
 	deviceName string
+	token      string
 	mu         sync.Mutex // 串行化引擎启停(HTTP 并发进来时不要交错)
 }
 
@@ -129,9 +144,17 @@ func (c *control) register(mux *http.ServeMux) {
 				http.Error(w, "只接受 POST", http.StatusMethodNotAllowed)
 				return
 			}
-			// 同源页面由 shell-shim.js 带这个头;跨源浏览器请求会先触发预检,这里不答 CORS → 被拦。
+			// 同源页面由 shell-shim.js 带这个头与随机能力令牌;同机其它 App 拿不到内存令牌。
 			if r.Header.Get("X-Imtree-Shell") != "1" {
 				http.Error(w, "缺壳请求头", http.StatusForbidden)
+				return
+			}
+			if c.token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Imtree-Shell-Token")), []byte(c.token)) != 1 {
+				http.Error(w, "壳能力令牌无效", http.StatusForbidden)
+				return
+			}
+			if orig := r.Header.Get("Origin"); orig != "" && c.srv != nil && orig != c.srv.URL {
+				http.Error(w, "禁止跨源调用", http.StatusForbidden)
 				return
 			}
 			v, err := h(r)
@@ -155,6 +178,9 @@ func (c *control) register(mux *http.ServeMux) {
 		}
 		if strings.TrimSpace(a.Backend) == "" {
 			return nil, errors.New("服务器地址不能为空")
+		}
+		if err := validateBackendURL(a.Backend); err != nil {
+			return nil, err
 		}
 		ca, err := c.resolveCA(a.CaMode, a.CaPath)
 		if err != nil {
@@ -276,4 +302,22 @@ func (c *control) resolveCA(mode, path string) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("未知证书模式: %q", mode)
 	}
+}
+
+func validateBackendURL(raw string) error {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("后端地址不合法: %q", raw)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" {
+		h := u.Hostname()
+		if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+			return nil
+		}
+		return errors.New("非回环后端地址必须使用 https://")
+	}
+	return errors.New("后端地址必须以 https:// 或 http://(仅本机回环) 开头")
 }

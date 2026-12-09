@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import java.io.File
+import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -20,7 +21,17 @@ object ShellProcess {
 
     @Volatile private var process: Process? = null
     @Volatile private var url: String? = null
+    @Volatile private var token: String? = null
     private val lock = Any()
+    private val rng = SecureRandom()
+
+    fun currentToken(): String = token ?: ""
+
+    private fun newTokenHex(): String {
+        val buf = ByteArray(32)
+        rng.nextBytes(buf)
+        return buf.joinToString("") { "%02x".format(it) }
+    }
 
     /** 返回界面地址(如 http://127.0.0.1:41234)。重复调用复用已有进程。 */
     fun ensureStarted(ctx: Context): String {
@@ -36,15 +47,18 @@ object ShellProcess {
             }
             check(bin.canExecute() || bin.setExecutable(true)) { "壳二进制不可执行:${bin.absolutePath}" }
 
+            val shellTok = newTokenHex()
             val pb = ProcessBuilder(
                 bin.absolutePath,
                 "--state", File(ctx.filesDir, "engine.json").absolutePath,
                 "--device-name", deviceName(),
                 "--parent-pid", android.os.Process.myPid().toString(),
             )
+            pb.environment()["IMTREE_SHELL_TOKEN"] = shellTok
             pb.redirectErrorStream(true)
             val proc = pb.start()
             process = proc
+            token = shellTok
 
             val found = AtomicReference<String?>(null)
             val ready = CountDownLatch(1)
@@ -79,6 +93,7 @@ object ShellProcess {
         val p = process
         process = null
         url = null
+        token = null
         if (p != null) {
             p.destroy()
             try {

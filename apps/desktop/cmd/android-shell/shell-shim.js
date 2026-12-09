@@ -9,13 +9,26 @@
   "use strict";
 
   const SHELL = "/__shell/";
+  const SHELL_TOKEN =
+    window.__imtreeBridge && typeof window.__imtreeBridge.token === "function"
+      ? String(window.__imtreeBridge.token())
+      : "";
+  try {
+    delete window.__imtreeBridge;
+  } catch {
+    /* ignore */
+  }
 
   async function call(name, args) {
     let res;
     try {
       res = await fetch(SHELL + name, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Imtree-Shell": "1" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Imtree-Shell": "1",
+          "X-Imtree-Shell-Token": SHELL_TOKEN,
+        },
         body: JSON.stringify(args || {}),
       });
     } catch (e) {

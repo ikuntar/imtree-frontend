@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -32,6 +33,7 @@ var isrgRootPEM []byte
 type App struct {
 	ctx context.Context
 	mgr *engine.Manager
+	mu  sync.Mutex
 	// 本地回环反代:界面只连 http://127.0.0.1:<port>,TLS 由 Go 用 pin 的根 CA 处理
 	// (Windows 的证书库不收自签根,直连必失败,而且不能要求用户装证书)
 	proxyURL string
@@ -65,18 +67,24 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) shutdown(_ context.Context) {
 	a.mgr.Stop()
 	a.StopProxy()
+	a.StopMount()
 }
 
 // StartProxy 起本地回环反代,返回给界面用的基地址(http://127.0.0.1:<port>)。
 //
 // 这一步代替了"让用户把自签根装进系统证书库":壳自己持有根 CA(与引擎同一套信任),
-// 由 Go 侧完成 TLS,WebView 只走明文回环。同一后端重复调用会复用已有实例。
+// 由 Go 侧完成 TLS,WebView 只走明文回环。重复调用会切换后端地址与 CA 后复用实例。
 func (a *App) StartProxy(backend, caMode, caPath string) (string, error) {
 	caPEM, err := a.resolveCA(caMode, caPath)
 	if err != nil {
 		return "", err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.proxySrv != nil && a.proxyURL != "" {
+		if err := a.proxySrv.SetBackend(backend, caPEM); err != nil {
+			return "", err
+		}
 		return a.proxyURL, nil
 	}
 	// 把嵌入的界面一起交给反代:页面与接口同源,绕开 CORS/PNA/证书三件事
@@ -95,10 +103,13 @@ func (a *App) StartProxy(backend, caMode, caPath string) (string, error) {
 
 // StopProxy 停止反代(幂等)。
 func (a *App) StopProxy() {
-	if a.proxySrv != nil {
-		a.proxySrv.Close()
-		a.proxySrv = nil
-		a.proxyURL = ""
+	a.mu.Lock()
+	srv := a.proxySrv
+	a.proxySrv = nil
+	a.proxyURL = ""
+	a.mu.Unlock()
+	if srv != nil {
+		srv.Close()
 	}
 }
 
@@ -154,6 +165,8 @@ func (a *App) StartMount(specs []mount.Spec) (string, error) {
 	if len(specs) == 0 {
 		return "", errors.New("没有可挂载的目录")
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.mountSrv == nil {
 		a.mountSrv = mount.New()
 	}
@@ -168,17 +181,23 @@ func (a *App) StartMount(specs []mount.Spec) (string, error) {
 
 // StopMount 关掉聚合根(盘符由 UnmountDrive 单独处理)。
 func (a *App) StopMount() {
-	if a.mountSrv != nil {
-		a.mountSrv.Stop()
+	a.mu.Lock()
+	srv := a.mountSrv
+	a.mu.Unlock()
+	if srv != nil {
+		srv.Stop()
 	}
 }
 
 // MountStatus 返回聚合根地址(未启动为空串)。
 func (a *App) MountStatus() string {
-	if a.mountSrv == nil {
+	a.mu.Lock()
+	srv := a.mountSrv
+	a.mu.Unlock()
+	if srv == nil {
 		return ""
 	}
-	return a.mountSrv.Addr()
+	return srv.Addr()
 }
 
 // WebClientReady 只**查询** Windows WebDAV 重定向器是否在运行:
@@ -223,10 +242,13 @@ func (a *App) MountDrive(drive string) error {
 	return nil
 }
 
-// UnmountDrive 断开盘符(幂等)。
+// UnmountDrive 断开盘符(幂等;同样只允许 D:-Z:,防 "*" 误断所有网络盘)。
 func (a *App) UnmountDrive(drive string) error {
 	if drive == "" {
 		drive = "W:"
+	}
+	if len(drive) != 2 || drive[1] != ':' || drive[0] < 'D' || drive[0] > 'Z' {
+		return errors.New("盘符只接受 D:-Z:")
 	}
 	cmd := exec.Command("net", "use", drive, "/delete", "/y")
 	out, err := cmd.CombinedOutput()

@@ -47,13 +47,17 @@ p.write_text(s)
 print(f"    injected shell-shim.js into {p}")
 PY
 
-# 开发期自签根 CA:有就带上(自签联调),没有就留空(公网证书路线)。
-if [ -s "$ROOT/workspace/dev-data/pki/root_ca.crt" ]; then
+# 开发期自签根 CA:仅 Debug 构建带上(自签联调),Release 强制留空禁嵌开发根。
+if [ "$VARIANT" = "Debug" ] && [ -s "$ROOT/workspace/dev-data/pki/root_ca.crt" ]; then
   cp "$ROOT/workspace/dev-data/pki/root_ca.crt" "$SHELL_DIR/dev-root-ca.pem"
-  echo "    内置开发根 CA: workspace/dev-data/pki/root_ca.crt"
+  echo "    内置开发根 CA(仅 Debug): workspace/dev-data/pki/root_ca.crt"
 else
   : > "$SHELL_DIR/dev-root-ca.pem"
-  echo "    !! 没有 workspace/dev-data/pki/root_ca.crt:自签模式不可用(先起一次开发网关)"
+  if [ "$VARIANT" = "Release" ]; then
+    echo "    Release 构建: 已清空 dev-root-ca.pem(不内置开发根 CA)"
+  else
+    echo "    !! 没有 workspace/dev-data/pki/root_ca.crt:自签模式不可用(先起一次开发网关)"
+  fi
 fi
 
 echo "==> 3/5 交叉编译 Go 壳(android/arm64 → jniLibs/libimtreeshell.so)"

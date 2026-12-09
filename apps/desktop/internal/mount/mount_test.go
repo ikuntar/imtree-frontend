@@ -132,3 +132,83 @@ func TestSetRejectsBadSpec(t *testing.T) {
 		t.Fatal("空上游应当被拒绝")
 	}
 }
+
+func TestMountCORSAllowlistAndXMLGetPreserved(t *testing.T) {
+	xmlPayload := `<root><note>a>/b</note><D:href>/untouched</D:href></root>`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "PROPFIND":
+			w.Header().Set("content-type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = io.WriteString(w, `<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/file.txt</D:href></D:response></D:multistatus>`)
+		default:
+			w.Header().Set("content-type", "application/xml; charset=utf-8")
+			_, _ = io.WriteString(w, xmlPayload)
+		}
+	}))
+	defer up.Close()
+
+	s := New()
+	if err := s.Set([]Spec{{Prefix: "docs", Upstream: strings.TrimPrefix(up.URL, "http://")}}); err != nil {
+		t.Fatal(err)
+	}
+	addr, err := s.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+
+	// 1) 未知 Origin 发 OPTIONS/GET/PUT/__list 均 403
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodOptions, "/docs/a"},
+		{http.MethodGet, "/docs/a"},
+		{http.MethodPut, "/docs/a"},
+		{http.MethodGet, "/__list?p=/docs/"},
+	} {
+		req, _ := http.NewRequest(tc.method, "http://"+addr+tc.path, nil)
+		req.Header.Set("Origin", "https://evil.example")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s 未知 Origin 应 403,实际 %d", tc.method, tc.path, res.StatusCode)
+		}
+	}
+
+	// 2) 白名单 Origin 精确回显(非 "*")
+	req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/__list?p=/docs/", nil)
+	req.Header.Set("Origin", "http://wails.localhost")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || res.Header.Get("Access-Control-Allow-Origin") != "http://wails.localhost" {
+		t.Fatalf("白名单 Origin 应 200 并精确回显,实际 %d ACAO=%q", res.StatusCode, res.Header.Get("Access-Control-Allow-Origin"))
+	}
+
+	// 3) GET .xml 下载内容不得被 rewrite 破坏
+	gres, err := http.Get("http://" + addr + "/docs/sample.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gbody, _ := io.ReadAll(gres.Body)
+	gres.Body.Close()
+	if string(gbody) != xmlPayload {
+		t.Fatalf("GET XML 内容被破坏:got=%q want=%q", string(gbody), xmlPayload)
+	}
+
+	// 4) PROPFIND 207 仍正确重写 <D:href>/file.txt
+	preq, _ := http.NewRequest("PROPFIND", "http://"+addr+"/docs/", nil)
+	pres, err := http.DefaultClient.Do(preq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbody, _ := io.ReadAll(pres.Body)
+	pres.Body.Close()
+	if !strings.Contains(string(pbody), "<D:href>/docs/file.txt</D:href>") {
+		t.Fatalf("PROPFIND href 未重写: %s", string(pbody))
+	}
+}

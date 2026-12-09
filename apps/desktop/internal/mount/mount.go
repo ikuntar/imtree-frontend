@@ -14,14 +14,26 @@ package mount
 import (
 	"bytes"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 )
+
+var xmlHrefSlash = regexp.MustCompile(`(?i)(<[^>\s]*:?href\b[^>]*>)/`)
+
+func isAllowedMountOrigin(origin string) bool {
+	switch origin {
+	case "http://wails.localhost", "https://wails.localhost", "wails://wails":
+		return true
+	}
+	return false
+}
 
 // Spec 是一个挂载点:前缀(单段,如 "docs")与上游(如 "127.0.0.1:44502")。
 type Spec struct {
@@ -119,11 +131,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	order := append([]string(nil), s.order...)
 	s.mu.RUnlock()
 
-	// 内置浏览:跨源 + 允许文件浏览器需要的写方法(MKCOL/PUT/DELETE/MOVE 都会走预检)
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "content-type, depth, destination, overwrite, if-match")
-	w.Header().Set("Access-Control-Expose-Headers", "content-length, etag, last-modified")
+	// 内置浏览 CORS 收口:仅放行桌面壳白名单 Origin(无 Origin 的原生 WebClient/Go 客户端照常放行;
+	// 未知网页 Origin 一律 403,阻止任意跨源页面读写删本地挂载的远程共享目录)。
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if !isAllowedMountOrigin(origin) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Add("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "content-type, depth, destination, overwrite, if-match")
+		w.Header().Set("Access-Control-Expose-Headers", "content-length, etag, last-modified")
+	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -138,7 +158,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var b strings.Builder
 		b.WriteString("<!doctype html><meta charset=utf-8><title>imtree 挂载根</title><h1>imtree 挂载根</h1><ul>")
 		for _, p := range order {
-			b.WriteString(`<li><a href="/` + p + `/">` + p + `</a></li>`)
+			b.WriteString(`<li><a href="/` + url.PathEscape(p) + `/">` + html.EscapeString(p) + `</a></li>`)
 		}
 		b.WriteString("</ul>")
 		_, _ = io.WriteString(w, b.String())
@@ -152,13 +172,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // rewrite 把上游返回的绝对路径 href/Location 加上挂载前缀。
+// 仅在 PROPFIND / 207 Multi-Status 的 XML 响应中改写 <href>/...,普通 GET 下载的
+// .xml/.svg 文件原样流式透传不被破坏。
 func rewrite(resp *http.Response, prefix string) error {
 	if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "/") {
 		resp.Header.Set("Location", prefix+loc)
 	}
-	ct := resp.Header.Get("content-type")
-	// 只有 XML 类响应(PROPFIND/multistatus)才需要改正文;其它原样流式透传。
-	if !strings.Contains(ct, "xml") || resp.Body == nil {
+	isPropfind := resp.StatusCode == http.StatusMultiStatus ||
+		(resp.Request != nil && resp.Request.Method == "PROPFIND")
+	ct := strings.ToLower(resp.Header.Get("content-type"))
+	if !isPropfind || !strings.Contains(ct, "xml") || resp.Body == nil {
 		return nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -166,8 +189,8 @@ func rewrite(resp *http.Response, prefix string) error {
 		return err
 	}
 	_ = resp.Body.Close()
-	out := bytes.ReplaceAll(body, []byte(">/"), []byte(">"+prefix+"/"))
-	// href 里也可能写成 "<D:href>/x" (没有 '>'),上面那条已覆盖;再兜一层纯文本形态。
+	safePrefix := strings.ReplaceAll(prefix, "$", "$$")
+	out := xmlHrefSlash.ReplaceAll(body, []byte("${1}"+safePrefix+"/"))
 	resp.Body = io.NopCloser(bytes.NewReader(out))
 	resp.ContentLength = int64(len(out))
 	resp.Header.Set("Content-Length", fmt.Sprint(len(out)))

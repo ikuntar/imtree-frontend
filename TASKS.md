@@ -162,3 +162,20 @@
 - [x] 后端 #17 已修(361cd38):属主解绑后仍可见(`visible_reason=owner`,优先级最高);前端已显示「我的目录 · 挂在本群」
 - [x] 聚合挂载根:多目录合成一个本地根(Windows 只挂一个 W:),PROPFIND href 前缀重写,单测覆盖路由/去前缀/404
 - [ ] 盘符真机验收:net use 需要 WebClient(启动 + BasicAuthLevel),本机未跑
+
+## 安全与架构审计整改（2026-12-09）
+
+### Phase 1（P0 安全红线，已完成）
+- [x] C-5 Android `android-shell` 控制面增加 32B 能力令牌（`X-Imtree-Shell-Token` + `Origin` 校验）与 `http://` 非环回后端拒连；`MainActivity` 限制内部导航仅限 `shellUri` origin、HTMLEscape 错误文案；`android-build.sh` 仅 `Debug` 构建内嵌 `dev-root-ca.pem`
+- [x] C-6 Desktop `proxy`/`mount` 收窄 CORS Origin 白名单并移除伪造请求头；`mount` 根页 HTML 转义并限定 XML 改写仅用于 `PROPFIND`/207（避免破坏普通 XML 下载）；`app.go` 修复 `StartProxy` 热切后端、盘符校验及退出卸载
+
+### Phase 2（P1 高危与核心可用性缺陷，待做）
+- [ ] H-10 Web 端 `IdbKv` 按账号/服务器隔离缓存命名空间，登出彻底清理 IndexedDB、`localStorage` 与 `blobUrls.clear()`
+- [ ] D-5 Android 端固定本地壳端口/origin 防止冷启动丢失登录态与缓存；`AndroidManifest.xml` 声明 `FOREGROUND_SERVICE_DATA_SYNC` 适配 Android 14+；`MainActivity` 实现 `onShowFileChooser` 支持文件选择上传
+
+### Phase 3（P2 中危与状态/功能一致性缺陷，待做）
+- [ ] M-8 Desktop `engine.Status()` 深拷贝结构与 slice，消除并发读写 map panic
+- [ ] M-9 `core-ts` `http.ts` 中 `bindShare`/`unbindShare` 补齐 `encodeURIComponent`
+- [ ] D-6 `core-ts` 状态机修复：实时 `MSG` 保留 `revCursor`、`touchConv` 不跳推 `cursor`、登录后启动自动重连并清内存明文口令、HTTP 401 续期失败停重放、`logout()` 置 `relogin`、`forceTakeOver` 传 `force=true`、补齐 `loadServiceData` 与 `ensureService` 调用 `blobUrls.use`
+- [ ] D-7 修复 Desktop 内置文件浏览器 `StartMount` 缺 `http://` 前缀与 `browse.go` 根路径/`Href` 层级错乱；允许修改 `engine.json` 后免 L1 重启生效；`app.go` 公网/HTTPS 正式证书模式改走系统根证书池
+

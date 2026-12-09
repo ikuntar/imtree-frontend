@@ -14,6 +14,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -28,6 +29,22 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+type ctxOriginKey struct{}
+
+func isAllowedOrigin(origin, selfURL string) bool {
+	if origin == "" {
+		return false
+	}
+	if selfURL != "" && origin == selfURL {
+		return true
+	}
+	switch origin {
+	case "http://wails.localhost", "https://wails.localhost", "wails://wails":
+		return true
+	}
+	return false
+}
 
 type statusRecorder struct {
 	http.ResponseWriter
@@ -105,23 +122,28 @@ func StartWith(staticFS fs.FS, backend string, caPEM []byte, extra func(*http.Se
 			http.Error(w, "后端尚未配置:先在登录页填服务器地址", http.StatusBadGateway)
 			return
 		}
+		origin := r.Header.Get("Origin")
+		if origin != "" && !isAllowedOrigin(origin, s.URL) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
 		if r.Method == http.MethodOptions {
 			// 预检直接本地答掉,不去打扰后端
-			h := w.Header()
-			origin := r.Header.Get("Origin")
-			if origin == "" {
-				origin = "*"
+			if origin != "" {
+				h := w.Header()
+				h.Set("Access-Control-Allow-Origin", origin)
+				h.Set("Access-Control-Allow-Credentials", "true")
+				h.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+				h.Set("Access-Control-Allow-Headers", "Authorization,Content-Type,Range,If-None-Match")
+				h.Set("Access-Control-Max-Age", "600")
+				h.Add("Vary", "Origin")
 			}
-			h.Set("Access-Control-Allow-Origin", origin)
-			h.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization,Content-Type,Range,If-None-Match")
-			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		// 把原始 Origin 带进请求头,供 ModifyResponse 回显
-		if o := r.Header.Get("Origin"); o != "" {
-			r.Header.Set("X-Imtree-Origin", o)
+		// 通过请求 Context 把已校验 Origin 传给 ModifyResponse(不向后端写任何 X-* 头)
+		if origin != "" {
+			r = r.WithContext(context.WithValue(r.Context(), ctxOriginKey{}, origin))
 		}
 		up := r.Header.Get("Upgrade")
 		rec := &statusRecorder{ResponseWriter: w, status: 200}
@@ -184,11 +206,11 @@ func (s *Server) SetBackend(backend string, caPEM []byte) error {
 	// CORS:桌面壳页面来源是 http://wails.localhost,而接口在 127.0.0.1:<port> → 跨域。
 	// Android 同源,这些头不会造成影响。
 	rp.ModifyResponse = func(res *http.Response) error {
-		h := res.Header
-		origin := res.Request.Header.Get("X-Imtree-Origin")
+		origin, _ := res.Request.Context().Value(ctxOriginKey{}).(string)
 		if origin == "" {
-			origin = "http://wails.localhost"
+			return nil
 		}
+		h := res.Header
 		h.Set("Access-Control-Allow-Origin", origin)
 		h.Set("Access-Control-Allow-Credentials", "true")
 		h.Set("Access-Control-Expose-Headers", "Retry-After, ETag, Content-Range, Content-Length")

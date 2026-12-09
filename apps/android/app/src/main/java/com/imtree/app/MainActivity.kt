@@ -4,7 +4,9 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.text.TextUtils
 import android.util.Log
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -21,6 +23,12 @@ import android.app.Activity
  */
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    @Volatile private var shellUri: Uri? = null
+
+    private class ShellBridge(private val tok: String) {
+        @JavascriptInterface
+        fun token(): String = tok
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,7 +64,21 @@ class MainActivity : Activity() {
                         }
                         return true
                     }
-                    return false
+                    val su = shellUri
+                    if (url.scheme == "http" || url.scheme == "https") {
+                        if (su != null && url.scheme == su.scheme && url.host == su.host && url.port == su.port) {
+                            return false
+                        }
+                        try {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Exception) {
+                            Toast.makeText(this@MainActivity, "没有可打开这个地址的浏览器", Toast.LENGTH_SHORT).show()
+                        }
+                        return true
+                    }
+                    return true
                 }
             }
             loadData(
@@ -70,15 +92,21 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val url = ShellProcess.ensureStarted(this)
+                val tok = ShellProcess.currentToken()
+                shellUri = Uri.parse(url)
                 Log.i("imtree-shell", "界面地址: $url")
-                runOnUiThread { web.loadUrl(url) }
+                runOnUiThread {
+                    web.addJavascriptInterface(ShellBridge(tok), "__imtreeBridge")
+                    web.loadUrl(url)
+                }
             } catch (e: Exception) {
                 Log.e("imtree-shell", "启动失败: ${e.message}")
+                val safeMsg = TextUtils.htmlEncode(e.message ?: "未知错误")
                 runOnUiThread {
                     Toast.makeText(this, e.message ?: "本机壳启动失败", Toast.LENGTH_LONG).show()
                     web.loadData(
                         "<html><body style='margin:24px;background:#141414;color:#e88;" +
-                            "font-family:sans-serif'>本机壳启动失败<br><br>${e.message}</body></html>",
+                            "font-family:sans-serif'>本机壳启动失败<br><br>$safeMsg</body></html>",
                         "text/html", "utf-8",
                     )
                 }
