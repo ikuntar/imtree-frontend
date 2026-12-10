@@ -71,6 +71,30 @@ export interface GrantRow {
 }
 
 
+/** GET /v1/convs/{id}/files 的一行(附件索引;`msg_ts` 为 epoch 毫秒)。 */
+export interface ConvFileItem {
+  file_id: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** `image` | `file`。 */
+  kind: string;
+  thumb_status: string;
+  /** 所在消息的 seq(游标分页按它倒序)。 */
+  seq: number;
+  sender_id: string;
+  msg_ts: number;
+}
+
+export interface ConvFilesParams {
+  kind?: "all" | "image" | "file";
+  /** 文件名子串(服务端过滤,不是模糊全文)。 */
+  q?: string;
+  limit?: number;
+  /** 上一页返回的 `next_cursor`(最后一条消息 seq 的十进制字符串)。 */
+  cursor?: string;
+}
+
 export interface AdminUserRow {
   id: string;
   name: string;
@@ -379,6 +403,24 @@ export class ImtreeHttp {
     changes: Array<Record<string, unknown>>;
   }> {
     return this.get(`/v1/convs/${encodeURIComponent(convId)}/changes?since_rev=${sinceRev}&limit=${limit}`);
+  }
+
+  /**
+   * GET /v1/convs/{id}/files —— 按会话列附件(服务端索引;seq 按消息倒序)。
+   * `next_cursor` 为空串表示没有下一页;非成员/已解散 404;已删文件与已撤回消息不返回。
+   * 旧后端没有这个端点(404/405),调用方自行降级到本地扫描。
+   */
+  convFiles(
+    convId: string,
+    params: ConvFilesParams = {},
+  ): Promise<{ files: ConvFileItem[]; next_cursor: string }> {
+    const qs = new URLSearchParams();
+    if (params.kind) qs.set("kind", params.kind);
+    if (params.q) qs.set("q", params.q);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    const tail = qs.toString();
+    return this.get(`/v1/convs/${encodeURIComponent(convId)}/files${tail ? `?${tail}` : ""}`);
   }
 
   /** GET /v1/services —— 我能用的服务(只返回有权使用的;来源 owner>grant>conv_share>share_acl)。 */

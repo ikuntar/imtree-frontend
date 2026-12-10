@@ -18,7 +18,7 @@ import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
 import { HttpError, ImtreeHttp } from "./http.ts";
 import { FileUploader } from "./files.ts";
 import type { UploadProgress, UploadResult, UploadSource } from "./files.ts";
-import type { FetchLike, GrantRow } from "./http.ts";
+import type { ConvFilesParams, FetchLike, GrantRow } from "./http.ts";
 import { ConvDirectory } from "./convs.ts";
 import type { ConvListItem } from "./convs.ts";
 import { PersistentStore } from "./store-persist.ts";
@@ -685,6 +685,15 @@ export class ChatService {
   async listFiles(params: { status?: "ready" | "linked" | "deleted"; limit?: number; cursor?: string } = {}) {
     const r = await this.http.files(params);
     return r.files ?? [];
+  }
+
+  /**
+   * 按会话列附件(服务端索引分页;seq 按消息倒序)。
+   * 原样返回 `{ files, next_cursor }`,由界面决定追加还是重来;
+   * 旧后端没有这个端点时抛 HttpError(404/405),界面自行回退本地扫描。
+   */
+  listConvFiles(convId: string, params: ConvFilesParams = {}) {
+    return this.http.convFiles(convId, params);
   }
 
   /** 删除文件(仅属主;被引用的消息会显示"文件已删除")。 */
