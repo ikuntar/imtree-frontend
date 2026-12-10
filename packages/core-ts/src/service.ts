@@ -431,6 +431,11 @@ export class ChatService {
     return this.http.adminUsers(params);
   }
 
+  /** 用户详情(设备/会话数/存储);不存在时服务端 404,由界面翻成人话。 */
+  adminUserDetail(id: string) {
+    return this.http.adminUser(id);
+  }
+
   adminCreateUser(name: string, password: string, role: "admin" | "member" = "member") {
     return this.http.adminCreateUser({ name, password, role });
   }
@@ -470,9 +475,9 @@ export class ChatService {
     return this.http.adminRevokeInvite(id);
   }
 
-  async adminListConvs(type?: "p2p" | "grp") {
-    const r = await this.http.adminConvs(type);
-    return r.items ?? [];
+  /** 会话列表(游标分页):原样返回 `items` + `next_cursor`,由界面决定追加还是重来。 */
+  adminListConvs(params: { type?: "p2p" | "grp"; limit?: number; cursor?: string } = {}) {
+    return this.http.adminConvs(params);
   }
 
   adminFreezeConv(convId: string, freeze: boolean) {

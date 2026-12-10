@@ -27,7 +27,17 @@ export { MemoryStore } from "./store.ts";
 export type { ConvMeta, ConvState, Store, StoredMessage } from "./store.ts";
 
 export { ImtreeHttp, HttpError } from "./http.ts";
-export type { FetchLike, HttpOptions } from "./http.ts";
+export type {
+  FetchLike,
+  HttpOptions,
+  GrantRow,
+  AdminUserRow,
+  AdminUserDetail,
+  AdminInviteRow,
+  AdminConvRow,
+  AdminAuditEntry,
+  AdminAuditResp,
+} from "./http.ts";
 
 export { ConvDirectory } from "./convs.ts";
 export type { ConvListItem } from "./convs.ts";

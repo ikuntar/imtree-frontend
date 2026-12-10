@@ -7,8 +7,9 @@
    * `meta.admin_count<=1` 时不能动最后一个管理员;③重置口令的明文只显示一次。
    */
   import { onDestroy } from "svelte";
+  import Dialog from "./Dialog.svelte";
   import { app } from "./state.svelte.ts";
-  import { clockTime, shortTime } from "./format.ts";
+  import { clockTime, fileSize, shortTime } from "./format.ts";
 
   let tab = $state<"users" | "invites" | "convs" | "audit">("users");
   let query = $state("");
@@ -100,6 +101,36 @@
     expired: "已过期",
     revoked: "已撤销",
   };
+
+  /** 审计动作词表(与后端 internal/audit/audit.go 的常量逐一对应)。 */
+  const AUDIT_ACTIONS: ReadonlyArray<{ value: string; label: string }> = [
+    { value: "login_fail", label: "登录失败" },
+    { value: "grant_issue", label: "签发授权" },
+    { value: "grant_revoke", label: "撤销授权" },
+    { value: "grant_revoke_bulk", label: "批量撤销授权" },
+    { value: "share_bind", label: "绑定分享" },
+    { value: "share_unbind", label: "解除分享绑定" },
+    { value: "invite_redeem", label: "核销邀请码" },
+    { value: "invite_denied", label: "邀请被拒" },
+    { value: "admin_op", label: "管理操作" },
+    { value: "conv_create", label: "创建会话" },
+    { value: "conv_rename", label: "会话改名" },
+    { value: "logout", label: "登出" },
+    { value: "l1_issue", label: "签发配对口令" },
+    { value: "node_register", label: "节点注册" },
+    { value: "node_remove", label: "节点移除" },
+    { value: "stream_open", label: "打开数据流" },
+    { value: "rotate", label: "轮换密钥" },
+    { value: "delete", label: "删除" },
+    { value: "user_disable", label: "停用用户" },
+    { value: "user_enable", label: "恢复用户" },
+    { value: "user_password_reset", label: "重置用户口令" },
+    { value: "user_role_change", label: "变更用户角色" },
+    { value: "user_kick", label: "踢线" },
+    { value: "conv_freeze", label: "冻结会话" },
+    { value: "conv_unfreeze", label: "解冻会话" },
+    { value: "conv_dissolve", label: "解散会话" },
+  ];
 </script>
 
 <div class="admin">
@@ -153,6 +184,7 @@
             </span>
           </div>
           <div class="frow__act">
+            <button class="link" type="button" onclick={() => void app.loadAdminUserDetail(u.id)}>详情</button>
             <button class="link" type="button" title={why ?? ""} disabled={Boolean(why) || u.id === meId} onclick={() => runConfirmed(`reset:${u.id}`, () => app.adminResetUserPassword(u))}>
               {confirmAct === `reset:${u.id}` ? "确认?" : "重置口令"}
             </button>
@@ -213,6 +245,13 @@
       <p class="admin__hint">还没有签发过邀请码。</p>
     {/if}
   {:else if tab === "convs"}
+    <div class="admin__bar">
+      <div class="seg">
+        <button class="seg__i" class:seg__i--on={app.adminConvType === "all"} type="button" onclick={() => { app.adminConvType = "all"; app.loadAdminConvs(); }}>全部</button>
+        <button class="seg__i" class:seg__i--on={app.adminConvType === "grp"} type="button" onclick={() => { app.adminConvType = "grp"; app.loadAdminConvs(); }}>群</button>
+        <button class="seg__i" class:seg__i--on={app.adminConvType === "p2p"} type="button" onclick={() => { app.adminConvType = "p2p"; app.loadAdminConvs(); }}>单聊</button>
+      </div>
+    </div>
     <ul class="flist">
       {#each app.adminConvs as c (c.conv_id)}
         <li class="frow" class:frow--dim={Boolean(c.dissolved_at)}>
@@ -241,6 +280,9 @@
         </li>
       {/each}
     </ul>
+    {#if app.adminConvHasMore}
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.loadMoreAdminConvs()}>加载更多</button>
+    {/if}
     <p class="admin__hint">这里只读 + 冻结/解冻;解散是群主的事,管理员不解散别人的群。</p>
   {:else}
     <div class="admin__bar">
@@ -251,6 +293,20 @@
           </button>
         {/each}
       </div>
+      <select
+        class="input"
+        aria-label="按动作筛选审计记录"
+        value={app.adminAuditAction}
+        onchange={(e) => {
+          app.adminAuditAction = (e.currentTarget as HTMLSelectElement).value;
+          void app.loadAudit();
+        }}
+      >
+        <option value="">全部动作</option>
+        {#each AUDIT_ACTIONS as a (a.value)}
+          <option value={a.value}>{a.label}({a.value})</option>
+        {/each}
+      </select>
       <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.loadAudit()}>刷新</button>
     </div>
 
@@ -281,6 +337,72 @@
     {/if}
   {/if}
 </div>
+
+{#if app.adminUserDetail}
+  {@const d = app.adminUserDetail}
+  <Dialog title="用户详情" onclose={() => app.clearAdminUserDetail()}>
+    <ul class="flist">
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">账号</span>
+          <span class="frow__name">{d.name} · {d.id}</span>
+        </div>
+      </li>
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">角色</span>
+          <span class="frow__name">
+            {d.role === "admin" ? "管理员" : "成员"}
+            {#if d.disabled}<span class="badge">已停用</span>{/if}
+          </span>
+        </div>
+      </li>
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">停用时间</span>
+          <span class="frow__name">{d.disabled ? (d.disabled_at ? shortTime(d.disabled_at) : "已停用(无时间记录)") : "未停用"}</span>
+        </div>
+      </li>
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">会话数</span>
+          <span class="frow__name">{d.conv_count}</span>
+        </div>
+      </li>
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">存储(已用 / 配额)</span>
+          <span class="frow__name">
+            {#if d.storage}
+              {fileSize(d.storage.used_bytes)} / {d.storage.quota_bytes > 0 ? fileSize(d.storage.quota_bytes) : "全局默认配额"}
+            {:else}
+              —
+            {/if}
+          </span>
+        </div>
+      </li>
+    </ul>
+
+    <p class="admin__hint" style="margin:12px 0 6px">设备({d.devices.length})</p>
+    {#if d.devices.length > 0}
+      <ul class="flist">
+        {#each d.devices as dev (dev.id)}
+          <li class="frow" class:frow--dim={dev.revoked}>
+            <div class="frow__meta">
+              <span class="frow__name">{dev.ua || dev.id}</span>
+              <span class="frow__sub">
+                {dev.id} · {dev.last_seen ? `最后活跃 ${shortTime(dev.last_seen)}` : "从未活跃"}
+              </span>
+            </div>
+            {#if dev.revoked}<span class="badge">已撤销</span>{/if}
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="admin__hint">没有设备记录。</p>
+    {/if}
+  </Dialog>
+{/if}
 
 {#if app.inviteCode}
   <dialog open class="dlg" aria-label="邀请码">

@@ -13,6 +13,7 @@ import type {
   AdminAuditResp,
   AdminConvRow,
   AdminInviteRow,
+  AdminUserDetail,
   AdminUserRow,
   GrantRow,
   ServiceEvent,
@@ -198,8 +199,19 @@ class AppState {
   adminQuery = $state("");
   adminInvites = $state<AdminInviteRow[]>([]);
   adminConvs = $state<AdminConvRow[]>([]);
+  /** 用户详情弹窗数据(null=未打开);关弹窗即清。 */
+  adminUserDetail = $state<AdminUserDetail | null>(null);
+  /** 会话筛选:all=全部(默认)、grp=群、p2p=单聊。 */
+  adminConvType = $state<"all" | "p2p" | "grp">("all");
+  /** 会话列表下一页游标(空串=没有下一页)。 */
+  adminConvCursor = $state("");
+  adminConvHasMore = $state(false);
+  /** 会话请求序号:快速切筛选时丢弃迟到的旧响应。 */
+  private adminConvSeq = 0;
   adminAudit = $state<AdminAuditResp | null>(null);
   adminAuditDays = $state(7);
+  /** 审计动作筛选(空串=全部动作)。 */
+  adminAuditAction = $state("");
   /** 刚签发的邀请码(明文只留内存)。 */
   inviteCode = $state<{ id: string; code: string } | null>(null);
   /** 刚重置出的口令(明文只留内存)。 */
@@ -984,13 +996,49 @@ class AppState {
     }
   }
 
-  async loadAdminConvs(): Promise<void> {
+  /** 用户详情(设备/会话数/存储);失败只报错,不弹空窗。 */
+  async loadAdminUserDetail(id: string): Promise<void> {
     if (!this.svc) return;
     try {
-      this.adminConvs = await this.svc.adminListConvs();
+      this.adminUserDetail = await this.svc.adminUserDetail(id);
+    } catch (e) {
+      this.adminUserDetail = null;
+      this.error = friendlyAdminError(e);
+    }
+  }
+
+  clearAdminUserDetail(): void {
+    this.adminUserDetail = null;
+  }
+
+  /**
+   * 拉会话列表:reset=true 从第一页重来(切筛选/冻结后),false 按游标追加下一页。
+   * 类型筛选走服务端参数,不在前端过滤(否则分页会漏)。
+   */
+  async loadAdminConvs(reset = true): Promise<void> {
+    if (!this.svc) return;
+    const cursor = reset ? "" : this.adminConvCursor;
+    const seq = ++this.adminConvSeq;
+    try {
+      const r = await this.svc.adminListConvs({
+        type: this.adminConvType === "all" ? undefined : this.adminConvType,
+        limit: 50,
+        cursor: cursor || undefined,
+      });
+      if (seq !== this.adminConvSeq) return; // 期间又切了筛选/翻了页,这次结果作废
+      const items = r.items ?? [];
+      this.adminConvs = reset ? items : [...this.adminConvs, ...items];
+      this.adminConvCursor = r.next_cursor ?? "";
+      this.adminConvHasMore = Boolean(r.next_cursor);
     } catch (e) {
       this.error = friendlyAdminError(e);
     }
+  }
+
+  /** 追加下一页;没有下一页时不动(按钮也不会出现)。 */
+  async loadMoreAdminConvs(): Promise<void> {
+    if (!this.adminConvHasMore || !this.adminConvCursor) return;
+    await this.loadAdminConvs(false);
   }
 
   async freezeConv(convId: string, freeze: boolean): Promise<void> {
@@ -1001,7 +1049,8 @@ class AppState {
         this.error = null;
         this.notice = freeze ? "本来就是冻结状态。" : "本来就是可写状态。";
       }
-      await this.loadAdminConvs();
+      // 冻结会改 updated_ts 排序,按当前筛选重拉第一页,避免列表错位。
+      await this.loadAdminConvs(true);
     } catch (e) {
       this.error = friendlyAdminError(e);
     }
@@ -1010,7 +1059,11 @@ class AppState {
   async loadAudit(): Promise<void> {
     if (!this.svc) return;
     try {
-      this.adminAudit = await this.svc.adminAudit({ sinceDays: this.adminAuditDays, limit: 200 });
+      this.adminAudit = await this.svc.adminAudit({
+        sinceDays: this.adminAuditDays,
+        limit: 200,
+        action: this.adminAuditAction || undefined,
+      });
     } catch (e) {
       this.error = friendlyAdminError(e);
     }
@@ -1212,8 +1265,14 @@ class AppState {
     this.role = "member";
     this.adminUsers = [];
     this.adminInvites = [];
+    this.adminConvSeq++; // 作废在途的会话列表请求,避免登出后回写
     this.adminConvs = [];
+    this.adminUserDetail = null;
+    this.adminConvType = "all";
+    this.adminConvCursor = "";
+    this.adminConvHasMore = false;
     this.adminAudit = null;
+    this.adminAuditAction = "";
     this.inviteCode = null;
     this.resetPwd = null;
     this.cloud = [];

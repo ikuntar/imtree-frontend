@@ -560,9 +560,14 @@ export class ImtreeHttp {
     return this.del(`/v1/admin/invites/${encodeURIComponent(id)}`);
   }
 
-  adminConvs(type?: "p2p" | "grp") {
-    const qs = type ? `?type=${type}` : "";
-    return this.get<{ items: AdminConvRow[]; next_cursor: string }>(`/v1/admin/convs${qs}`);
+  /** 会话列表:`type` 可省(全部);`next_cursor` 为空串表示没有下一页。 */
+  adminConvs(params: { type?: "p2p" | "grp"; limit?: number; cursor?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.type) qs.set("type", params.type);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    const tail = qs.toString();
+    return this.get<{ items: AdminConvRow[]; next_cursor: string }>(`/v1/admin/convs${tail ? `?${tail}` : ""}`);
   }
 
   /** 审计:链校验是整条链重算,不受 since_ts 影响(否则窗口能掩盖断链)。 */
