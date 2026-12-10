@@ -1,0 +1,396 @@
+/**
+ * stores/session.svelte.ts:会话生命周期 store(模式装配/登录/连接状态/单实例锁/登出)。
+ *
+ * 从 state.svelte.ts 拆出。AppState 门面保持 app.boot() / app.login() /
+ * app.connection / app.error 等 API 不变;领域数据通过 app.chat / app.admin 等访问。
+ * 登出清理顺序与拆分前逐字一致(先断图 → 登出门面 → 关库删库 → 清内存)。
+ */
+import { ChatService, IdbKv, WebSocketTransport } from "@imtree/core/browser";
+import type { ServiceEvent } from "@imtree/core/browser";
+import { demoConvs } from "../demo.ts";
+import { blobUrls } from "../blobs.ts";
+import type { AppState, Connection, Screen } from "../state.svelte.ts";
+import { endpoints, deviceId, deviceName, kvDbName, simpleHash, shellApp } from "./errors.ts";
+import { toUiConv, toUiMessage } from "./mappers.ts";
+
+export class SessionStore {
+  private app: AppState;
+
+  constructor(app: AppState) {
+    this.app = app;
+  }
+
+  demo = $state(true);
+  screen = $state<Screen>("chats");
+  connection = $state<Connection>("offline");
+  /** 进入 offline 的时刻:短暂抖动(引擎/WS 1 秒级重连)不该被渲染成"连接已断开"。 */
+  offlineAt = $state<number | null>(null);
+  private offlineTicker: ReturnType<typeof setInterval> | null = null;
+  meName = $state("我");
+  error = $state<string | null>(null);
+  /** 真实模式下的服务门面。 */
+  svc: ChatService | null = null;
+  /** 当前门面占用的 IndexedDB 句柄与库名(切账号/登出要关掉并删库)。 */
+  private activeKv: IdbKv | null = null;
+  private activeDbName = "";
+  /** 门面对应的 HTTP 端点(换服务器时必须重建门面)。 */
+  private activeEndpoint = "";
+  /** 逻辑后端服务器(桌面壳里是真实云端地址,不是 127.0.0.1 反代端口)。 */
+  private logicalServer = "";
+  /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
+  devLog: (brief: string) => void = () => {};
+  /** 当前打开的对话框:新建对话 / 群管理。 */
+  dialog = $state<null | "new" | "group" | "pair" | "grant">(null);
+  /** 一次性提示(解散撤销了几条授权之类),显示后手动关掉。 */
+  notice = $state("");
+  /** 是否运行在桌面壳里(Wails 注入了 window.go)。 */
+  shellMode = $state(false);
+  /** 我的角色(admin 才渲染管理台入口)。 */
+  role = $state<string>("member");
+  get isAdmin(): boolean {
+    return this.role === "admin";
+  }
+  /** 另一个标签页已持有连接(同 device_id 会互相顶号,所以这里主动让位)。 */
+  leaderBlocked = $state(false);
+  private releaseLeader: (() => void) | null = null;
+
+  /** 我的裸用户 id(界面判断"这条是不是我"、授权列表里的"我自己")。 */
+  get meId(): string {
+    return (this.svc?.self?.userId ?? "").replace(/^user:/, "");
+  }
+
+
+  // ---------------------------------------------------------------- 模式装配
+
+  /** 启动:默认 demo;带 `?server=` 则连真链;桌面壳里没有 query → 直接给登录页(让用户填服务器)。 */
+  async boot(forceLeader = false): Promise<void> {
+    const params = new URLSearchParams(location.search);
+    const server = params.get("server");
+    // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
+    const inShell = Boolean(shellApp());
+    this.shellMode = inShell;
+    if (!server && inShell) {
+      this.demo = false;
+      // 上次登录过的后端:壳里本地反代端口每次启动都变,所以把真实地址记在 localStorage,
+      // 启动时重起反代并自动续上(refresh 已在库里 → 不用再填口令)。
+      const raw = localStorage.getItem("imtree.lastServer");
+      const api = shellApp();
+      if (raw && api) {
+        try {
+          const last = JSON.parse(raw) as { backend?: string; caMode?: string; caPath?: string };
+          if (last.backend) {
+            const proxyUrl = await api.StartProxy(last.backend, last.caMode || "public", last.caPath || "");
+            if (!(await this.claimLeadership(forceLeader))) return;
+            await this.connectReal(proxyUrl, last.backend);
+            return;
+          }
+        } catch {
+          /* 旧配置坏了或反代起不来:退回登录页让用户重填 */
+        }
+      }
+      this.connection = "relogin"; // needLogin → 渲染 Login(带服务器地址输入)
+      return;
+    }
+    this.demo = !server;
+    if (!server) {
+      this.app.convs = demoConvs();
+      this.connection = "offline"; // demo 里刻意显示"离线",让投递账本与状态条可见
+      const first = this.app.convs[0]?.id;
+      if (first) this.app.select(first);
+      return;
+    }
+    if (!(await this.claimLeadership(forceLeader))) return;
+    await this.connectReal(server);
+  }
+
+  /**
+   * 单活动标签页(Web Locks)。同 device_id 的第二条连接会被服务端判为顶号,
+   * 而两个标签页共用一份 refresh 还会因轮换竞争触发"重放"。
+   * 拿不到锁就让位,由界面提示"已在别处打开",而不是两边都连。
+   */
+  async claimLeadership(force = false): Promise<boolean> {
+    if (force || typeof navigator === "undefined" || !navigator.locks) {
+      this.leaderBlocked = false;
+      return true;
+    }
+    const got = await new Promise<boolean>((resolve) => {
+      navigator.locks
+        .request("imtree:leader", { ifAvailable: true }, async (lock) => {
+          if (!lock) {
+            resolve(false);
+            return;
+          }
+          resolve(true);
+          // 持有到页面关闭/主动释放:用一个不 resolve 的 Promise 占住锁
+          await new Promise<void>((done) => {
+            this.releaseLeader = done;
+          });
+        })
+        .catch(() => resolve(false));
+    });
+    this.leaderBlocked = !got;
+    return got;
+  }
+
+  /** 用户在"已在别处打开"的提示里选择强行在此连接。 */
+  async forceTakeOver(): Promise<void> {
+    this.leaderBlocked = false;
+    this.releaseLeader = null;
+    await this.boot(true);
+  }
+
+  /** 注册:邀请码建号 + 立刻登录(服务端注册只建号、不发凭证)。 */
+  async register(
+    server: string,
+    inviteCode: string,
+    username: string,
+    password: string,
+    logicalServer?: string,
+  ): Promise<void> {
+    this.error = null;
+    this.connection = "connecting";
+    try {
+      await this.ensureService(server, logicalServer || server, username);
+      await this.svc!.register(inviteCode, username, password);
+      this.svc!.ensureReconnect();
+      this.meName = this.svc?.self?.name ?? username;
+      this.demo = false;
+      await this.svc!.refreshConvs();
+      await this.app.admin.loadRole();
+    } catch (e) {
+      this.connection = "offline";
+      this.error = e instanceof Error ? e.message : String(e);
+      throw e;
+    }
+  }
+
+  /** 本地库名:一个「逻辑服务器 + 账号」一个库,账号之间物理隔离。 */
+  private namespaceDb(targetLogical: string, accountHint?: string): string {
+    const nsKey = `imtree.ns:${simpleHash(targetLogical)}`;
+    if (accountHint) {
+      // 记住映射:下次启动(壳里没填账号)也能落到同一个库、续上 refresh
+      localStorage.setItem(nsKey, accountHint);
+      localStorage.setItem("imtree.lastLogicalServer", targetLogical);
+      return kvDbName(targetLogical, accountHint);
+    }
+    const saved = localStorage.getItem(nsKey);
+    return saved ? kvDbName(targetLogical, saved) : kvDbName(targetLogical);
+  }
+
+  /** 建好(或复用)门面实例;登录/注册共用。 */
+  private async ensureService(server: string, logicalServer?: string, accountHint?: string): Promise<void> {
+    const targetLogical = logicalServer || this.logicalServer || server;
+    const dbName = this.namespaceDb(targetLogical, accountHint);
+    const ep = endpoints(server);
+    // 同一页面里换账号/换服务器:旧门面的连接、库句柄、object URL 全部作废,
+    // 绝不能让新账号读到上一个账号的内存缓存。
+    if (this.svc && (this.activeDbName !== dbName || this.activeEndpoint !== ep.http)) {
+      await this.svc.dispose();
+      this.svc = null;
+      this.activeKv?.close();
+      this.activeKv = null;
+      this.activeDbName = "";
+      blobUrls.clear();
+    }
+    if (this.svc) return;
+    const kv = await IdbKv.open(dbName);
+    this.activeKv = kv;
+    this.activeDbName = dbName;
+    this.activeEndpoint = ep.http;
+    this.logicalServer = targetLogical;
+    const svc = await ChatService.open({
+      transport: async () => WebSocketTransport.create({ url: ep.ws }),
+      httpBaseUrl: ep.http,
+      deviceId: deviceId(),
+      deviceName: deviceName(),
+      kv,
+    });
+    this.svc = svc;
+    blobUrls.use((fileId, size) => svc.thumbnail(fileId, size));
+    svc.subscribe((ev) => this.onServiceEvent(ev));
+  }
+
+  private async connectReal(server: string, logicalServer?: string): Promise<void> {
+    this.connection = "connecting";
+    const ep = endpoints(server);
+    const targetLogical = logicalServer || server;
+    const dbName = this.namespaceDb(targetLogical);
+    const kv = await IdbKv.open(dbName);
+    this.activeKv = kv;
+    this.activeDbName = dbName;
+    this.activeEndpoint = ep.http;
+    this.logicalServer = targetLogical;
+    const svc = await ChatService.open({
+      transport: async () => WebSocketTransport.create({ url: ep.ws }),
+      httpBaseUrl: ep.http,
+      deviceId: deviceId(),
+      deviceName: deviceName(),
+      kv,
+    });
+    this.svc = svc;
+    // 缩略图/下载都要 Bearer:统一交给 blob URL 缓存(带 LRU,切会话不炸内存)
+    blobUrls.use((fileId, size) => svc.thumbnail(fileId, size));
+    svc.subscribe((ev) => this.onServiceEvent(ev));
+    // 有 refresh 就直接续上;没有(或已吊销)会转 auth_failed,界面据此切登录页
+    void svc.start().catch(() => {});
+  }
+
+  /** 记录 offline 起点;恢复时清掉。抖动期内界面按"重连中"显示。 */
+  private markOffline(nowOffline: boolean): void {
+    if (!nowOffline) {
+      this.offlineAt = null;
+      if (this.offlineTicker) {
+        clearInterval(this.offlineTicker);
+        this.offlineTicker = null;
+      }
+      return;
+    }
+    if (this.offlineAt === null) this.offlineAt = Date.now();
+    if (!this.offlineTicker) {
+      // 每 2 秒戳一下,让"离线已持续 N 秒"的派生值能自己翻面(不然要等下一次事件)
+      this.offlineTicker = setInterval(() => {
+        this.offlineTick = (this.offlineTick + 1) % 1_000_000;
+      }, 2000);
+    }
+  }
+
+  /** 用于触发派生的计数器(内容无意义,只为让 offlineTick 的读者重新求值)。 */
+  offlineTick = $state(0);
+
+  /** 界面该显示的连接态:offline 未满 15 秒当作 connecting(抖动),避免闪红。 */
+  get connectionShown(): Connection {
+    if (this.connection !== "offline") return this.connection;
+    void this.offlineTick;
+    if (this.offlineAt === null) return "offline";
+    return Date.now() - this.offlineAt < 15_000 ? "connecting" : "offline";
+  }
+
+  get needLogin(): boolean {
+    return this.connection === "relogin";
+  }
+
+  private onServiceEvent(ev: ServiceEvent): void {
+    this.devLog(ev.kind === "error" ? `ERR ${ev.error.message}` : ev.kind === "convs" ? `convs ${ev.items.length}` : ev.kind);
+    if (ev.kind === "state") {
+      this.connection =
+        ev.state === "online" ? "online" : ev.state === "auth_failed" ? "relogin" : ev.state === "connecting" ? "connecting" : "offline";
+      this.markOffline(this.connection === "offline");
+      // 冷启动(缓存凭证直接续上)不会走 login(),角色要在这里补取一次,
+      // 否则管理员刷新页面后"管理"入口凭空消失(实测踩到)。
+      if (ev.state === "online" && this.svc) {
+        const name = this.svc.self?.name;
+        if (name) this.meName = name;
+        void this.app.admin.loadRole();
+      }
+      return;
+    }
+    if (ev.kind === "error") {
+      this.error = ev.error.message;
+      return;
+    }
+    if (ev.kind === "convs") {
+      this.app.convs = ev.items.map((item) => toUiConv(item, this.svc, ev.names));
+      // 首屏没有选中项时自动打开第一条;已有选中项则重拉它的消息
+      // (登录/重连后 convs 会再发一次,此时旧消息可能还没拉过)
+      const first = this.app.convs[0];
+      if (!this.app.activeId && first && this.screen === "chats") this.app.select(first.id);
+      else void this.app.reloadActive();
+      return;
+    }
+    if (ev.kind === "message") {
+      const conv = this.app.convs.find((c) => c.id === ev.convId);
+      if (!conv) return;
+      const m = toUiMessage(ev.message, this.svc?.self?.userId ?? "");
+      const i = conv.messages.findIndex((x) => x.seq === m.seq);
+      if (i >= 0) conv.messages[i] = m;
+      else conv.messages.push(m);
+      conv.messages.sort((a, b) => a.seq - b.seq);
+      return;
+    }
+  }
+
+  // ---------------------------------------------------------------- 命令
+
+  async login(server: string, username: string, password: string, logicalServer?: string): Promise<void> {
+    this.error = null;
+    this.connection = "connecting";
+    try {
+      await this.ensureService(server, logicalServer || server, username);
+      await this.svc!.login(username, password);
+      this.svc!.ensureReconnect();
+      this.meName = this.svc!.self?.name ?? username;
+      this.demo = false;
+      await this.svc!.refreshConvs();
+      await this.app.admin.loadRole();
+    } catch (e) {
+      this.connection = "offline";
+      this.error = e instanceof Error ? e.message : String(e);
+      throw e;
+    }
+  }
+
+  // ---------------------------------------------------------------- 账号 / 登出
+
+  async logout(): Promise<void> {
+    // 顺序不能换:先断图(在途加载作废)→ 再登出(服务门面清自己的分区)→ 再关库删库。
+    blobUrls.clear();
+    blobUrls.use(null);
+    if (this.svc) {
+      await this.svc.logout();
+      this.svc = null;
+    }
+    this.activeKv?.close();
+    this.activeKv = null;
+    if (this.activeDbName) {
+      await IdbKv.deleteDatabase(this.activeDbName);
+      this.activeDbName = "";
+    }
+    // 早期版本用固定库名 `imtree`:一并清掉,免得残留上一个账号的数据
+    await IdbKv.deleteDatabase("imtree");
+    this.activeEndpoint = "";
+    // 本地偏好全部作废(服务器地址、命名空间映射、设备 id 都随账号走)
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("imtree.")) localStorage.removeItem(key);
+    }
+    this.releaseLeader?.();
+    this.releaseLeader = null;
+    this.app.convs = [];
+    this.app.activeId = null;
+    this.app.deletedFiles = {};
+    this.app.convRes = { convId: "", services: [], shares: [], loading: false };
+    this.meName = "我";
+    this.error = null;
+    this.notice = "";
+    this.app.searchResults = [];
+    this.app.grantFor = null;
+    this.dialog = null;
+    this.app.services = [];
+    this.app.grants = { held: [], issued: [] };
+    this.app.shares = [];
+    this.app.devices = [];
+    this.app.pair = null;
+    this.role = "member";
+    this.app.adminUsers = [];
+    this.app.adminInvites = [];
+    this.app.admin.bumpConvSeq(); // 作废在途的会话列表请求,避免登出后回写
+    this.app.adminConvs = [];
+    this.app.adminUserDetail = null;
+    this.app.adminConvType = "all";
+    this.app.adminConvCursor = "";
+    this.app.adminConvHasMore = false;
+    this.app.adminAudit = null;
+    this.app.adminAuditAction = "";
+    this.app.inviteCode = null;
+    this.app.resetPwd = null;
+    this.app.cloud = [];
+    this.app.engineCloud = "";
+    this.logicalServer = "";
+    this.app.filesTab = "cloud";
+    this.app.servicesTab = "services";
+    this.app.download = null;
+    this.app.uploading = null;
+    this.connection = "relogin";
+  }
+
+
+}

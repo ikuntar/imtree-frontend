@@ -1,0 +1,270 @@
+/**
+ * stores/services.svelte.ts:服务控制面领域 store(服务/授权/共享目录/会话资源/设备/改密)。
+ *
+ * 从 state.svelte.ts 拆出;AppState 门面保持 app.services / app.loadServices() 等 API 不变。
+ */
+import type { GrantRow } from "@imtree/core/browser";
+import type { UiConv } from "../demo.ts";
+import type { AppState } from "../state.svelte.ts";
+import { friendlyServiceError } from "./errors.ts";
+
+export class ServicesStore {
+  private app: AppState;
+
+  constructor(app: AppState) {
+    this.app = app;
+  }
+
+  servicesTab = $state<"services" | "grants" | "engine">("services");
+  /** 用户登录时填的后端地址推导出的"帧口地址"(host:8444),给桌面壳的引擎做默认值。
+   *  壳里界面跑在 wails.localhost 上,直接用 location.hostname 会得到 wails.localhost:8444(连不上)。 */
+  engineCloud = $state("");
+  /** 服务清单(M4;来源标签由服务端算好)。 */
+  services = $state<Array<{
+    serviceId: string;
+    nodeId: string;
+    nodeOnline: boolean;
+    name: string;
+    proto: string;
+    directHint: "lan" | "relay";
+    lan: string;
+    source: "owner" | "grant" | "conv_share" | "share_acl";
+    via: string;
+  }>>([]);
+  servicesLoading = $state(false);
+  /** 授权:我持有的 / 我签发的。 */
+  grants = $state<{ held: GrantRow[]; issued: GrantRow[] }>({ held: [], issued: [] });
+  /** 可挂载共享目录(只做发现)。`reason` 解释"为什么我能看见它"。 */
+  shares = $state<Array<{
+    id: string;
+    nodeId: string;
+    node: string;
+    name: string;
+    path: string;
+    bindConv: string;
+    online: boolean;
+    reason: "public" | "bind_conv" | "grant" | "owner";
+    via: string;
+  }>>([]);
+  /** 本会话的资源(服务 + 目录),由 GET /v1/convs/{id}/resources 聚合。 */
+  convRes = $state<{ convId: string; services: Array<{ id: string; name: string; proto: string; nodeId: string; hint: string; via: string }>; shares: Array<{ id: string; name: string; node: string; path: string; online: boolean; reason: string; via: string }>; loading: boolean }>({ convId: "", services: [], shares: [], loading: false });
+  /** 我的设备。 */
+  devices = $state<Array<{ id: string; ua: string; lastSeen: number; current: boolean }>>([]);
+  /** 刚签发的配对口令(明文只留内存,关掉对话框即清)。 */
+  pair = $state<{ code: string; expiresAt: number } | null>(null);
+  /** 正在给哪个服务发授权。 */
+  grantFor = $state<{ serviceId: string; name: string } | null>(null);
+  // ---------------------------------------------------------------- 服务控制面(M4)
+
+  async loadServices(): Promise<void> {
+    if (!this.app.svc) return;
+    this.servicesLoading = true;
+    try {
+      this.services = (await this.app.svc.listServices()).map((s) => ({
+        serviceId: s.service_id,
+        nodeId: s.node_id,
+        nodeOnline: Boolean(s.node_online),
+        // 节点可能不给展示名(SVC_LIST.name 可空):退回 service_id 的后半段,别显示空白
+        name: s.name || s.service_id.replace(/^[^:]+:/, "") || s.service_id,
+        proto: s.proto,
+        directHint: s.direct_hint === "lan" ? "lan" : "relay",
+        lan: s.lan ?? "",
+        source: s.source,
+        via: s.via ?? "",
+      }));
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    } finally {
+      this.servicesLoading = false;
+    }
+  }
+
+  /** 我/群里的会话(授权到群时选目标用)。 */
+  get groups(): UiConv[] {
+    return this.app.convs.filter((c) => c.kind === "grp");
+  }
+
+  /** 发口令:只保留内存,关对话框即清(明文只出现一次)。 */
+  async issueCode(ttlSeconds: number): Promise<void> {
+    if (!this.app.svc) {
+      this.app.error = "演示模式下没有后端,发不了口令。";
+      return;
+    }
+    try {
+      this.pair = await this.app.svc.issuePairCode(ttlSeconds);
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  clearPairCode(): void {
+    this.pair = null;
+  }
+
+  async loadGrants(): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      this.grants = await this.app.svc.listGrants();
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  /** 服务控制面的一次性刷新(挂载/解绑后调):服务清单 + 目录 + 授权。 */
+  async loadServiceData(): Promise<void> {
+    if (!this.app.svc) return;
+    // loadAccount() 内部会刷 grants(设备/目录/授权同批取),不再重复请求
+    await Promise.all([this.loadServices(), this.loadAccount()]);
+  }
+
+  /** 分享服务:principal 不含冒号时按人处理(服务端也会补 `user:`)。
+   *  到人 → 2 小时(服务端夹 ≤7200);到群 → 长期(exp_seconds=0)。 */
+  async shareService(target: string, kind: "user" | "conv"): Promise<void> {
+    const svcRow = this.grantFor;
+    if (!this.app.svc || !svcRow) return;
+    try {
+      await this.app.svc.shareService({
+        serviceId: svcRow.serviceId,
+        principal: kind === "conv" ? `conv:${target}` : target,
+        expSeconds: kind === "conv" ? 0 : 7200,
+      });
+      await this.loadGrants();
+      this.app.dialog = null;
+      this.grantFor = null;
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  async revokeGrant(id: string): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      const ok = await this.app.svc.revokeGrant(id);
+      this.grants = {
+        held: this.grants.held,
+        issued: this.grants.issued.map((g) => (g.id === id ? { ...g, revoked: true } : g)),
+      };
+      if (!ok) this.app.error = "这条授权已经不在了(可能已撤销)。";
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  async loadAccount(): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      const [devices, shares] = await Promise.all([this.app.svc.listDevices(), this.app.svc.listShares()]);
+      // 同一 device_id 可能出现多行(多枚凭证/重复登记):按 id 合并,取最近一次活跃,
+      // 任一行标了 current 就是本机 —— 否则 Svelte 的 keyed each 会直接抛 each_key_duplicate。
+      const byId = new Map();
+      for (const d of devices) {
+        const id = d.device_id;
+        const prev = byId.get(id);
+        const next = {
+          id,
+          ua: d.ua || prev?.ua || "",
+          lastSeen: Math.max(Number(d.last_seen ?? 0), prev?.lastSeen ?? 0),
+          current: Boolean((d as { current?: boolean }).current) || Boolean(prev?.current),
+        };
+        byId.set(id, next);
+      }
+      this.devices = [...byId.values()].sort(
+        (a, b) => Number(b.current) - Number(a.current) || b.lastSeen - a.lastSeen,
+      );
+      this.shares = shares.map((s) => ({
+        id: s.id,
+        nodeId: s.node_id,
+        node: s.node ?? s.node_id,
+        name: s.name || s.id.replace(/^share:[^:]*:/, ""),
+        path: s.path ?? "",
+        bindConv: s.bind_conv ?? "",
+        online: Boolean(s.online),
+        reason: (s.visible_reason ?? (s.bind_conv ? "bind_conv" : "public")) as "public" | "bind_conv" | "grant" | "owner",
+        via: s.via ?? "",
+      }));
+      await this.loadGrants();
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  async revokeDevice(id: string): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      await this.app.svc.revokeDevice(id);
+      this.devices = this.devices.filter((d) => d.id !== id);
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  async changePassword(oldPwd: string, newPwd: string): Promise<boolean> {
+    if (!this.app.svc) return false;
+    try {
+      await this.app.svc.changePassword(oldPwd, newPwd);
+      return true;
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+      return false;
+    }
+  }
+
+  /** 拉本会话资源(抽屉打开 / 切会话时调)。 */
+  async loadConvResources(convId: string): Promise<void> {
+    if (!this.app.svc) return;
+    this.convRes = { ...this.convRes, convId, loading: true };
+    try {
+      const r = await this.app.svc.convResources(convId);
+      this.convRes = {
+        convId,
+        loading: false,
+        services: r.services.map((x) => ({
+          id: x.service_id,
+          name: x.name || x.service_id.replace(/^[^:]+:/, ""),
+          proto: x.proto,
+          nodeId: x.node_id,
+          hint: x.direct_hint,
+          via: x.via ?? (x.bind_conv ? `conv:${x.bind_conv}` : ""),
+        })),
+        shares: r.shares.map((x) => ({
+          id: x.id,
+          name: x.name || x.id.replace(/^share:[^:]*:/, ""),
+          node: x.node ?? x.node_id,
+          path: x.path ?? "",
+          online: Boolean(x.online),
+          reason: x.visible_reason ?? "",
+          via: x.via ?? "",
+        })),
+      };
+    } catch (e) {
+      this.convRes = { convId, services: [], shares: [], loading: false };
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  /** 把目录挂到会话 / 解绑(仅属主或管理员;失败信息由后端给)。 */
+  async bindShareToConv(shareId: string, convId: string): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      await this.app.svc.bindShare(shareId, convId);
+      await this.loadServiceData();
+      if (this.app.activeId === convId) await this.loadConvResources(convId);
+      this.app.notice = "已挂到会话。";
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  async unbindShare(shareId: string): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      await this.app.svc.unbindShare(shareId);
+      await this.loadServiceData();
+      if (this.app.activeId) await this.loadConvResources(this.app.activeId);
+      this.app.notice = "已解绑(此后只按授权行可见)。";
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+}

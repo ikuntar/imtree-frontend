@@ -196,5 +196,5 @@
 - [ ] Android 真机复测 C-5/D-5:固定回环端口会话保持、文件选择器上传、FileBrowser 下载
 
 ### Priority 3：架构清债
-- [ ] 拆分 `apps/web/src/lib/state.svelte.ts`(1500+ 行)为领域 store
+- [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)
 - [x] 更新 `DESIGN-FRONTEND.md` 中过时的 Android 原生/gomobile 段落(2026-12-10)
