@@ -14,27 +14,27 @@
 |---|---|---|
 | Web(PWA) | **控制面**:登录/注册、聊天、云盘、发 L1 口令(文本+二维码)、服务授权/转发到群、管理员页;"一键打开本地映射" | 独立部署(ECS 公网 IP + 公共 CA 证书) |
 | 桌面壳(Windows 优先;Linux/macOS 后补) | Web UI 套壳 + **内嵌 Go 转发引擎** + 平台适配(托盘/自启/WebDAV 挂载/装根 CA) | Wails(Go+WebView) |
-| Android | 聊天/云盘(原生 UI)+ 引擎(gomobile,前台服务绑 127.0.0.1)+ SAF DocumentsProvider | Kotlin + Compose |
+| Android | 原生 Kotlin 壳(`MainActivity` + `EngineService` 前台服务,`FOREGROUND_SERVICE_DATA_SYNC`)+ WebView 复用 `apps/web` 同一份界面 + 本机 Go 进程 `libimtreeshell.so`(固定监听 `127.0.0.1:47821`,WebView origin 由此稳定;该进程提供静态资源、到云端的反代与 `/__shell/*` 能力令牌鉴权控制面,进程内直接跑后端 `pkg/imtreeclient`);SAF DocumentsProvider 仍为待办 | Kotlin 壳 + WebView;无第二份 Kotlin 协议核心、无 Room、无 gomobile |
 | 命令行(无桌面 Linux/服务器) | 后端已有 `imtree-cli`,Web 发口令即可 | 本仓库不重做 |
 
 非目标(跟随后端 DESIGN §1):后台推送、E2EE、音视频、公开注册、服务端全文搜索。
 
-## 2. 总体结构:两份协议核心 + 一份转发引擎
+## 2. 总体结构:一份协议核心 + 一份转发引擎
 
 ```
 conformance/        语言无关的协议夹具(JSON/hex):TV-01~TV-12 + 帧字节样本 + 错误码处理表
 packages/core-ts/   聊天/云盘协议核心(TS,零依赖):帧、AUTH、重连补拉、outbox、分片上传
 apps/web/           Web UI(Svelte,消费 core-ts)
 apps/desktop/       桌面壳:Wails 工程;前端=apps/web 同一份 UI;Go 侧=引擎宿主+平台适配
-apps/android/       Android:Kotlin+Compose;协议核心 Kotlin 实现(夹具验收);引擎经 gomobile
+apps/android/       Android:Kotlin 壳(MainActivity + 前台服务)+ WebView(复用 apps/web 构建产物)+ 本机 Go 进程 libimtreeshell.so(复用后端 pkg/imtreeclient;无 Kotlin 协议核心、无 Room、无 gomobile)
 engine/             (若后端不提供公共包的过渡方案)引擎宿主封装;依赖后端 clid 公共包
 docs/               后端契约快照(只读)
 ```
 
-- **聊天协议核心有 TS 与 Kotlin 两份**(并行开发的代价),防漂移靠 `conformance/` 同一套夹具,两边 CI 都必须全过;夹具字节级对拍后端 TV-11。
-- **转发引擎只有一份(后端的 Go clid)**,桌面嵌入、Android gomobile、CLI 三处共用——这是 G-15/E 系列的原因。引擎不进 TS/Kotlin。
+- **聊天协议核心只有 TS 一份**(`packages/core-ts`):`apps/web` 与桌面壳共用,Android WebView 复用同一份 Web 构建产物;防漂移靠 `conformance/` 同一套夹具,字节级对拍后端 TV-11。
+- **转发引擎只有一份(后端 Go `pkg/imtreeclient`)**,桌面壳进程内嵌入、Android 作为 `libimtreeshell.so` 子进程、CLI 三处共用——这是 G-15/E 系列的原因。引擎不进 TS。
 - 桌面壳里的聊天**直接复用 core-ts**(webview 内运行),不在 Go 里再写一套网络层。聊天会话与引擎会话是**两条独立连接、两个 device_id、两套凭证**(见 §3-2)。
-- 分层(聊天):传输(WS)→ 会话引擎(AUTH/心跳/重连/PULL/outbox)→ 存储抽象(Web=IndexedDB;Android=Room)→ UI 只订阅状态,不碰帧。
+- 分层(聊天):传输(WS)→ 会话引擎(AUTH/心跳/重连/PULL/outbox)→ 存储抽象(Web 与 Android 都是 IndexedDB;Android 是 WebView 同源 IndexedDB,固定回环端口保证 origin 稳定)→ UI 只订阅状态,不碰帧。
 - 对 UI 只暴露**状态 + 命令**(`sendText(conv,body)`、`openConv`、`uploadFile`…),不暴露 rid/seq 细节。
 
 ### 桌面壳的平台适配接口(Go)
@@ -55,7 +55,7 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 ## 3. 必须从架构上规避的坑(来自对契约与后端源码的推演)
 
 0. **应答关联必须"帧型 + rid"双键**(实测 2026-10-22):服务端投递 MSG 时沿用发送方 rid,与本地请求 rid 可能撞号;只按 rid 关联会把投递误判成应答。
-1. **同 device_id 重复 AUTH = 顶号**(PROTOCOL §3.4)。Web 多标签页共用一个 device_id 会互踢 → **一个浏览器只保留一条 WS**:Web Locks 选 leader 持连接,其他标签页经 BroadcastChannel 读状态/发命令。Android 连接归 Service 单实例。引擎的 device_id 必须与聊天的不同且唯一(E-5;现 clid 默认 `"clid"`,多机会互踢)。
+1. **同 device_id 重复 AUTH = 顶号**(PROTOCOL §3.4)。Web 多标签页共用一个 device_id 会互踢 → **一个浏览器只保留一条 WS**:Web Locks 选 leader 持连接,其他标签页经 BroadcastChannel 读状态/发命令。Android 只有一个 WebView 实例,天然单连接(Web Locks 同样生效)。引擎的 device_id 必须与聊天的不同且唯一(E-5;现 clid 默认 `"clid"`,多机会互踢)。
 2. **refresh 一次性 + 旧值重放吊销全部会话**(§3.1/TV-07)。三个使用者(聊天、引擎、其他标签页)**绝不共用同一 refresh**。刷新必须全局串行,**先持久化新 refresh 再使用**;遇 `ERR_TOKEN_REVOKED` 清凭证引导重登,绝不自动重试。引擎侧同理(E-2)。
 3. **登录/续期只有 WS 的 AUTH 帧**,HTTP 面只认 AUTH_OK 的 access。传输与 AUTH 先于一切 HTTP 能力。
 4. **HTTP 只认 Bearer 头**(不收 Cookie/query)。`<img>`/`<a download>`/`<iframe>` 带不了头 → 文件与缩略图一律 `fetch`→Blob URL(带缓存与回收);大文件 fetch 流写盘(按平台降级)。
@@ -78,8 +78,8 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 | Web 栈 | TypeScript + Vite + Svelte | 核心包无框架依赖 |
 | Web 部署 | **独立部署(ECS 公网 IP + 公共 CA 证书),后端开 CORS**(用户拍板不买域名、客户端零操作) | 后果见 §5 |
 | 桌面壳 | **Wails**(Go+WebView2)内嵌引擎;退路=Tauri+imtree-cli sidecar(需后端加守护模式 E-7) | 用户已认可 |
-| Android | Kotlin + Compose + OkHttp WS;引擎走**守护模式子进程**(非 gomobile) | 需真机 spike:二进制 exec、FGS、socket 权限 |
-| 本地存储 | Web=IndexedDB;Android=Room | 本地搜索(FTS5/trigram)二期 |
+| Android | 原生 Kotlin 壳(MainActivity + EngineService 前台服务)+ WebView + 本机 Go 进程(**守护模式子进程**,二进制名 `libimtreeshell.so`,固定回环 47821) | 真机 spike 已过(2026-12-01,LG G8/Android 10/arm64);实现见 `docs/ANDROID.md` |
+| 本地存储 | Web=IndexedDB;Android 同为 WebView IndexedDB(固定 origin) | Room 不做;本地搜索(FTS5/trigram)二期 |
 | 同步 | 快速档(last_read_seq 前 200)+后台全量(500/批,断点续拉),移动网络默认只拉快速档 | PARAMS Q16 |
 | 上传 | 8MiB 分片,并发 2-4;断点续传**客户端自记已成功 idx**(服务端 chunks 恒空,API §5-3);>50MB 引导走云盘分片,>100MB 单文件上限引导共享目录 | |
 | Git | 单仓、单 `main`;`feat:/fix:/docs:/chore:`+中文;每个可跑状态一提交 | |
@@ -115,7 +115,7 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 结论:**不重写,复用后端 `pkg/imtreeclient`(原 `internal/clid` 已迁出)**。已落地并经真链验证:
 - E-1 公共包(module 路径仍 `imtree` → 前端用 `go.work`+`replace` 指向后端本地克隆;**不能 `go get`**)。
 - E-2 StateStore(先落盘后使用 refresh)、E-3 Map/Unmap/Status(监听与会话解耦)、E-4 事件、E-5 `eng-<hex16>` 稳定 device_id、E-7 守护模式、E-8 `CAPEM`。
-- **E-6 gomobile 被后端放弃**:Android 改走守护模式(子进程 + 本机 socket)。**风险未验证**:Android 10+ 对 app 目录内二进制 `execve` 有限制,需真机 spike 后再排期。
+- **E-6 gomobile 被后端放弃**(历史结论,已由实际实现替代):Android 已走守护模式落地 —— Kotlin 壳(`MainActivity` + `EngineService` 前台服务)拉起本机 Go 进程,二进制名 `libimtreeshell.so` 放进 `jniLibs`(绕过 Android 10+ 对可写目录 `execve` 的限制),固定回环 `127.0.0.1:47821`。2026-12-01 真机(LG G8 / Android 10 / arm64)已验:进程随前台服务存活、配对启动、按需映射与数据面均通过。
 - 遗留:`Map` 不能指定本地端口(只能自动分配;固定端口需启动配置),已向后端提出。
 
 宿主侧(本仓库)负责:StateStore 的凭据库实现、事件→UI 桥、配对流程(Web 发 L1 → 用户在桌面壳/Android 粘贴或扫码 → 引擎登录)。
@@ -144,8 +144,7 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 
 ### 10.1 上传:一次哈希、一次 initiate、N 片并发、一次 complete
 
-1. **流式算 sha256**(不整文件进内存):`Blob.slice(0, 8MiB)` 逐块 `crypto.subtle` 之外的分块实现
-   走 `@noble/hashes`(WebCrypto 的 `digest` 不支持增量)。边算边报进度(这是唯一的"准备"阶段)。
+1. **流式算 sha256**(不整文件进内存):`Blob.slice(0, 8MiB)` 逐块喂给**零依赖自研增量实现 `packages/core-ts/src/sha256.ts`**(WebCrypto 的 `digest` 不支持增量)。边算边报进度(这是唯一的"准备"阶段)。
 2. `POST /files`:`{name, size, sha256, chunk_size: 8MiB, mime, expect_message: true}`。
    `expect_message=true` 让服务端自动 hold 30 天——附件消息引用它,不续命会被 GC 回收。
 3. **分片并发 2~4**(自用默认 3):`PUT /files/{id}/chunks/{idx}`,裸字节,不 multipart。
@@ -324,7 +323,7 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
   整个 IndexedDB 删掉;同时清掉 `imtree.*` 本地偏好),回登录页。安全优先于"重登更快":
   换手机会、共用电脑、账号被转交时不能留下上一个人的消息缓存。
 - 本地库按「**逻辑后端服务器 + 账号**」分段(`imtree:<serverHash>:<acctHash>`),不是按连接地址:
-  桌面壳/Android 壳的本地反代端口会变,按连接地址分段等于每次启动都换库。同一服务器换账号登录
+  桌面壳的本地反代端口会变(Android 壳固定 47821 正是为了保住 origin),按连接地址分段等于每次启动都换库。同一服务器换账号登录
   也是两个库;服务门面 `bootstrap()` 还会用 `kv.account_owner` 兜底清掉旧账号残留(未登出直接重登)。
 - 授权盘点:两张表「我发出的」(可撤销)与「我持有的」;群授权按 `principal` 字面显示
   `群的会话名`(拿不到名时显示 `conv:…` 尾部)。
@@ -438,12 +437,12 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 
 ## 7. 阶段与验收
 
-> **阶段划分已被 `PLAN-FRONTEND.md` 的里程碑 M0–M8 取代**(含工期、验收与降级方案)。下面是原阶段表,仅留作追溯。Android 路线已提议改为“原生壳 + Web 界面”(PLAN §7,待你拍板),此处 Kotlin 核心相关表述随之作废。
+> **阶段划分已被 `PLAN-FRONTEND.md` 的里程碑 M0–M8 取代**(含工期、验收与降级方案)。下面是原阶段表,仅留作追溯。Android 路线(Kotlin + Compose 原生 UI、Kotlin 协议核心、gomobile 引擎)已被实际实现替代:**Kotlin 壳 + WebView 复用 `apps/web` 构建产物 + 本机 Go 进程 `libimtreeshell.so`(固定回环 47821)**(见 `docs/ANDROID.md`),下文相关表述一律为历史,不再代表当前架构。
 
-- **阶段 0 契约与 spike**:后端缺口反馈;夹具(TV-01~12+帧字节);浏览器连通 spike(自签 CA+CORS+wss);Android pinning spike;gomobile + Go 1.26 spike;Wails + 内嵌 clid(本地 replace 引用)可行性 spike。
-- **阶段 1 协议核心**(TS/Kotlin 并行):夹具全过 + 对真实 imtreed 集成测试(旅程一:双人聊天+杀进程重连补拉)。
+- **阶段 0 契约与 spike**:后端缺口反馈;夹具(TV-01~12+帧字节);浏览器连通 spike(自签 CA+CORS+wss);Android pinning spike;gomobile + Go 1.26 spike;Wails + 内嵌 clid(本地 replace 引用)可行性 spike。(历史:gomobile 一项已废,见 §6 E-6)
+- **阶段 1 协议核心**(原定 TS/Kotlin 并行;Kotlin 侧已废,只留 TS 一份):夹具全过 + 对真实 imtreed 集成测试(旅程一:双人聊天+杀进程重连补拉)。
 - **阶段 2 聊天主路径**:注册/登录→会话列表/自助建会话→收发→补拉→已读→outbox 断网重发。G-1/G-2/G-3 已落地,无需 mock 层。
-- **阶段 3 转发与数据面**:引擎宿主(依赖已交付的 E-1~E-5)→ 桌面壳(Windows)聊天+引擎+挂载+装 CA → Web"发口令/授权/转发到群/打开本地映射" → Android 守护模式 spike 通过后再接 + SAF。云盘(分片上传/续传/下载/缩略图)在此阶段并行。
+- **阶段 3 转发与数据面**:引擎宿主(依赖已交付的 E-1~E-5)→ 桌面壳(Windows)聊天+引擎+挂载+装 CA → Web"发口令/授权/转发到群/打开本地映射" → Android 守护模式 spike 通过后再接 + SAF(历史:守护模式已落地并于 2026-12-01 真机验收;SAF DocumentsProvider 仍未做)。云盘(分片上传/续传/下载/缩略图)在此阶段并行。
 - **阶段 4 管理员与硬化**:邀请/用户/审计页;限速/退避/磁盘满等错误体验;证书引导;搜索(二期);Linux 桌面适配。
 - 验收对齐后端 DESIGN §9 三条旅程:①双人聊天+杀进程补拉 ②云盘发文件断点续传 ③共享目录挂载+跨局域网取文件;及安全底线复测。
 
