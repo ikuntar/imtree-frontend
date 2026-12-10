@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -210,5 +211,86 @@ func TestMountCORSAllowlistAndXMLGetPreserved(t *testing.T) {
 	pres.Body.Close()
 	if !strings.Contains(string(pbody), "<D:href>/docs/file.txt</D:href>") {
 		t.Fatalf("PROPFIND href 未重写: %s", string(pbody))
+	}
+}
+
+func TestBrowseRootAndNestedDirs(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PROPFIND" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusMultiStatus)
+		switch r.URL.Path {
+		case "/":
+			_, _ = io.WriteString(w, `<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">
+				<D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+				<D:response><D:href>/sub/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+			</D:multistatus>`)
+		case "/sub/deep":
+			_, _ = io.WriteString(w, `<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">
+				<D:response><D:href>/sub/deep/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+				<D:response><D:href>/sub/deep/child.txt</D:href><D:propstat><D:prop><D:getcontentlength>42</D:getcontentlength></D:prop></D:propstat></D:response>
+				<D:response><D:href>/sub/deep/nested/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+			</D:multistatus>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	s := New()
+	if err := s.Set([]Spec{{Prefix: "docs", Upstream: strings.TrimPrefix(up.URL, "http://")}}); err != nil {
+		t.Fatal(err)
+	}
+	addr, err := s.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+
+	// 1. 根路径 /
+	res, err := http.Get("http://" + addr + "/__list?p=/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("/__list?p=/ status = %d, want 200", res.StatusCode)
+	}
+	var rootResp struct {
+		Entries []ListEntry `json:"entries"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&rootResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(rootResp.Entries) != 1 || rootResp.Entries[0].Name != "docs" || rootResp.Entries[0].Href != "/docs/" {
+		t.Fatalf("root entries = %+v", rootResp.Entries)
+	}
+
+	// 2. 嵌套路径 /docs/sub/deep/
+	res2, err := http.Get("http://" + addr + "/__list?p=" + url.QueryEscape("/docs/sub/deep/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res2.Body.Close()
+	if res2.StatusCode != http.StatusOK {
+		t.Fatalf("nested status = %d, want 200", res2.StatusCode)
+	}
+	var deepResp struct {
+		Entries []ListEntry `json:"entries"`
+	}
+	if err := json.NewDecoder(res2.Body).Decode(&deepResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(deepResp.Entries) != 2 {
+		t.Fatalf("期望 2 条嵌套条目(跳过自身), got %+v", deepResp.Entries)
+	}
+	if deepResp.Entries[0].Href != "/docs/sub/deep/nested/" || !deepResp.Entries[0].Dir {
+		t.Fatalf("nested dir entry = %+v", deepResp.Entries[0])
+	}
+	if deepResp.Entries[1].Href != "/docs/sub/deep/child.txt" || deepResp.Entries[1].Size != 42 {
+		t.Fatalf("nested file entry = %+v", deepResp.Entries[1])
 	}
 }

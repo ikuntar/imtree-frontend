@@ -28,6 +28,25 @@ type Status struct {
 	Addrs map[string]string `json:"addrs"`
 }
 
+// cloneStatus 深拷贝状态快照里的两张 map:状态交给宿主(或并发调用方)之后,
+// 引擎内部仍会继续写 Addrs/Mappings —— 共享同一张 map 就是数据竞态。
+func cloneStatus(st Status) Status {
+	out := st
+	if st.Mappings != nil {
+		out.Mappings = make(map[string]string, len(st.Mappings))
+		for k, v := range st.Mappings {
+			out.Mappings[k] = v
+		}
+	}
+	if st.Addrs != nil {
+		out.Addrs = make(map[string]string, len(st.Addrs))
+		for k, v := range st.Addrs {
+			out.Addrs[k] = v
+		}
+	}
+	return out
+}
+
 // Config 是启动参数。
 type Config struct {
 	Cloud      string            // 云端 host:port(节点隧道口,默认 8445)
@@ -109,7 +128,17 @@ func (m *Manager) Start(cfg Config) (Status, error) {
 		return Status{}, errors.New("云端地址不能为空")
 	}
 	if cfg.L1 == "" && cfg.DeviceID == "" {
-		return Status{}, errors.New("缺少配对口令")
+		// 重启不需要新 L1:状态文件里有 refresh/access_token/device_id 时
+		// 引擎自己会续期(见 imtreeclient.session 的恢复路径)。
+		persisted := false
+		if cfg.StatePath != "" {
+			if st, err := (imtreeclient.FileStore{Path: cfg.StatePath}).Load(); err == nil && st != nil {
+				persisted = st.Refresh != "" || st.AccessToken != "" || st.DeviceID != ""
+			}
+		}
+		if !persisted {
+			return Status{}, errors.New("缺少配对口令")
+		}
 	}
 	m.mu.Lock()
 	if m.current != nil {
@@ -118,9 +147,10 @@ func (m *Manager) Start(cfg Config) (Status, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
-	// 状态先置为运行中:界面可能立刻查询,不能等第一个事件
-	m.status = Status{Running: true, Cloud: cfg.Cloud, Mappings: cfg.Mappings, State: "connecting", Addrs: map[string]string{}}
-	st := m.status
+	// 状态先置为运行中:界面可能立刻查询,不能等第一个事件。
+	// cloneStatus 保证 cfg.Mappings 与引擎内部状态不共享同一张 map。
+	m.status = cloneStatus(Status{Running: true, Cloud: cfg.Cloud, Mappings: cfg.Mappings, State: "connecting", Addrs: map[string]string{}})
+	st := cloneStatus(m.status)
 	r := m.newRunner(cfg, m.emit)
 	m.current = r
 	m.mu.Unlock()
@@ -216,7 +246,7 @@ func (m *Manager) Unmap(serviceID string) error {
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.status
+	return cloneStatus(m.status)
 }
 
 // emit 处理引擎事件:更新状态里的 state,再转给宿主。

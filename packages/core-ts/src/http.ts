@@ -476,12 +476,12 @@ export class ImtreeHttp {
 
   /** POST /v1/shares/{id}/bind —— 把目录挂到某个会话(属主/管理员,且必须是目标会话成员)。 */
   bindShare(shareId: string, convId: string): Promise<{ id: string; bind_conv: string }> {
-    return this.post(`/v1/shares/${shareId}/bind`, { conv_id: convId }, { noRetry: true });
+    return this.post(`/v1/shares/${encodeURIComponent(shareId)}/bind`, { conv_id: convId }, { noRetry: true });
   }
 
   /** DELETE /v1/shares/{id}/bind —— 解绑(幂等)。 */
   unbindShare(shareId: string): Promise<{ id: string; bind_conv: string }> {
-    return this.del(`/v1/shares/${shareId}/bind`);
+    return this.del(`/v1/shares/${encodeURIComponent(shareId)}/bind`);
   }
 
   /** POST /v1/password —— 改密(副作用:除当前设备外全部凭证吊销)。 */
@@ -652,11 +652,12 @@ export class ImtreeHttp {
       if (res.ok) return res;
 
       const err = await this.toHttpError(res);
-      // 401:续期一次(access 2h 到期是常态,不是错误)
-      if (res.status === 401 && !renewed && this.opts.onUnauthorized) {
+      // 401:续期一次(access 2h 到期是常态,不是错误);/v1/token/refresh 本身回 401 时绝不重入续期,否则会自锁死等
+      if (res.status === 401 && !renewed && path !== "/v1/token/refresh" && this.opts.onUnauthorized) {
         renewed = true;
         const fresh = await this.opts.onUnauthorized();
-        if (fresh) continue;
+        // 续期没拿到新值(或还是同一个)就不要再发:用同一枚过期 access 重放只会再吃一次 401
+        if (fresh && fresh !== token) continue;
       }
       const retryable = err.retryable && attempt < maxAttempts;
       if (!retryable) throw err;

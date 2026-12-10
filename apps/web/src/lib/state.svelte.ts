@@ -234,7 +234,7 @@ class AppState {
   // ---------------------------------------------------------------- 模式装配
 
   /** 启动:默认 demo;带 `?server=` 则连真链;桌面壳里没有 query → 直接给登录页(让用户填服务器)。 */
-  async boot(): Promise<void> {
+  async boot(forceLeader = false): Promise<void> {
     const params = new URLSearchParams(location.search);
     const server = params.get("server");
     // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
@@ -251,7 +251,7 @@ class AppState {
           const last = JSON.parse(raw) as { backend?: string; caMode?: string; caPath?: string };
           if (last.backend) {
             const proxyUrl = await api.StartProxy(last.backend, last.caMode || "public", last.caPath || "");
-            if (!(await this.claimLeadership())) return;
+            if (!(await this.claimLeadership(forceLeader))) return;
             await this.connectReal(proxyUrl, last.backend);
             return;
           }
@@ -270,7 +270,7 @@ class AppState {
       if (first) this.select(first);
       return;
     }
-    if (!(await this.claimLeadership())) return;
+    if (!(await this.claimLeadership(forceLeader))) return;
     await this.connectReal(server);
   }
 
@@ -307,7 +307,7 @@ class AppState {
   async forceTakeOver(): Promise<void> {
     this.leaderBlocked = false;
     this.releaseLeader = null;
-    await this.boot();
+    await this.boot(true);
   }
 
   /** 注册:邀请码建号 + 立刻登录(服务端注册只建号、不发凭证)。 */
@@ -323,6 +323,7 @@ class AppState {
     try {
       await this.ensureService(server, logicalServer || server, username);
       await this.svc!.register(inviteCode, username, password);
+      this.svc!.ensureReconnect();
       this.meName = this.svc?.self?.name ?? username;
       this.demo = false;
       await this.svc!.refreshConvs();
@@ -553,6 +554,7 @@ class AppState {
     try {
       await this.ensureService(server, logicalServer || server, username);
       await this.svc!.login(username, password);
+      this.svc!.ensureReconnect();
       this.meName = this.svc.self?.name ?? username;
       this.demo = false;
       await this.svc.refreshConvs();
@@ -1040,6 +1042,13 @@ class AppState {
     } catch (e) {
       this.error = friendlyServiceError(e);
     }
+  }
+
+  /** 服务控制面的一次性刷新(挂载/解绑后调):服务清单 + 目录 + 授权。 */
+  async loadServiceData(): Promise<void> {
+    if (!this.svc) return;
+    // loadAccount() 内部会刷 grants(设备/目录/授权同批取),不再重复请求
+    await Promise.all([this.loadServices(), this.loadAccount()]);
   }
 
   /** 分享服务:principal 不含冒号时按人处理(服务端也会补 `user:`)。

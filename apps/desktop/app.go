@@ -75,9 +75,16 @@ func (a *App) shutdown(_ context.Context) {
 // 这一步代替了"让用户把自签根装进系统证书库":壳自己持有根 CA(与引擎同一套信任),
 // 由 Go 侧完成 TLS,WebView 只走明文回环。重复调用会切换后端地址与 CA 后复用实例。
 func (a *App) StartProxy(backend, caMode, caPath string) (string, error) {
-	caPEM, err := a.resolveCA(caMode, caPath)
-	if err != nil {
-		return "", err
+	// 公网证书路线传 nil:让 http.Transport 用操作系统根证书库(ECS 上的
+	// Let's Encrypt IP 证书由系统信任),而不是只 pin ISRG Root X1 —— 后者在
+	// 证书链换根/中间证书变化时会误报 x509 unknown authority。
+	var caPEM []byte
+	if caMode != "" && caMode != "public" {
+		var err error
+		caPEM, err = a.resolveCA(caMode, caPath)
+		if err != nil {
+			return "", err
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -174,9 +181,13 @@ func (a *App) StartMount(specs []mount.Spec) (string, error) {
 		return "", err
 	}
 	if a.mountSrv.Addr() == "" {
-		return a.mountSrv.Start()
+		addr, err := a.mountSrv.Start()
+		if err != nil {
+			return "", err
+		}
+		return "http://" + addr, nil
 	}
-	return a.mountSrv.Addr(), nil
+	return "http://" + a.mountSrv.Addr(), nil
 }
 
 // StopMount 关掉聚合根(盘符由 UnmountDrive 单独处理)。

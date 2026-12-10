@@ -211,6 +211,20 @@ export class ChatService {
     return this.login(username.trim(), password);
   }
 
+  /**
+   * 界面登录成功后接管自动重连:已经在线时只挂重连循环(不重连、不重复 AUTH),
+   * 掉线后由 start() 用盘上的 refresh 轮换续上。重复调用幂等。
+   *
+   * 刻意不放在 login() 里:现有单测/一次性脚本只登录、不想要后台定时器。
+   */
+  ensureReconnect(): void {
+    if (this.started) return;
+    this.started = true;
+    void this.client.start().catch((e: unknown) => {
+      this.emit({ kind: "error", error: e instanceof Error ? e : new Error(String(e)) });
+    });
+  }
+
   /** 只登录一次(不挂重连循环;测试/一次性脚本用)。 */
   async login(username: string, password: string): Promise<AuthOk> {
     await this.client.connect();
@@ -761,7 +775,8 @@ export class ChatService {
     try {
       await this.renew("HTTP 401 触发续期");
     } catch {
-      /* 续期失败:交给上层按 errors.ts 的 action 处理(refresh/relogin) */
+      // 续期失败必须返回 undefined:把旧 access 交回去会让 send() 用同一枚令牌再打一次
+      return undefined;
     }
     return this.client.auth?.access_token;
   }

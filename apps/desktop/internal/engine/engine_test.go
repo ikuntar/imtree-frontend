@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
@@ -177,4 +180,69 @@ func TestMapPortConflictKeepsExisting(t *testing.T) {
 	if _, ok := m.Status().Addrs["node:busy"]; ok {
 		t.Fatal("失败时不应写状态")
 	}
+}
+
+func TestStatusDeepCopyRace(t *testing.T) {
+	m := New(nil)
+	fm := &fakeMapper{}
+	m.newRunner = func(cfg Config, emit func(Event)) runner { return fm }
+	inMap := map[string]string{"node:init": "0"}
+	st, err := m.Start(Config{Cloud: "127.0.0.1:8444", L1: "code", Mappings: inMap})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	inMap["mutated"] = "9999"
+	st.Addrs["mutated"] = "bad"
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			snap := m.Status()
+			snap.Addrs["caller"] = strconv.Itoa(i)
+			if snap.Mappings != nil {
+				snap.Mappings["caller"] = "1"
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			_, _ = m.Map("node:s"+strconv.Itoa(i%5), 0)
+			_ = m.Unmap("node:s" + strconv.Itoa(i%5))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			m.emit(Event{Kind: "mapping", ServiceID: "node:ev", LocalAddr: "127.0.0.1:1000"})
+		}
+	}()
+	wg.Wait()
+	if _, ok := m.Status().Mappings["mutated"]; ok {
+		t.Fatal("输入 Mappings 外部修改不应污染内部状态")
+	}
+	m.Stop()
+}
+
+func TestStartWithPersistedStateWithoutL1(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "engine.json")
+	raw, _ := json.Marshal(map[string]string{
+		"device_id":     "eng-abcd",
+		"refresh_token": "ref-1234",
+	})
+	if err := os.WriteFile(statePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := withFake(t, &fakeRunner{started: make(chan struct{})})
+	st, err := m.Start(Config{Cloud: "127.0.0.1:8444", StatePath: statePath})
+	if err != nil {
+		t.Fatalf("有持久化 engine.json 时不应强求 L1: %v", err)
+	}
+	if !st.Running {
+		t.Fatal("期望引擎已进入 Running")
+	}
+	m.Stop()
 }

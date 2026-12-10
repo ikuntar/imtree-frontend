@@ -189,9 +189,13 @@ export class ImtreeClient {
 
     while (!this.stopped) {
       try {
-        await this.connect();
-        await this.authenticate();
-        backoff = this.opts.reconnectMinMs ?? 500; // 成功一次即重置退避
+        // 已经连上且鉴权成功(界面刚 login 完再接管重连):不重复 connect/AUTH,
+        // 直接等这条连接断开;此后掉线沿用盘上的 refresh 轮换续上。
+        if (!(this.authOk && this.transport && !this.down)) {
+          await this.connect();
+          await this.authenticate();
+          backoff = this.opts.reconnectMinMs ?? 500; // 成功一次即重置退避
+        }
         await this.waitDisconnected();
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
@@ -267,25 +271,11 @@ export class ImtreeClient {
         if (!this.username || !this.password) throw e;
       }
     }
-    if (!this.username || !this.password) {
+    const username = this.username;
+    const password = this.password;
+    if (!username || !password) {
       throw new NoCredentialsError();
     }
-    return this.authWith({
-      proto_version: 1,
-      method: "password",
-      username: this.username,
-      password: this.password,
-      device_id: this.opts.deviceId,
-    });
-  }
-
-  private username = "";
-  private password = "";
-
-  /** 口令登录(成功后凭证写入 creds,并由 start() 的重连循环接管)。 */
-  async authPassword(username: string, password: string): Promise<AuthOk> {
-    this.username = username;
-    this.password = password;
     return this.authWith({
       proto_version: 1,
       method: "password",
@@ -293,6 +283,25 @@ export class ImtreeClient {
       password,
       device_id: this.opts.deviceId,
     });
+  }
+
+  private username = "";
+  /** 明文口令只活到一次成功鉴权:成功后立刻抹掉,stop()/close() 也抹。 */
+  private password: string | undefined;
+
+  /** 口令登录(成功后凭证写入 creds,并由 start() 的重连循环接管)。 */
+  async authPassword(username: string, password: string): Promise<AuthOk> {
+    this.username = username;
+    this.password = password;
+    const ok = await this.authWith({
+      proto_version: 1,
+      method: "password",
+      username,
+      password,
+      device_id: this.opts.deviceId,
+    });
+    this.password = undefined;
+    return ok;
   }
 
   /** 手动续期(语义同 authenticate 的 refresh 分支,同样串行且不重放)。 */
@@ -470,6 +479,7 @@ export class ImtreeClient {
 
   close(): void {
     this.down = true;
+    this.password = undefined;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
     const t = this.transport;
@@ -571,7 +581,9 @@ export class ImtreeClient {
     const prev = this.store.getConv(convId);
     this.store.putConv({
       conv_id: convId,
-      cursor: Math.max(seq, prev?.cursor ?? 0),
+      // 自己发的消息拿到的是服务端 seq,可能与本地游标之间存在别人发的空洞:
+      // 游标只认连续区间(seq === cursor+1),否则跨过去会让中间的消息永远补不回来。
+      cursor: prev && seq === prev.cursor + 1 ? seq : (prev?.cursor ?? 0),
       maxSeq: Math.max(seq, prev?.maxSeq ?? 0),
       lastReadSeq: prev?.lastReadSeq ?? 0,
       revCursor: prev?.revCursor,
@@ -655,6 +667,8 @@ export class ImtreeClient {
           cursor: prev?.cursor ?? 0,
           maxSeq: Math.max(m.seq, prev?.maxSeq ?? 0),
           lastReadSeq: prev?.lastReadSeq ?? 0,
+          // 推送只带来新消息,不是 changes 的应用结果:变更游标不能因此被抹掉
+          revCursor: prev?.revCursor,
         });
         this.emit({ kind: "message", convId: m.conv_id, message: m });
         return;

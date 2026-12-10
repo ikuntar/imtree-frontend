@@ -173,9 +173,9 @@
 - [x] H-10 Web 端 `IdbKv` 按账号/服务器隔离缓存命名空间，登出彻底清理 IndexedDB、`localStorage` 与 `blobUrls.clear()`
 - [x] D-5 Android 端固定本地壳端口/origin 防止冷启动丢失登录态与缓存；`AndroidManifest.xml` 声明 `FOREGROUND_SERVICE_DATA_SYNC` 适配 Android 14+；`MainActivity` 实现 `onShowFileChooser` 支持文件选择上传
 
-### Phase 3（P2 中危与状态/功能一致性缺陷，待做）
-- [ ] M-8 Desktop `engine.Status()` 深拷贝结构与 slice，消除并发读写 map panic
-- [ ] M-9 `core-ts` `http.ts` 中 `bindShare`/`unbindShare` 补齐 `encodeURIComponent`
-- [ ] D-6 `core-ts` 状态机修复：实时 `MSG` 保留 `revCursor`、`touchConv` 不跳推 `cursor`、登录后启动自动重连并清内存明文口令、HTTP 401 续期失败停重放、`logout()` 置 `relogin`、`forceTakeOver` 传 `force=true`、补齐 `loadServiceData` 与 `ensureService` 调用 `blobUrls.use`
-- [ ] D-7 修复 Desktop 内置文件浏览器 `StartMount` 缺 `http://` 前缀与 `browse.go` 根路径/`Href` 层级错乱；允许修改 `engine.json` 后免 L1 重启生效；`app.go` 公网/HTTPS 正式证书模式改走系统根证书池
+### Phase 3（P2 中危与状态/功能一致性缺陷，已完成）
+- [x] M-8 Desktop `engine.Status()` 深拷贝结构与 slice，消除并发读写 map panic
+- [x] M-9 `core-ts` `http.ts` 中 `bindShare`/`unbindShare` 补齐 `encodeURIComponent`
+- [x] D-6 `core-ts` 状态机修复：实时 `MSG` 保留 `revCursor`、`touchConv` 不跳推 `cursor`、登录后启动自动重连并清内存明文口令、HTTP 401 续期失败停重放、`logout()` 置 `relogin`、`forceTakeOver` 传 `force=true`、补齐 `loadServiceData` 与 `ensureService` 调用 `blobUrls.use`
+- [x] D-7 修复 Desktop 内置文件浏览器 `StartMount` 缺 `http://` 前缀与 `browse.go` 根路径/`Href` 层级错乱；允许修改 `engine.json` 后免 L1 重启生效；`app.go` 公网/HTTPS 正式证书模式改走系统根证书池
 
