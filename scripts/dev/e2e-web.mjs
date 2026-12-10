@@ -234,6 +234,15 @@ try {
   }
   check("bob 收到同一条附件消息", attBob);
 
+  // 会话文件抽屉:在线走服务端索引(覆盖本地尚未同步的历史由 smoke 另测)
+  await alice.locator(".chat__head button", { hasText: "文件" }).click();
+  await alice.locator(".cfiles").waitFor({ timeout: 15000 });
+  await alice.waitForTimeout(900);
+  const cfFooter = await alice.locator(".cfiles > p.acct__hint").last().innerText();
+  const cfHit = await alice.locator(".cfiles__name", { hasText: fileName }).count();
+  check("会话文件抽屉:服务端索引", /来自服务端索引/.test(cfFooter) && cfHit >= 1, cfFooter.replace(/\s+/g, " ").slice(0, 50));
+  await alice.locator('.cfiles button[aria-label="关闭"]').click();
+
   // 断网:发送先进队列,账本出现;恢复后自动补发
   await ctxA.setOffline(true);
   const m3 = `${stamp}-queued`;
