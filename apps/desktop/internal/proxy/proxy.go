@@ -1,6 +1,6 @@
 // Package proxy 是壳的**本地回环反代**:
-// 界面只连 http://127.0.0.1:<随机端口>,由这里用 Go 的 TLS(信任 pin 的根 CA)
-// 去连真正的后端。
+// 界面只连 http://127.0.0.1:<端口>(桌面壳随机;Android 固定 47821,保证 WebView origin 稳定),
+// 由这里用 Go 的 TLS(信任 pin 的根 CA)去连真正的后端。
 //
 // 为什么需要它(2026-11 实测):
 //   - 后端自签证书是 Ed25519,Windows 的证书库不接受,WebView2 也无法信任 → 直连必失败;
@@ -84,6 +84,38 @@ func Start(staticFS fs.FS, backend string, caPEM []byte) (*Server, error) {
 // StartWith 与 Start 相同,但允许先注册额外路由(长模式优先于 "/" 兜底):
 // Android 壳把 /__shell/* 控制接口和静态站点放在同一个 origin 上。
 func StartWith(staticFS fs.FS, backend string, caPEM []byte, extra func(*http.ServeMux)) (*Server, error) {
+	return StartWithAddr("127.0.0.1:0", staticFS, backend, caPEM, extra)
+}
+
+// loopbackAddr 校验监听地址:空 = 随机端口;host 只允许回环。
+func loopbackAddr(addr string) (string, error) {
+	if strings.TrimSpace(addr) == "" {
+		return "127.0.0.1:0", nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("监听地址不合法(要 host:port): %q", addr)
+	}
+	switch host {
+	case "127.0.0.1", "::1", "localhost":
+		return addr, nil
+	default:
+		return "", fmt.Errorf("只允许回环监听(127.0.0.1 / ::1 / localhost),收到: %q", host)
+	}
+}
+
+// StartWithAddr 与 StartWith 相同,但可以指定本机回环监听地址(host:port)。
+//
+// 为什么需要固定端口:Android WebView 的 origin 就是 http://127.0.0.1:<port>,
+// 端口每次启动都变 → localStorage / IndexedDB 每次都是新的空 origin,登录态永远丢。
+// addr 为空用随机端口;host 必须是回环(127.0.0.1 / ::1 / localhost),否则拒绝 ——
+// 这个反代持有后端信任并回 CORS,绝不能暴露到局域网。
+// 固定端口被占用(上一次的进程没退干净)时退回随机端口,保证壳仍能起来。
+func StartWithAddr(addr string, staticFS fs.FS, backend string, caPEM []byte, extra func(*http.ServeMux)) (*Server, error) {
+	addr, err := loopbackAddr(addr)
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{}
 	if backend != "" {
 		if err := s.SetBackend(backend, caPEM); err != nil {
@@ -151,9 +183,17 @@ func StartWith(staticFS fs.FS, backend string, caPEM []byte, extra func(*http.Se
 		logLine("%s %s upgrade=%q -> %d", r.Method, r.URL.Path, up, rec.status)
 	})
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("本地反代监听失败: %w", err)
+		if addr == "127.0.0.1:0" {
+			return nil, fmt.Errorf("本地反代监听失败: %w", err)
+		}
+		// 固定端口被占用(旧进程残留/另一个实例):退回随机端口,壳仍可用
+		logLine("固定端口 %s 绑定失败(%v),退回随机端口", addr, err)
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, fmt.Errorf("本地反代监听失败: %w", err)
+		}
 	}
 	s.URL = "http://" + ln.Addr().String()
 	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}

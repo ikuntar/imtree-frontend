@@ -18,6 +18,8 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object ShellProcess {
     private const val TAG = "imtree-shell"
+    /** 固定回环端口:WebView origin 稳定才能复用 localStorage/IndexedDB(登录态)。 */
+    private const val DEFAULT_LISTEN = "127.0.0.1:47821"
 
     @Volatile private var process: Process? = null
     @Volatile private var url: String? = null
@@ -52,6 +54,7 @@ object ShellProcess {
                 bin.absolutePath,
                 "--state", File(ctx.filesDir, "engine.json").absolutePath,
                 "--device-name", deviceName(),
+                "--listen", DEFAULT_LISTEN,
                 "--parent-pid", android.os.Process.myPid().toString(),
             )
             pb.environment()["IMTREE_SHELL_TOKEN"] = shellTok

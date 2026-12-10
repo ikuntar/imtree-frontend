@@ -57,6 +57,50 @@ export function deviceName(): string {
   return `Web · ${browser} · ${os}`;
 }
 
+/** FNV-1a 32 位(稳定、短、无依赖;只用于给库名分段,不做安全用途)。 */
+function simpleHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * 本地库名:一个「逻辑后端服务器 + 账号」一个 IndexedDB,彼此物理隔离。
+ *
+ * 为什么必须按**逻辑服务器**分段而不是连接地址:桌面壳每次启动的本地反代端口都不同
+ * (`http://127.0.0.1:<随机端口>`),按连接地址分段会导致每次启动都换库 → 缓存总丢。
+ * 账号名只 trim(不做大小写归一):宁可同一账号多一个空库,也不能让两个不同账号
+ * 合并到同一个库里互相看见会话。没有账号提示时用 `anon` 占位(仅用于还没登录的探测)。
+ */
+export function kvDbName(logicalServer: string, accountHint?: string): string {
+  const acct = (accountHint ?? "").trim() || "anon";
+  return `imtree:${simpleHash(logicalServer.trim())}:${simpleHash(acct)}`;
+}
+
+/** 桌面/Android 壳通过 Wails 注入的 API(浏览器里没有)。 */
+export type ShellApi = {
+  StartProxy: (backend: string, caMode: string, caPath: string) => Promise<string>;
+  PickCAFile?: () => Promise<string>;
+};
+
+/** 读取并校验 `window.go.main.App`:壳注入的对象,运行时类型不可信。 */
+export function shellApp(): ShellApi | undefined {
+  const root: unknown = globalThis;
+  if (!root || typeof root !== "object" || !("go" in root)) return undefined;
+  const go = root.go;
+  if (!go || typeof go !== "object" || !("main" in go)) return undefined;
+  const main = go.main;
+  if (!main || typeof main !== "object" || !("App" in main)) return undefined;
+  const api = main.App;
+  if (!api || typeof api !== "object" || !("StartProxy" in api) || typeof api.StartProxy !== "function") return undefined;
+  // 已校验 StartProxy 存在;其余可选方法由调用方按需调用
+  return api as unknown as ShellApi;
+}
+
+
 class AppState {
   demo = $state(true);
   screen = $state<Screen>("chats");
@@ -73,6 +117,13 @@ class AppState {
   error = $state<string | null>(null);
   /** 真实模式下的服务门面。 */
   svc: ChatService | null = null;
+  /** 当前门面占用的 IndexedDB 句柄与库名(切账号/登出要关掉并删库)。 */
+  private activeKv: IdbKv | null = null;
+  private activeDbName = "";
+  /** 门面对应的 HTTP 端点(换服务器时必须重建门面)。 */
+  private activeEndpoint = "";
+  /** 逻辑后端服务器(桌面壳里是真实云端地址,不是 127.0.0.1 反代端口)。 */
+  private logicalServer = "";
   /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
   devLog: (brief: string) => void = () => {};
   /** 当前打开的对话框:新建对话 / 群管理。 */
@@ -187,10 +238,27 @@ class AppState {
     const params = new URLSearchParams(location.search);
     const server = params.get("server");
     // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
-    const inShell = Boolean((globalThis as unknown as { go?: { main?: { App?: unknown } } }).go?.main?.App);
+    const inShell = Boolean(shellApp());
     this.shellMode = inShell;
     if (!server && inShell) {
       this.demo = false;
+      // 上次登录过的后端:壳里本地反代端口每次启动都变,所以把真实地址记在 localStorage,
+      // 启动时重起反代并自动续上(refresh 已在库里 → 不用再填口令)。
+      const raw = localStorage.getItem("imtree.lastServer");
+      const api = shellApp();
+      if (raw && api) {
+        try {
+          const last = JSON.parse(raw) as { backend?: string; caMode?: string; caPath?: string };
+          if (last.backend) {
+            const proxyUrl = await api.StartProxy(last.backend, last.caMode || "public", last.caPath || "");
+            if (!(await this.claimLeadership())) return;
+            await this.connectReal(proxyUrl, last.backend);
+            return;
+          }
+        } catch {
+          /* 旧配置坏了或反代起不来:退回登录页让用户重填 */
+        }
+      }
       this.connection = "relogin"; // needLogin → 渲染 Login(带服务器地址输入)
       return;
     }
@@ -243,11 +311,17 @@ class AppState {
   }
 
   /** 注册:邀请码建号 + 立刻登录(服务端注册只建号、不发凭证)。 */
-  async register(server: string, inviteCode: string, username: string, password: string): Promise<void> {
+  async register(
+    server: string,
+    inviteCode: string,
+    username: string,
+    password: string,
+    logicalServer?: string,
+  ): Promise<void> {
     this.error = null;
     this.connection = "connecting";
     try {
-      await this.ensureService(server);
+      await this.ensureService(server, logicalServer || server, username);
       await this.svc!.register(inviteCode, username, password);
       this.meName = this.svc?.self?.name ?? username;
       this.demo = false;
@@ -260,29 +334,68 @@ class AppState {
     }
   }
 
-  /** 建好(或复用)门面实例;登录/注册共用。 */
-  private async ensureService(server: string): Promise<void> {
-    if (this.svc) return;
-    const ep = endpoints(server);
-    this.svc = await ChatService.open({
-      transport: async () => WebSocketTransport.create({ url: ep.ws }),
-      httpBaseUrl: ep.http,
-      deviceId: deviceId(),
-      deviceName: deviceName(),
-      kv: await IdbKv.open("imtree"),
-    });
-    this.svc.subscribe((ev) => this.onServiceEvent(ev));
+  /** 本地库名:一个「逻辑服务器 + 账号」一个库,账号之间物理隔离。 */
+  private namespaceDb(targetLogical: string, accountHint?: string): string {
+    const nsKey = `imtree.ns:${simpleHash(targetLogical)}`;
+    if (accountHint) {
+      // 记住映射:下次启动(壳里没填账号)也能落到同一个库、续上 refresh
+      localStorage.setItem(nsKey, accountHint);
+      localStorage.setItem("imtree.lastLogicalServer", targetLogical);
+      return kvDbName(targetLogical, accountHint);
+    }
+    const saved = localStorage.getItem(nsKey);
+    return saved ? kvDbName(targetLogical, saved) : kvDbName(targetLogical);
   }
 
-  private async connectReal(server: string): Promise<void> {
-    this.connection = "connecting";
+  /** 建好(或复用)门面实例;登录/注册共用。 */
+  private async ensureService(server: string, logicalServer?: string, accountHint?: string): Promise<void> {
+    const targetLogical = logicalServer || this.logicalServer || server;
+    const dbName = this.namespaceDb(targetLogical, accountHint);
     const ep = endpoints(server);
+    // 同一页面里换账号/换服务器:旧门面的连接、库句柄、object URL 全部作废,
+    // 绝不能让新账号读到上一个账号的内存缓存。
+    if (this.svc && (this.activeDbName !== dbName || this.activeEndpoint !== ep.http)) {
+      await this.svc.dispose();
+      this.svc = null;
+      this.activeKv?.close();
+      this.activeKv = null;
+      this.activeDbName = "";
+      blobUrls.clear();
+    }
+    if (this.svc) return;
+    const kv = await IdbKv.open(dbName);
+    this.activeKv = kv;
+    this.activeDbName = dbName;
+    this.activeEndpoint = ep.http;
+    this.logicalServer = targetLogical;
     const svc = await ChatService.open({
       transport: async () => WebSocketTransport.create({ url: ep.ws }),
       httpBaseUrl: ep.http,
       deviceId: deviceId(),
       deviceName: deviceName(),
-      kv: await IdbKv.open("imtree"),
+      kv,
+    });
+    this.svc = svc;
+    blobUrls.use((fileId, size) => svc.thumbnail(fileId, size));
+    svc.subscribe((ev) => this.onServiceEvent(ev));
+  }
+
+  private async connectReal(server: string, logicalServer?: string): Promise<void> {
+    this.connection = "connecting";
+    const ep = endpoints(server);
+    const targetLogical = logicalServer || server;
+    const dbName = this.namespaceDb(targetLogical);
+    const kv = await IdbKv.open(dbName);
+    this.activeKv = kv;
+    this.activeDbName = dbName;
+    this.activeEndpoint = ep.http;
+    this.logicalServer = targetLogical;
+    const svc = await ChatService.open({
+      transport: async () => WebSocketTransport.create({ url: ep.ws }),
+      httpBaseUrl: ep.http,
+      deviceId: deviceId(),
+      deviceName: deviceName(),
+      kv,
     });
     this.svc = svc;
     // 缩略图/下载都要 Bearer:统一交给 blob URL 缓存(带 LRU,切会话不炸内存)
@@ -434,11 +547,11 @@ class AppState {
     }
   }
 
-  async login(server: string, username: string, password: string): Promise<void> {
+  async login(server: string, username: string, password: string, logicalServer?: string): Promise<void> {
     this.error = null;
     this.connection = "connecting";
     try {
-      await this.ensureService(server);
+      await this.ensureService(server, logicalServer || server, username);
       await this.svc!.login(username, password);
       this.meName = this.svc.self?.name ?? username;
       this.demo = false;
@@ -1022,14 +1135,38 @@ class AppState {
   }
 
   async logout(): Promise<void> {
+    // 顺序不能换:先断图(在途加载作废)→ 再登出(服务门面清自己的分区)→ 再关库删库。
+    blobUrls.clear();
+    blobUrls.use(null);
     if (this.svc) {
       await this.svc.logout();
       this.svc = null;
+    }
+    this.activeKv?.close();
+    this.activeKv = null;
+    if (this.activeDbName) {
+      await IdbKv.deleteDatabase(this.activeDbName);
+      this.activeDbName = "";
+    }
+    // 早期版本用固定库名 `imtree`:一并清掉,免得残留上一个账号的数据
+    await IdbKv.deleteDatabase("imtree");
+    this.activeEndpoint = "";
+    // 本地偏好全部作废(服务器地址、命名空间映射、设备 id 都随账号走)
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("imtree.")) localStorage.removeItem(key);
     }
     this.releaseLeader?.();
     this.releaseLeader = null;
     this.convs = [];
     this.activeId = null;
+    this.deletedFiles = {};
+    this.convRes = { convId: "", services: [], shares: [], loading: false };
+    this.meName = "我";
+    this.error = null;
+    this.notice = "";
+    this.searchResults = [];
+    this.grantFor = null;
+    this.dialog = null;
     this.services = [];
     this.grants = { held: [], issued: [] };
     this.shares = [];
@@ -1043,7 +1180,9 @@ class AppState {
     this.inviteCode = null;
     this.resetPwd = null;
     this.cloud = [];
-    this.connection = "offline";
+    this.engineCloud = "";
+    this.logicalServer = "";
+    this.connection = "relogin";
   }
 
   /** 群主解散(不可逆):成员关系清空、历史保留但此后一律 404。 */

@@ -85,7 +85,7 @@ export interface SelfIdentity {
 export class ChatService {
   readonly client: ImtreeClient;
   readonly http: ImtreeHttp;
-  readonly convs: ConvDirectory;
+  convs: ConvDirectory;
   readonly store: PersistentStore;
   private opts: ChatServiceOptions;
   private creds: KvCredentials;
@@ -231,7 +231,21 @@ export class ChatService {
         role: me.role,
         deviceId: me.device_id,
       };
+      // 同一后端/同一本地库上若换了账号(如未登出直接重登),清掉上一个人的会话/消息/待发缓存
+      const ownerKey = `${this.opts.httpBaseUrl}|${this.self.userId}`;
+      const prev = await this.opts.kv.get("kv", "account_owner");
+      if (typeof prev === "string" && prev !== "" && prev !== ownerKey) {
+        await this.store.clearAll();
+        await this.opts.kv.delete("kv", "outbox");
+        for (const { key } of await this.opts.kv.entries("kv")) {
+          if (key !== "credentials") {
+            await this.opts.kv.delete("kv", key);
+          }
+        }
+        this.convs = new ConvDirectory({ http: this.http, store: this.store, pageSize: this.opts.pageSize });
+      }
       this.convs.selfId = this.self.userId;
+      await this.opts.kv.put("kv", "account_owner", ownerKey);
     } catch (e) {
       this.emit({ kind: "error", error: e instanceof Error ? e : new Error(String(e)) });
     }
@@ -547,7 +561,7 @@ export class ChatService {
     await this.http.changePassword(oldPassword, newPassword);
   }
 
-  /** 登出:作废当前会话(失败也继续)→ 停连接 → 清本地凭证。消息缓存保留(同一账号重登复用)。 */
+  /** 登出:作废当前会话(失败也继续)→ 停连接 → 清全部本地缓存与凭证,防止跨账号串库。 */
   async logout(): Promise<void> {
     try {
       await this.http.logout();
@@ -556,7 +570,13 @@ export class ChatService {
     }
     this.clearRenewTimer();
     this.client.stop();
+    await this.store.clearAll();
+    await this.opts.kv.clear("kv");
     await this.creds.clear();
+    this.self = undefined;
+    this.started = false;
+    this.uploader = null;
+    this.convs = new ConvDirectory({ http: this.http, store: this.store, pageSize: this.opts.pageSize });
   }
 
   // ---------------------------------------------------------------- 云盘(M3)

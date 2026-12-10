@@ -50,6 +50,7 @@ func main() {
 	statePath := flag.String("state", "", "引擎状态文件(device_id/私钥/refresh)")
 	deviceName := flag.String("device-name", "Android 手机", "引擎在账号里显示的设备名")
 	parentPID := flag.Int("parent-pid", 0, "宿主进程 pid:它消失后本进程 1s 内自行退出")
+	listenAddr := flag.String("listen", "127.0.0.1:47821", "本机回环监听地址(固定端口保证 WebView origin 稳定)")
 	flag.Parse()
 
 	if *parentPID <= 0 {
@@ -80,7 +81,7 @@ func main() {
 		token:      tok,
 	}
 
-	srv, err := proxy.StartWith(assets, "", nil, c.register)
+	srv, err := proxy.StartWithAddr(*listenAddr, assets, "", nil, c.register)
 	if err != nil {
 		log.Fatalf("静态站点/反代启动失败: %v", err)
 	}

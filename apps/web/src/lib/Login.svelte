@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app } from "./state.svelte.ts";
+  import { app, shellApp } from "./state.svelte.ts";
   import Mark from "./Mark.svelte";
 
   const fromQuery = new URLSearchParams(location.search).get("server");
@@ -13,8 +13,7 @@
   let invite = $state("");
   // 桌面壳:界面不直连后端(Windows 证书库不收自签根),而是让壳起一个本地回环反代,
   // TLS 由 Go 用 pin 的根 CA 处理 —— 用户零操作,也不需要装任何证书。
-  type ShellApi = { StartProxy: (b: string, m: string, p: string) => Promise<string>; PickCAFile: () => Promise<string> };
-  const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
+  const shell = shellApp();
   let caMode = $state<"public" | "self">(
     // Android 壳:自托管服务器多为自签 CA(安装包内置了开发根 CA),默认选自签;
     // 桌面壳/浏览器维持公网证书优先。
@@ -45,6 +44,9 @@
     busy = true;
     try {
       let target = server.replace(/\/+$/, "");
+      // 逻辑服务器 = 用户填的真实后端地址(壳里 target 会被换成 127.0.0.1:<随机端口> 反代,
+      // 按它分段本地库会导致每次启动都换库)
+      const rawServer = target;
       // 记下真实的云端主机(给桌面引擎的默认帧口用):https://host:8443 → host:8444
       const bare = target.replace(/^https?:\/\//, "");
       const host = bare.replace(/:\d+$/, "");
@@ -52,9 +54,11 @@
       if (shell) {
         // 壳里:后端地址交给 Go 起本地反代,界面只连 127.0.0.1(证书由 Go 处理)
         target = await shell.StartProxy(target, caMode, caPath);
+        // 反代起来后才记:下次启动自动复用同一后端(只存非机密配置)
+        localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer, caMode, caPath }));
       }
-      if (mode === "register") await app.register(target, invite, username, password);
-      else await app.login(target, username, password);
+      if (mode === "register") await app.register(target, invite, username, password, rawServer);
+      else await app.login(target, username, password, rawServer);
     } catch {
       /* 错误已写进 app.error */
     } finally {

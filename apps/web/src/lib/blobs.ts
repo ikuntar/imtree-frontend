@@ -23,9 +23,12 @@ class BlobUrls {
   private urls = new Map<string, string>();
   private inflight = new Map<string, Promise<string | null>>();
   private loader: Loader | null = null;
+  /** 代数:切账号/登出时递增,让在途加载作废(不得把旧账号的图缓存下来)。 */
+  private gen = 0;
 
-  /** 装一次即可(AppState 在登录后调用)。 */
-  use(loader: Loader): void {
+  /** 装一次即可(AppState 在登录后调用;传 null 表示卸载)。 */
+  use(loader: Loader | null): void {
+    this.gen++;
     this.loader = loader;
   }
 
@@ -43,8 +46,11 @@ class BlobUrls {
   private load(key: string, fn: () => Promise<Blob | null>): Promise<string | null> {
     const running = this.inflight.get(key);
     if (running) return running;
+    const g = this.gen;
     const p = fn()
       .then((blob) => {
+        // 期间登出/切账号了:丢弃结果,绝不把上一个账号的内容建 URL 缓存
+        if (g !== this.gen) return null;
         if (!blob) return null;
         const url = URL.createObjectURL(blob);
         this.urls.set(key, url);
@@ -52,7 +58,10 @@ class BlobUrls {
         return url;
       })
       .catch(() => null)
-      .finally(() => this.inflight.delete(key));
+      .finally(() => {
+        // 只删自己那条:期间可能已经有新一轮加载占用了同一个 key
+        if (this.inflight.get(key) === p) this.inflight.delete(key);
+      });
     this.inflight.set(key, p);
     return p;
   }
@@ -72,10 +81,12 @@ class BlobUrls {
     }
   }
 
-  /** 登出/切账号时全清。 */
+  /** 登出/切账号时全清(在途加载一并作废)。 */
   clear(): void {
+    this.gen++;
     for (const url of this.urls.values()) URL.revokeObjectURL(url);
     this.urls.clear();
+    this.inflight.clear();
   }
 }
 

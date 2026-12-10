@@ -6,11 +6,15 @@
 
 ```
 Kotlin 壳(MainActivity + EngineService 前台服务)
-  └─ WebView ── http://127.0.0.1:<随机端口> ──▶ 本机 Go 进程(libimtreeshell.so)
+  └─ WebView ── http://127.0.0.1:47821 ──▶ 本机 Go 进程(libimtreeshell.so)
                                                    ├─ 静态界面(apps/web 构建产物,go:embed)
                                                    ├─ /v1 /files /ws → 反代到后端(Go TLS,pin 根 CA)
                                                    └─ /__shell/* 引擎控制面(StartEngine/MapService/…)
 ```
+
+- **固定回环端口**（`--listen 127.0.0.1:47821`，`ShellProcess.DEFAULT_LISTEN`）：WebView 的 origin 就是
+  `http://127.0.0.1:<端口>`，端口一变 localStorage / IndexedDB 全换新的空 origin，登录态和缓存每次都丢。
+  端口被占（旧进程残留）时 Go 侧退回随机端口，壳仍能起来，只是这一次没有旧缓存。
 
 - 一份 Web 界面（`apps/web`），桌面壳 / Android / 浏览器共用；Android 不写第二套 UI。
 - 网页里的 `window.go`（Wails API）由构建时注入的 `shell-shim.js` 映射到 `/__shell/*`，界面代码无平台分支。
@@ -72,6 +76,16 @@ node workspace/cdp.mjs dump|login|pair|engine|map|send|eval
 
 Playwright 的 `connectOverCDP` 在 Android WebView 上会因 `Browser.setDownloadBehavior`
 失败（不支持 browser 级 context 管理），所以要连页面级 CDP（脚本已按此实现）。
+
+## API 34（Android 14）适配
+
+- 前台服务声明 `android:foregroundServiceType="dataSync"`，清单加
+  `FOREGROUND_SERVICE_DATA_SYNC` 权限；`startForeground` 在 API 29+ 传三参（带
+  `ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC`），否则系统直接抛异常。
+- 网页上传：WebView 自己不会弹选择器，`MainActivity` 用 `WebChromeClient.onShowFileChooser`
+  拉起 `ACTION_OPEN_DOCUMENT`（`CATEGORY_OPENABLE`、`*/*`、`EXTRA_MIME_TYPES`、
+  `EXTRA_ALLOW_MULTIPLE`），`onActivityResult` 回填单选/多选 URI；取消/页面销毁时回 `null`，
+  否则网页的上传分支永远等不到结果。
 
 ## 2026-12-01 真机验收记录
 

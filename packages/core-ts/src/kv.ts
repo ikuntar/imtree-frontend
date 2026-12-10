@@ -18,6 +18,7 @@ export interface KvBackend {
   /** 遍历整个分区(启动时载入用)。 */
   entries(store: string): Promise<Array<{ key: string; value: unknown }>>;
   clear(store: string): Promise<void>;
+  clearAll(): Promise<void>;
 }
 
 export const KV_STORES = ["convs", "metas", "messages", "kv"] as const;
@@ -54,6 +55,10 @@ export class MemoryKv implements KvBackend {
 
   async clear(store: string): Promise<void> {
     this.box(store).clear();
+  }
+
+  async clearAll(): Promise<void> {
+    for (const m of this.stores.values()) m.clear();
   }
 }
 
@@ -118,6 +123,27 @@ export class IdbKv implements KvBackend {
 
   async clear(store: string): Promise<void> {
     await wrap(this.tx(store, "readwrite").clear());
+  }
+
+  async clearAll(): Promise<void> {
+    for (const s of this.stores) {
+      await this.clear(s);
+    }
+  }
+
+  /** 删库(登出清理用):即使被阻塞/不存在也安全 resolve,避免卡死退出流程。 */
+  static deleteDatabase(name: string): Promise<void> {
+    if (typeof indexedDB === "undefined") return Promise.resolve();
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.deleteDatabase(name);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
+        req.onblocked = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
   }
 
   close(): void {

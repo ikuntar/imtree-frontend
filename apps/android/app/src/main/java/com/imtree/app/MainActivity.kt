@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.text.TextUtils
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -14,7 +16,8 @@ import android.widget.Toast
 import android.app.Activity
 
 /**
- * 唯一界面:WebView 载入本机 Go 壳提供的同一份 Web 界面(http://127.0.0.1:<随机端口>)。
+ * 唯一界面:WebView 载入本机 Go 壳提供的同一份 Web 界面(http://127.0.0.1:47821;
+ * 固定端口 → 每次启动 origin 不变,localStorage/IndexedDB 里的登录态才能续上)。
  *
  * 为什么不是 file:///android_asset 或 WebViewAssetLoader:
  *  - 界面需要 IndexedDB / WebCrypto / Web Locks(消息缓存、上传、单标签页锁),file:// 下不可用;
@@ -24,6 +27,8 @@ import android.app.Activity
 class MainActivity : Activity() {
     private lateinit var web: WebView
     @Volatile private var shellUri: Uri? = null
+    /** 网页上传:WebView 把系统选择器的结果回填到这里(同一时刻只有一个在等)。 */
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private class ShellBridge(private val tok: String) {
         @JavascriptInterface
@@ -45,6 +50,40 @@ class MainActivity : Activity() {
             settings.allowFileAccess = false
             settings.mediaPlaybackRequiresUserGesture = false
             settings.textZoom = 100
+            // 网页里的上传按钮(<input type=file>):WebView 默认什么都不做,
+            // 必须自己拉起系统文件选择器(SAF),否则「发送文件」在 Android 上点了没反应。
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    view: WebView,
+                    callback: ValueCallback<Array<Uri>>,
+                    params: FileChooserParams,
+                ): Boolean {
+                    // 上一次没回结果(用户按返回键)时先取消,否则旧回调永远挂着
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = callback
+
+                    val mimes = params.acceptTypes
+                        .map { it.trim() }
+                        .filter { isMimeType(it) }
+                        .toTypedArray()
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        if (mimes.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, mimes)
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                    }
+                    return try {
+                        startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_FILE_CHOOSER)
+                        true
+                    } catch (e: Exception) {
+                        Log.e("imtree-shell", "拉起文件选择器失败: ${e.message}")
+                        filePathCallback = null
+                        callback.onReceiveValue(null)
+                        Toast.makeText(this@MainActivity, "没有可用的文件选择器", Toast.LENGTH_SHORT).show()
+                        false
+                    }
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val url = request.url
@@ -117,5 +156,47 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (this::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+
+    /** 系统文件选择器的结果:单选用 data,多选用 clipData。 */
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_FILE_CHOOSER) {
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb == null) return
+            if (resultCode != RESULT_OK || data == null) {
+                cb.onReceiveValue(null) // 用户取消:必须回 null,否则网页的 change 永远不触发
+                return
+            }
+            val clip = data.clipData
+            val picked: Array<Uri>? =
+                if (clip != null && clip.itemCount > 0) {
+                    Array(clip.itemCount) { clip.getItemAt(it).uri }
+                } else {
+                    data.data?.let { arrayOf(it) }
+                }
+            cb.onReceiveValue(picked)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onDestroy() {
+        // 活动销毁时还挂着回调会让网页卡死(后续上传再也不弹)
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val REQ_FILE_CHOOSER = 1001
+
+        /** accept 里只认真正的 MIME(如 image/x);`.png` 这类扩展名不能放进 EXTRA_MIME_TYPES。 */
+        private fun isMimeType(s: String): Boolean {
+            val slash = s.indexOf('/')
+            if (slash <= 0 || slash == s.length - 1) return false
+            return s.none { it.isWhitespace() }
+        }
     }
 }

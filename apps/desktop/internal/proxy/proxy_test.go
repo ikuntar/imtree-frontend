@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,5 +149,70 @@ func TestProxyRejectsUnknownOriginAndStripsInternalHeaders(t *testing.T) {
 	}
 	if sawExtraOrigin {
 		t.Fatal("后端不应收到内部头 X-Imtree-Origin")
+	}
+}
+
+// 固定端口:Android WebView 的 origin 必须稳定,否则每次启动都换 origin → 登录态全丢。
+func TestStartWithAddrBindsFixedLoopbackPort(t *testing.T) {
+	// 先占一个随机端口再释放,拿到一个大概率仍空闲的固定端口
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("探测端口失败: %v", err)
+	}
+	addr := probe.Addr().String()
+	if err := probe.Close(); err != nil {
+		t.Fatalf("释放探测端口失败: %v", err)
+	}
+
+	p, err := StartWithAddr(addr, nil, "", nil, nil)
+	if err != nil {
+		t.Fatalf("StartWithAddr(%q): %v", addr, err)
+	}
+	defer p.Close()
+
+	if want := "http://" + addr; p.URL != want {
+		t.Fatalf("应监听固定端口 %s,实际 %s", want, p.URL)
+	}
+	res, err := http.Get(p.URL + "/")
+	if err != nil {
+		t.Fatalf("固定端口上的服务不可用: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("未配置静态资源时应 404,实际 %d", res.StatusCode)
+	}
+}
+
+// 固定端口被占用(旧进程残留)时必须退回随机端口,不能起不来。
+func TestStartWithAddrFallsBackWhenPortBusy(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("占位监听失败: %v", err)
+	}
+	defer busy.Close()
+	addr := busy.Addr().String()
+
+	p, err := StartWithAddr(addr, nil, "", nil, nil)
+	if err != nil {
+		t.Fatalf("端口被占用时应回退而不是失败: %v", err)
+	}
+	defer p.Close()
+
+	if p.URL == "http://"+addr {
+		t.Fatalf("端口被占用却报告监听同一地址: %s", p.URL)
+	}
+	res, err := http.Get(p.URL + "/")
+	if err != nil {
+		t.Fatalf("回退后的服务不可用: %v", err)
+	}
+	res.Body.Close()
+}
+
+// 这个反代握着后端信任并回 CORS:只能听回环,绝不能暴露到局域网。
+func TestStartWithAddrRejectsNonLoopback(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:47821", "[::]:47821", "192.168.1.10:47821", "example.com:47821", "不是地址"} {
+		if _, err := StartWithAddr(addr, nil, "", nil, nil); err == nil {
+			t.Fatalf("%q 不是回环监听,应被拒绝", addr)
+		}
 	}
 }

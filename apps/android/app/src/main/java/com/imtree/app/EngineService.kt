@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -25,7 +26,13 @@ class EngineService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIF_ID, notification())
+        // Android 10+ 起,manifest 声明了 foregroundServiceType 就必须在 startForeground 里给出类型,
+        // 否则系统直接抛异常(Android 14 上尤其严格:dataSync + FOREGROUND_SERVICE_DATA_SYNC 权限)。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notification())
+        }
         Thread {
             try {
                 ShellProcess.ensureStarted(this)

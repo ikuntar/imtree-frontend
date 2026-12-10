@@ -340,3 +340,130 @@ test("变更同步:按 rev 拉 changes,把离线的编辑/撤回补回本地", a
   assert.equal(changesCalls, before, "游标已对齐,不再发请求");
   await svc.dispose();
 });
+
+test("logout 彻底清空 convs / metas / messages / kv(凭证、outbox、account_owner)", async () => {
+  const { svc, kv } = await harness(stdApi);
+  await svc.login("alice", "alicepw");
+
+  svc.store.putMessages("c1", [{ conv_id: "c1", seq: 1, kind: "text", body: "alice 私密消息", msg_ts: 1000 }]);
+  await svc.store.flush();
+  await kv.put("kv", "outbox", [{ clientMsgId: "m-1", convId: "c1", kind: "text", body: "待发", attempts: 0 }]);
+
+  assert.ok((await kv.entries("convs")).length > 0);
+  assert.ok((await kv.entries("metas")).length > 0);
+  assert.ok((await kv.entries("messages")).length > 0);
+  assert.ok((await kv.entries("kv")).length > 0);
+
+  await svc.logout();
+
+  assert.equal((await kv.entries("convs")).length, 0, "convs 分区应被清空");
+  assert.equal((await kv.entries("metas")).length, 0, "metas 分区应被清空");
+  assert.equal((await kv.entries("messages")).length, 0, "messages 分区应被清空");
+  assert.equal((await kv.entries("kv")).length, 0, "kv 分区(含凭证/outbox/account_owner)应被清空");
+  assert.equal(svc.self, undefined);
+  assert.equal(svc.listConvs().length, 0);
+  assert.equal(svc.store.messages("c1").length, 0);
+  await svc.dispose();
+});
+
+test("bootstrap 检测到不同用户登录同一 KvBackend 时清掉旧缓存并保留新凭证", async () => {
+  const kv = new MemoryKv();
+
+  // 1) alice 登录后未调用 logout 即离开(留下会话、消息、outbox 与 account_owner)
+  const svcAlice = await ChatService.open({
+    transport: async () =>
+      new FakeServer((frame, reply) => {
+        const payload = JSON.parse(new TextDecoder().decode(frame.payload)) as Record<string, unknown>;
+        if (frame.header.type === Type.AUTH) {
+          reply(Type.AUTH_OK, {
+            session_id: "sess-a",
+            user_id: "user:u-alice",
+            access_token: "alice-access",
+            refresh_token: "alice-refresh",
+            expires_at: new Date(Date.now() + 2 * HOUR).toISOString(),
+            server_time: Date.now(),
+            max_frame_bytes: 16 * 1024 * 1024,
+            heartbeat_interval: 15,
+          });
+          return;
+        }
+        reply(Type.PONG, { nonce: payload.nonce ?? "" });
+      }),
+    httpBaseUrl: "https://h",
+    deviceId: "dev-test",
+    kv,
+    fetchImpl: stdApi,
+  });
+  await svcAlice.login("alice", "alicepw");
+  svcAlice.store.putMessages("c1", [{ conv_id: "c1", seq: 1, kind: "text", body: "alice 历史消息", msg_ts: 1000 }]);
+  await svcAlice.store.flush();
+  await kv.put("kv", "outbox", [{ clientMsgId: "m-old", convId: "c1", kind: "text", body: "旧待发", attempts: 0 }]);
+  await kv.put("kv", "upload:old", { fileId: "f-old" });
+  await svcAlice.dispose();
+
+  // 2) bob 登录到同一个 kv:bootstrap 必须清掉 alice 的缓存与非凭证 kv,但保留 bob 的新凭证
+  const bobApi: FetchLike = async (url) => {
+    if (url.endsWith("/v1/me")) return json({ user_id: "u-bob", name: "bob", role: "member", device_id: "dev-test" });
+    if (url.includes("/v1/convs")) {
+      return json({
+        convs: [
+          {
+            conv_id: "c-bob",
+            type: "p2p",
+            name: "",
+            members: ["user:u-bob", "user:u-carol"],
+            members_read: {},
+            max_seq: 1,
+            last_read_seq: 0,
+            updated_ts: 2000,
+          },
+        ],
+        has_more: false,
+      });
+    }
+    if (url.includes("/v1/users")) return json({ users: [{ user_id: "u-carol", name: "carol" }] });
+    return json({ ok: true });
+  };
+  const svcBob = await ChatService.open({
+    transport: async () =>
+      new FakeServer((frame, reply) => {
+        const payload = JSON.parse(new TextDecoder().decode(frame.payload)) as Record<string, unknown>;
+        if (frame.header.type === Type.AUTH) {
+          reply(Type.AUTH_OK, {
+            session_id: "sess-b",
+            user_id: "user:u-bob",
+            access_token: "bob-access",
+            refresh_token: "bob-refresh",
+            expires_at: new Date(Date.now() + 2 * HOUR).toISOString(),
+            server_time: Date.now(),
+            max_frame_bytes: 16 * 1024 * 1024,
+            heartbeat_interval: 15,
+          });
+          return;
+        }
+        reply(Type.PONG, { nonce: payload.nonce ?? "" });
+      }),
+    httpBaseUrl: "https://h",
+    deviceId: "dev-test",
+    kv,
+    fetchImpl: bobApi,
+  });
+
+  await svcBob.login("bob", "bobpw");
+
+  assert.equal(svcBob.store.getConv("c1"), undefined, "旧用户的 conv 应被清空");
+  assert.equal(svcBob.store.getMeta("c1"), undefined, "旧用户的 meta 应被清空");
+  assert.equal(svcBob.store.messages("c1").length, 0, "旧用户的消息应被清空");
+  assert.equal(await kv.get("kv", "outbox"), undefined, "旧用户的 outbox 应被清空");
+  assert.equal(await kv.get("kv", "upload:old"), undefined, "旧用户的非凭证 kv 键应被清空");
+  assert.equal(await kv.get("kv", "account_owner"), "https://h|u-bob", "account_owner 应更新为新用户");
+  const creds = (await kv.get("kv", "credentials")) as { refreshToken?: string; accessToken?: string } | undefined;
+  assert.equal(creds?.refreshToken, "bob-refresh", "新用户的 refreshToken 必须保留");
+  assert.equal(creds?.accessToken, "bob-access", "新用户的 accessToken 必须保留");
+  assert.deepEqual(
+    svcBob.listConvs().map((c) => c.convId),
+    ["c-bob"],
+    "列表只应包含新用户的会话",
+  );
+  await svcBob.dispose();
+});

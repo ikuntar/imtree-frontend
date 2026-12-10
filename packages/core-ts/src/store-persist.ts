@@ -23,6 +23,7 @@ export class PersistentStore implements Store {
   private dirtyMetas = new Set<string>();
   private dirtyMsgs = new Set<string>();
   private flushQueued = false;
+  private flushEpoch = 0;
   private closed = false;
   /** 最近一次落盘错误(宿主可读;不抛出)。 */
   lastError: Error | null = null;
@@ -121,6 +122,7 @@ export class PersistentStore implements Store {
   /** 立即把脏数据写进后端;返回是否全部成功。 */
   async flush(): Promise<boolean> {
     if (this.closed) return true;
+    const epoch = this.flushEpoch;
     const convs = [...this.dirtyConvs];
     const metas = [...this.dirtyMetas];
     const msgs = [...this.dirtyMsgs];
@@ -129,21 +131,25 @@ export class PersistentStore implements Store {
     this.dirtyMsgs.clear();
     try {
       for (const id of convs) {
+        if (epoch !== this.flushEpoch) return true;
         const v = this.inner.getConv(id);
         if (v) await this.backend.put("convs", id, v);
       }
       for (const id of metas) {
+        if (epoch !== this.flushEpoch) return true;
         const v = this.inner.getMeta(id);
         if (v) await this.backend.put("metas", id, v);
       }
       for (const key of msgs) {
+        if (epoch !== this.flushEpoch) return true;
         const [convId, seqStr] = splitKey(key);
         const row = this.inner.messages(convId, Number(seqStr) - 1, Number(seqStr))[0];
         if (row) await this.backend.put("messages", key, row);
       }
-      this.lastError = null;
+      if (epoch === this.flushEpoch) this.lastError = null;
       return true;
     } catch (e) {
+      if (epoch !== this.flushEpoch) return true;
       this.lastError = e instanceof Error ? e : new Error(String(e));
       // 写失败的键重新置脏,下一轮再试(不丢数据)
       for (const id of convs) this.dirtyConvs.add(id);
@@ -151,6 +157,21 @@ export class PersistentStore implements Store {
       for (const key of msgs) this.dirtyMsgs.add(key);
       return false;
     }
+  }
+
+  /** 清空内存缓存与持久化消息/会话分区(登出或切换账号时用)。 */
+  async clearAll(): Promise<void> {
+    // 递增 epoch 使在途或已排队的 flush 失效,防止把旧数据写回刚清空的库
+    this.flushEpoch++;
+    this.flushQueued = false;
+    this.dirtyConvs.clear();
+    this.dirtyMetas.clear();
+    this.dirtyMsgs.clear();
+    this.inner = new MemoryStore();
+    this.lastError = null;
+    await this.backend.clear("convs");
+    await this.backend.clear("metas");
+    await this.backend.clear("messages");
   }
 
   /** 关闭:等一次落盘。 */
@@ -162,8 +183,10 @@ export class PersistentStore implements Store {
   private scheduleFlush(): void {
     if (this.flushQueued || this.closed) return;
     this.flushQueued = true;
+    const epoch = this.flushEpoch;
     queueMicrotask(() => {
       this.flushQueued = false;
+      if (epoch !== this.flushEpoch) return;
       void this.flush();
     });
   }
