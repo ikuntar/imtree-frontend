@@ -7,6 +7,8 @@
  *
  * 跑法:node scripts/dev/e2e-web.mjs
  * 覆盖:登录 → 收发(实时推送)→ 断网发送进队列(投递账本)→ 恢复后自动补发(待发→已发)
+ *      → 冻结群管理禁用 → 断网批量补拉 → 刷新待发(outbox 落盘/不重复) → 上传中断重试
+ *      → 管理台用户详情/审计动作筛选
  */
 import { chromium } from "playwright";
 import { existsSync, readdirSync } from "node:fs";
@@ -326,6 +328,179 @@ try {
   const selfButtons = await selfRow.locator("button").allInnerTexts();
   const disabled = await selfRow.locator("button:disabled").count();
   check("自己这一行的停用/降级被置灰", disabled >= 2, `禁用 ${disabled} / 共 ${selfButtons.length}`);
+
+  // ---- T-A3 补齐:冻结群管理、离线批量补拉、刷新待发、上传重试 ----
+  // 1) 管理员冻结一个群 → 群成员界面上输入框与群管理操作禁用
+  const grpName = `${stamp}-frozen-grp`;
+  await alice.locator('.rail__item[aria-label="对话"]').click();
+  await alice.locator(".list-pane__new").click();
+  await alice.locator('dialog[open] button[role="tab"]', { hasText: "群" }).click();
+  await alice.locator('dialog[open] input[placeholder="例如 机房值班"]').fill(grpName);
+  await alice.locator('dialog[open] input[placeholder="输入用户名"]').fill("bob");
+  await alice.locator("dialog[open] .person").first().waitFor({ timeout: 10000 });
+  await alice.locator("dialog[open] .person").first().click();
+  await alice.locator("dialog[open] button", { hasText: "建群" }).click();
+  await alice.locator("dialog[open]").waitFor({ state: "detached", timeout: 10000 }).catch(() => {});
+  await alice.locator(".chat__name", { hasText: grpName }).first().waitFor({ timeout: 15000 });
+  check("冻结测试群已创建", true, grpName);
+
+  await adminPage.locator(".admin__tabs button", { hasText: "会话" }).click();
+  await adminPage.locator(".admin__bar .seg__i", { hasText: "群" }).click();
+  const grpRow = adminPage.locator(".admin .frow", { hasText: grpName }).first();
+  await grpRow.waitFor({ timeout: 15000 });
+  await grpRow.locator("button", { hasText: "冻结" }).click();
+  await grpRow.locator("button", { hasText: "确认?" }).click();
+  await grpRow.locator(".badge", { hasText: "已冻结" }).waitFor({ timeout: 10000 });
+  check("管理员冻结测试群", true);
+
+  await alice.reload({ waitUntil: "domcontentloaded" });
+  await alice.locator(".shell").waitFor({ timeout: 20000 });
+  await alice.waitForFunction(() => document.body.innerText.includes("在线"), null, { timeout: 20000 });
+  const frozenRow = alice
+    .locator(".conv")
+    .filter({ has: alice.locator(".conv__name", { hasText: grpName }) })
+    .first();
+  await frozenRow.waitFor({ timeout: 15000 });
+  await frozenRow.click();
+  await alice.locator(".composer textarea").waitFor({ timeout: 10000 });
+  const freezeNotice = await alice.locator(".notice").first().innerText().catch(() => "");
+  const composerDisabled = await alice.locator(".composer textarea").isDisabled();
+  check(
+    "冻结群:提示可见且输入框禁用",
+    freezeNotice.includes("冻结") && composerDisabled,
+    freezeNotice.replace(/\s+/g, " ").slice(0, 60),
+  );
+  await alice.locator(".chat__head button", { hasText: "群管理" }).click();
+  await alice.locator("dialog[open]").waitFor({ timeout: 10000 });
+  const renameDisabled = await alice.locator("dialog[open] button", { hasText: "保存群名" }).isDisabled();
+  const kickCount = await alice.locator("dialog[open] button", { hasText: "移出" }).count();
+  const kickDisabled = kickCount > 0 ? await alice.locator("dialog[open] button", { hasText: "移出" }).first().isDisabled() : false;
+  check("冻结群:群管理保存群名/移出禁用", renameDisabled && kickDisabled, `保存=${renameDisabled} 移出=${kickCount} 条禁用=${kickDisabled}`);
+  await alice.locator('dialog[open] button[aria-label="关闭"]').click();
+
+  // 2) 断网期间对端连发 3 条 → 恢复后补拉恰得 3 条(无漏条无重复)
+  await openConvWith(alice, "bob");
+  await ctxA.setOffline(true);
+  await alice.waitForFunction(() => !document.body.innerText.includes("在线"), null, { timeout: 15000 }).catch(() => {});
+  const bulk = [1, 2, 3].map((i) => `${stamp}-bulk-${i}`);
+  for (const text of bulk) await send(bob, text);
+  for (const text of bulk) {
+    await bob.waitForFunction(
+      (t) => {
+        const row = [...document.querySelectorAll(".msg")].find((el) => el.textContent?.includes(t));
+        return row ? row.textContent?.includes("已发") : false;
+      },
+      text,
+      { timeout: 20000 },
+    );
+  }
+  await ctxA.setOffline(false);
+  await alice.waitForFunction(() => document.body.innerText.includes("在线"), null, { timeout: 30000 });
+  let bulkExact = true;
+  let bulkDetail = "";
+  for (const text of bulk) {
+    await alice.locator(".msg", { hasText: text }).first().waitFor({ timeout: 30000 });
+    const n = await alice.locator(".msg", { hasText: text }).count();
+    if (n !== 1) {
+      bulkExact = false;
+      bulkDetail += `${text}=${n} `;
+    }
+  }
+  check("断网期间 3 条:恢复后补拉恰得 3 条", bulkExact, bulkDetail);
+
+  // 3) 刷新页面不丢待发队列:离线发送 → outbox 落盘 IndexedDB → 刷新(内存清空)→ 自动补发且不重复
+  await openConvWith(alice, "bob");
+  await ctxA.setOffline(true);
+  await alice.waitForFunction(() => !document.body.innerText.includes("在线"), null, { timeout: 15000 }).catch(() => {});
+  const reloadMsg = `${stamp}-reload-queued`;
+  await send(alice, reloadMsg);
+  await alice.locator(".ledger").waitFor({ timeout: 15000 });
+  const persisted = await alice.evaluate(async (text) => {
+    const dbs = await indexedDB.databases();
+    const meta = dbs.find((d) => d.name && d.name.startsWith("imtree:"));
+    if (!meta || !meta.name) return { db: "", hit: false, count: 0 };
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open(meta.name);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const entries = await new Promise((resolve) => {
+      const tx = db.transaction("kv", "readonly");
+      const req = tx.objectStore("kv").get("outbox");
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    });
+    db.close();
+    return { db: meta.name, hit: entries.some((e) => e && e.body === text), count: entries.length };
+  }, reloadMsg);
+  check("待发消息已落盘 IndexedDB(outbox)", persisted.hit, `${persisted.db} 共 ${persisted.count} 条`);
+
+  await ctxA.setOffline(false);
+  await alice.reload({ waitUntil: "domcontentloaded" });
+  await alice.locator(".shell").waitFor({ timeout: 20000 });
+  await alice.waitForFunction(() => document.body.innerText.includes("在线"), null, { timeout: 30000 });
+  await alice.locator(".conv").first().waitFor({ timeout: 20000 });
+  await openConvWith(alice, "bob");
+  await alice.waitForFunction(
+    (t) => {
+      const row = [...document.querySelectorAll(".msg")].find((el) => el.textContent?.includes(t));
+      return row ? row.textContent?.includes("已发") : false;
+    },
+    reloadMsg,
+    { timeout: 30000 },
+  );
+  const afterReloadCount = await alice.locator(".msg", { hasText: reloadMsg }).count();
+  await bob.locator(".msg", { hasText: reloadMsg }).first().waitFor({ timeout: 20000 });
+  check("刷新后待发消息自动补发且不重复", afterReloadCount === 1, `alice=${afterReloadCount}`);
+
+  // 4) 上传中途断网 → 失败提示且不卡死 → 解除拦截后重试成功
+  await openConvWith(alice, "bob");
+  const retryName = `${stamp}-retry.txt`;
+  const abortGlob = "**/files/*/chunks/*";
+  await alice.evaluate(() => {
+    if (window.__app) window.__app.error = null;
+  });
+  await alice.route(abortGlob, (route) => route.abort());
+  const retryBuffer = Buffer.from("retry me after abort");
+  await alice.locator(".composer input[type=file]").setInputFiles({ name: retryName, mimeType: "text/plain", buffer: retryBuffer });
+  let uploadFailed = true;
+  try {
+    await alice.waitForFunction(() => Boolean(window.__app?.error), null, { timeout: 40000 });
+  } catch {
+    uploadFailed = false;
+  }
+  const uploadingNull = await alice.evaluate(() => window.__app?.uploading === null);
+  check("上传中断:出现失败提示且进度不卡死", uploadFailed && uploadingNull, `err=${uploadFailed} idle=${uploadingNull}`);
+  await alice.unroute(abortGlob);
+  await alice.locator(".composer input[type=file]").setInputFiles({ name: retryName, mimeType: "text/plain", buffer: retryBuffer });
+  let retryAttached = true;
+  try {
+    await alice.locator(".att__name", { hasText: retryName }).first().waitFor({ timeout: 40000 });
+  } catch {
+    retryAttached = false;
+  }
+  check("解除拦截后重传成功(附件卡片出现)", retryAttached);
+  let retryAtBob = true;
+  try {
+    await bob.locator(".att__name", { hasText: retryName }).first().waitFor({ timeout: 30000 });
+  } catch {
+    retryAtBob = false;
+  }
+  check("重试的附件对端收到", retryAtBob);
+
+  // T-A5 新增管理台能力:用户详情弹窗 + 审计动作下拉
+  await adminPage.locator(".admin__tabs button", { hasText: "用户" }).click();
+  await adminPage.locator(".admin .frow").first().waitFor({ timeout: 15000 });
+  await adminPage.locator(".admin .frow").first().locator("button", { hasText: "详情" }).click();
+  await adminPage.locator("dialog[open]").waitFor({ timeout: 10000 });
+  const detailText = await adminPage.locator("dialog[open]").innerText();
+  check("管理台用户详情弹窗可打开", /会话数/.test(detailText) && /存储/.test(detailText), detailText.replace(/\s+/g, " ").slice(0, 60));
+  await adminPage.locator('dialog[open] button[aria-label="关闭"]').click();
+  await adminPage.locator(".admin__tabs button", { hasText: "审计" }).click();
+  await adminPage.locator('.admin select[aria-label="按动作筛选审计记录"]').selectOption("login_fail");
+  await adminPage.waitForTimeout(800);
+  const auditFilterOk = await adminPage.evaluate(() => Boolean(window.__app?.adminAudit) && window.__app?.error === null);
+  check("管理台审计动作下拉可查询", auditFilterOk);
 
   await ctxC.close();
 } finally {
