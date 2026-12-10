@@ -5,9 +5,16 @@
 结论只对这个状态成立;后端变了就重启一次。
 
 用法:
-    python3 workspace/dev-gateway.py start   # 构建 + 起网关 + 种子数据(幂等;已在跑就只报告)
-    python3 workspace/dev-gateway.py stop    # 停掉
-    python3 workspace/dev-gateway.py status
+    python3 scripts/dev/gateway.py start              # 构建 + 起网关 + 种子数据(幂等;已在跑就只报告)
+    python3 scripts/dev/gateway.py start --with-node  # 另构建并拉起本地 imtree-node(示例服务 + docs 共享目录)
+    python3 scripts/dev/gateway.py stop               # 依次停 node → echo → 网关
+    python3 scripts/dev/gateway.py status
+
+--with-node(或环境变量 IMTREE_DEV_NODE=1)额外准备:
+- mTLS 证书 CN=node-dev(已有 DATA/node-dev.* 或 DATA/pki/node-dev.* 就复用,缺失才签);
+- 示例 HTTP 服务(127.0.0.1 随机空闲端口,目录 DATA/share-docs);
+- 内置 WebDAV 共享目录 docs(归属 alice),示例服务 node:demo-http 一并注册。
+node/echo 的 pid 与日志都在 workspace/ 下,stop/status 一并管理。
 """
 import json
 import os
@@ -21,9 +28,14 @@ import time
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BACKEND = pathlib.Path(os.environ.get("IMTREE_BACKEND", str(REPO.parent / "imtree")))
-DATA = REPO / "workspace" / "dev-data"
-PIDFILE = REPO / "workspace" / "dev-gateway.pid"
-LOG = REPO / "workspace" / "dev-gateway.log"
+WORKSPACE = REPO / "workspace"
+DATA = WORKSPACE / "dev-data"
+PIDFILE = WORKSPACE / "dev-gateway.pid"
+LOG = WORKSPACE / "dev-gateway.log"
+NODE_PIDFILE = WORKSPACE / "dev-node.pid"
+NODE_LOG = WORKSPACE / "dev-node.log"
+ECHO_PIDFILE = WORKSPACE / "dev-echo.pid"
+ECHO_LOG = WORKSPACE / "dev-echo.log"
 HTTP_PORT, FRAME_PORT, NODE_PORT = 8443, 8444, 8445
 
 USERS = [
@@ -31,6 +43,15 @@ USERS = [
     ("u-bob", "bob", "bobpw", "member"),
     ("u-admin", "admin", "adminpw", "admin"),
 ]
+
+# 起 node 前清掉可能污染 -config 的进程环境变量(节点取值优先级:flag > env > 文件)。
+NODE_ENV_KEYS = (
+    "IMTREE_CLOUD_ADDR", "IMTREE_CA", "IMTREE_NODE_ID", "IMTREE_NODE_USER",
+    "IMTREE_NODE_PASS", "IMTREE_SVC_MAP", "IMTREE_SVC_LAN_MAP", "IMTREE_NODE_CERT",
+    "IMTREE_NODE_KEY", "IMTREE_NODE_SHARES", "IMTREE_NODE_CONFIG", "IMTREE_SVC_BINDS",
+    "IMTREE_WEBDAV_ROOT", "IMTREE_WEBDAV_ADDR", "IMTREE_WEBDAV_READONLY",
+    "IMTREE_WEBDAV_ALLOW_NONLOOPBACK", "IMTREE_NODE_LAN",
+)
 
 
 def log(msg: str) -> None:
@@ -43,6 +64,54 @@ def port_open(port: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def read_pid(pidfile: pathlib.Path) -> int:
+    try:
+        return int(pidfile.read_text().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def pid_state(pidfile: pathlib.Path) -> tuple:
+    """(pid 文本, 是否存活)。pid 文件缺失/内容非法时 pid 为空串。"""
+    if not pidfile.exists():
+        return "", False
+    pid = pidfile.read_text().strip()
+    try:
+        os.kill(int(pid), 0)
+        return pid, True
+    except (OSError, ValueError):
+        return pid, False
+
+
+def stop_pidfile(pidfile: pathlib.Path, label: str) -> bool:
+    """SIGTERM 一个 pid 文件记录的进程并清掉 pid 文件;不存在则跳过。"""
+    if not pidfile.exists():
+        return False
+    pid = read_pid(pidfile)
+    if pid:
+        try:
+            os.kill(pid, 15)
+            print(f"已发 SIGTERM 给{label} {pid}")
+        except OSError as e:
+            print(f"{label}进程已不在: {e}")
+    pidfile.unlink(missing_ok=True)
+    return True
+
+
+def tail(path: pathlib.Path, n: int = 20) -> str:
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError as e:
+        return f"(读不到日志: {e})"
+    return "\n".join(lines[-n:]) if lines else "(日志为空)"
 
 
 def backend_state() -> str:
@@ -210,17 +279,182 @@ def seed_conversation() -> None:
     log(f"种子会话就绪:{cid}(3 条消息)")
 
 
-def status() -> None:
-    pid = PIDFILE.read_text().strip() if PIDFILE.exists() else ""
-    alive = False
-    if pid:
+def build_node_bins() -> tuple:
+    """构建节点工具到 DATA;返回 (certgen, node) 绝对路径。"""
+    DATA.mkdir(parents=True, exist_ok=True)
+    certgen = DATA / "imtree-certgen"
+    node = DATA / "imtree-node"
+    log("构建节点工具(./cmd/imtree-certgen、./cmd/imtree-node)…")
+    subprocess.run(["go", "build", "-o", str(certgen), "./cmd/imtree-certgen"],
+                   cwd=BACKEND, check=True)
+    subprocess.run(["go", "build", "-o", str(node), "./cmd/imtree-node"],
+                   cwd=BACKEND, check=True)
+    return certgen, node
+
+
+def existing_node_cert() -> tuple:
+    """复用已有证书:优先 DATA/node-dev.*,兼容历史位置 DATA/pki/node-dev.*。"""
+    candidates = [
+        (DATA / "node-dev.crt", DATA / "node-dev.key"),
+        (DATA / "pki" / "node-dev.crt", DATA / "pki" / "node-dev.key"),
+    ]
+    for crt, key in candidates:
+        if crt.is_file() and key.is_file():
+            return crt, key
+    return ()
+
+
+def ensure_node_cert(certgen: pathlib.Path) -> tuple:
+    pair = existing_node_cert()
+    if pair:
+        log(f"复用节点证书 CN=node-dev:{pair[0]}")
+        return pair
+    out = DATA / "node-dev"
+    log(f"签发节点证书 CN=node-dev → {out}.crt / {out}.key")
+    subprocess.run([str(certgen), "-data", str(DATA), "-cn", "node-dev", "-out", str(out)],
+                   check=True)
+    return pathlib.Path(str(out) + ".crt"), pathlib.Path(str(out) + ".key")
+
+
+def prepare_share_docs() -> pathlib.Path:
+    root = DATA / "share-docs"
+    (root / "sub").mkdir(parents=True, exist_ok=True)
+    hello = root / "hello.txt"
+    if not hello.exists():
+        hello.write_text("hello from imtree-node demo http server\n")
+    readme = root / "sub" / "readme.txt"
+    if not readme.exists():
+        readme.write_text("docs share demo: served by the node's built-in WebDAV\n")
+    return root
+
+
+def start_echo(share_root: pathlib.Path) -> int:
+    """在随机回环端口起 python http.server 作为 node 的示例服务。"""
+    port = free_port()
+    logf = open(ECHO_LOG, "w")
+    p = subprocess.Popen(
+        [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"],
+        cwd=str(share_root), stdout=logf, stderr=subprocess.STDOUT,
+    )
+    ECHO_PIDFILE.write_text(str(p.pid))
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if port_open(port):
+            log(f"示例 HTTP 服务就绪 pid={p.pid} · http://127.0.0.1:{port} · 根 {share_root}")
+            return port
+        if p.poll() is not None:
+            break
+        time.sleep(0.1)
+    raise RuntimeError(f"示例 HTTP 服务没起来(pid={p.pid}),看日志 {ECHO_LOG}")
+
+
+def write_node_config(echo_port: int, crt: pathlib.Path, key: pathlib.Path,
+                      share_root: pathlib.Path) -> pathlib.Path:
+    cfg = {
+        "cloud_addr": f"127.0.0.1:{NODE_PORT}",
+        "ca": str(DATA / "pki" / "root_ca.crt"),
+        "node_id": "node-dev",
+        "user": "alice",
+        "pass": "alicepw",
+        "cert": str(crt),
+        "key": str(key),
+        "svc_map": f"node:demo-http=127.0.0.1:{echo_port}",
+        # 节点 cwd=BACKEND,root/path 必须绝对,否则会落到后端仓目录下。
+        "webdav": {"root": str(share_root), "addr": "127.0.0.1:0"},
+        "shares": [{"name": "docs", "path": str(share_root)}],
+    }
+    path = DATA / "node-dev.json"
+    path.write_text(json.dumps(cfg, indent=2))
+    path.chmod(0o600)  # 内含 alice 口令,开发机上也收紧
+    log(f"节点配置:{path}")
+    return path
+
+
+def start_node_process(node_bin: pathlib.Path, cfg_path: pathlib.Path) -> None:
+    env = os.environ.copy()
+    for key in NODE_ENV_KEYS:
+        env.pop(key, None)
+    logf = open(NODE_LOG, "w")
+    p = subprocess.Popen([str(node_bin), "-config", str(cfg_path)], cwd=BACKEND, env=env,
+                         stdout=logf, stderr=subprocess.STDOUT)
+    NODE_PIDFILE.write_text(str(p.pid))
+    log(f"节点已启动 pid={p.pid} · 日志 {NODE_LOG}")
+
+
+def http_get_json(path: str, token: str) -> dict:
+    import http.client
+
+    ctx = ssl.create_default_context(cafile=str(DATA / "pki" / "root_ca.crt"))
+    ctx.check_hostname = False
+    conn = http.client.HTTPSConnection("127.0.0.1", HTTP_PORT, context=ctx, timeout=8)
+    try:
+        conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+        resp = conn.getresponse()
+        body = resp.read().decode()
+        if resp.status != 200:
+            raise RuntimeError(f"GET {path} → HTTP {resp.status}: {body[:160]}")
+        return json.loads(body)
+    finally:
+        conn.close()
+
+
+def wait_node_ready(timeout: float = 20.0) -> None:
+    """轮询 /v1/services 与 /v1/shares,直到 node:webdav 与 docs 都在线。"""
+    deadline = time.time() + timeout
+    token = ""
+    last = "尚未收到响应"
+    while time.time() < deadline:
         try:
-            os.kill(int(pid), 0)
-            alive = True
-        except OSError:
-            alive = False
+            if not token:
+                fc = FrameClient("dev-verify")
+                token = fc.auth("alice", "alicepw")["access_token"]
+            services = http_get_json("/v1/services", token).get("services", [])
+            shares = http_get_json("/v1/shares", token).get("shares", [])
+            webdav = [s for s in services
+                      if s.get("service_id") == "node:webdav" and s.get("node_id") == "node-dev"]
+            docs = [s for s in shares
+                    if s.get("name") == "docs" and s.get("node_id") == "node-dev"]
+            svc_ok = any(bool(s.get("node_online")) for s in webdav)
+            share_ok = any(bool(s.get("online")) for s in docs)
+            if svc_ok and share_ok:
+                log("services 摘要:" + ", ".join(
+                    f"{s.get('service_id')}(node={s.get('node_id')},online={s.get('node_online')})"
+                    for s in services))
+                log("shares 摘要:" + ", ".join(
+                    f"{s.get('name')}(node={s.get('node_id')},online={s.get('online')})"
+                    for s in shares))
+                return
+            last = (f"services={len(services)} 条(node:webdav {len(webdav)} 条,online={svc_ok});"
+                    f"shares={len(shares)} 条(docs {len(docs)} 条,online={share_ok})")
+        except Exception as e:  # 网关/令牌暂未就绪也继续轮询
+            last = f"{type(e).__name__}: {e}"
+            token = ""
+        time.sleep(0.4)
+    raise RuntimeError(
+        f"节点 {timeout:.0f}s 内未就绪({last});日志 {NODE_LOG} 末 20 行:\n{tail(NODE_LOG)}")
+
+
+def start_with_node() -> None:
+    # 重启保证状态干净:与 stop 同序,先 node 后 echo(构建耗时也顺带等旧进程退出)。
+    stop_pidfile(NODE_PIDFILE, "节点")
+    stop_pidfile(ECHO_PIDFILE, "示例 HTTP 服务")
+    certgen, node_bin = build_node_bins()
+    crt, key = ensure_node_cert(certgen)
+    share_root = prepare_share_docs()
+    echo_port = start_echo(share_root)
+    cfg_path = write_node_config(echo_port, crt, key, share_root)
+    start_node_process(node_bin, cfg_path)
+    wait_node_ready()
+
+
+def status() -> None:
+    pid, alive = pid_state(PIDFILE)
+    node_pid, node_alive = pid_state(NODE_PIDFILE)
+    echo_pid, echo_alive = pid_state(ECHO_PIDFILE)
     print(json.dumps({
         "pid": pid, "alive": alive,
+        "node": {"pid": node_pid, "alive": node_alive},
+        "echo": {"pid": echo_pid, "alive": echo_alive},
         "ports": {"http": port_open(HTTP_PORT), "frame": port_open(FRAME_PORT)},
         "backend": backend_state(),
         "data": str(DATA),
@@ -228,20 +462,17 @@ def status() -> None:
 
 
 def stop() -> None:
-    if not PIDFILE.exists():
+    stopped = False
+    stopped |= stop_pidfile(NODE_PIDFILE, "节点")
+    stopped |= stop_pidfile(ECHO_PIDFILE, "示例 HTTP 服务")
+    stopped |= stop_pidfile(PIDFILE, "网关")
+    if not stopped:
         print("没有在跑")
-        return
-    pid = int(PIDFILE.read_text().strip())
-    try:
-        os.kill(pid, 15)
-        print(f"已发 SIGTERM 给 {pid}")
-    except OSError as e:
-        print("进程已不在:", e)
-    PIDFILE.unlink(missing_ok=True)
 
 
 def main() -> None:
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    args = sys.argv[1:]
+    cmd = args[0] if args else "status"
     if cmd == "status":
         status()
         return
@@ -249,17 +480,27 @@ def main() -> None:
         stop()
         return
     if cmd != "start":
-        sys.exit("用法:dev-gateway.py [start|stop|status]")
+        sys.exit("用法:gateway.py [start [--with-node]|stop|status]")
+
+    want_node = "--with-node" in args[1:] or os.environ.get("IMTREE_DEV_NODE") == "1"
 
     if port_open(FRAME_PORT):
         log(f"{FRAME_PORT} 已在监听,视为已在跑(要重启先 stop)")
-        status()
-        return
-    log("后端状态:" + backend_state())
-    bin_path = build()
-    start_gateway(bin_path)
-    seed_users()
-    seed_conversation()
+    else:
+        log("后端状态:" + backend_state())
+        bin_path = build()
+        start_gateway(bin_path)
+        seed_users()
+        seed_conversation()
+
+    if want_node:
+        try:
+            start_with_node()
+        except Exception:
+            # 失败别留半套进程;日志文件保留,错误信息里已带路径。
+            stop_pidfile(NODE_PIDFILE, "节点")
+            stop_pidfile(ECHO_PIDFILE, "示例 HTTP 服务")
+            raise
     status()
 
 
