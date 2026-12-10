@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -49,20 +50,40 @@ func isAllowedOrigin(origin, selfURL string) bool {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	// method/path 只用于日志:WriteHeader 本身拿不到请求信息,
+	// 而 Hijack 之后这条连接彻底脱离 HTTP 栈,只能靠这里补上下文。
+	method   string
+	path     string
+	hijacked bool
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
+	if s.hijacked {
+		return // 连接已被接管,再往 ResponseWriter 写会把 HTTP 头混进 WS 数据流
+	}
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
 }
 
 // Hijack 让 WebSocket 升级能拿到底层连接(ReverseProxy 靠它接管 101)。
+// 升级成功后代理侧再也观测不到这条连接,所以在这一刻记一行日志;
+// 失败也要留下 err,否则客户端只会看到“连接被重置”而日志全空。
 func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hj, ok := s.ResponseWriter.(http.Hijacker)
 	if !ok {
-		return nil, nil, errors.New("底层连接不支持 Hijack")
+		err := errors.New("底层 ResponseWriter 不支持 Hijack")
+		logLine("WS HIJACK ERR %s %s: %v", s.method, s.path, err)
+		return nil, nil, err
 	}
-	return hj.Hijack()
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		logLine("WS HIJACK ERR %s %s: %v", s.method, s.path, err)
+		return nil, nil, err
+	}
+	s.hijacked = true
+	s.status = http.StatusSwitchingProtocols // 101 是直接写原始字节的,绕过 WriteHeader
+	logLine("WS HIJACK %s %s", s.method, s.path)
+	return conn, brw, nil
 }
 
 // Server 是一个只监听 127.0.0.1 的反代实例。
@@ -178,8 +199,18 @@ func StartWithAddr(addr string, staticFS fs.FS, backend string, caPEM []byte, ex
 			r = r.WithContext(context.WithValue(r.Context(), ctxOriginKey{}, origin))
 		}
 		up := r.Header.Get("Upgrade")
-		rec := &statusRecorder{ResponseWriter: w, status: 200}
+		isWS := strings.EqualFold(up, "websocket")
+		start := time.Now()
+		if isWS {
+			// 升级开始就记:成功升级后这条连接脱离 HTTP 栈,之后只有 Hijack 日志能说明结果。
+			logLine("WS START %s %s upgrade=%q", r.Method, r.URL.Path, up)
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, method: r.Method, path: r.URL.Path}
 		rp.ServeHTTP(rec, r)
+		if isWS {
+			logLine("WS END %s %s hijacked=%t status=%d took=%s",
+				r.Method, r.URL.Path, rec.hijacked, rec.status, time.Since(start).Round(time.Millisecond))
+		}
 		logLine("%s %s upgrade=%q -> %d", r.Method, r.URL.Path, up, rec.status)
 	})
 
@@ -243,6 +274,20 @@ func (s *Server) SetBackend(backend string, caPEM []byte) error {
 		}
 	}
 
+	// 上游一切失败都从这里出去:拨号失败、TLS 校验失败、WS 升级被拒(后端回非 101 /
+	// 协议不匹配 / 不可 Hijack)。只记 method/path/Upgrade/err —— 绝不碰
+	// Authorization / Cookie / X-Imtree-Shell-Token / 请求体。
+	rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		rec, _ := w.(*statusRecorder)
+		hijacked := rec != nil && rec.hijacked
+		logLine("PROXY ERR %s %s upgrade=%q hijacked=%t err=%v",
+			r.Method, r.URL.Path, r.Header.Get("Upgrade"), hijacked, err)
+		if hijacked {
+			return // 连接已被接管:再写 HTTP 响应会污染 WS 数据流
+		}
+		http.Error(w, "bad gateway: 后端不可达或升级被拒", http.StatusBadGateway)
+	}
+
 	// CORS:桌面壳页面来源是 http://wails.localhost,而接口在 127.0.0.1:<port> → 跨域。
 	// Android 同源,这些头不会造成影响。
 	rp.ModifyResponse = func(res *http.Response) error {
@@ -262,14 +307,23 @@ func (s *Server) SetBackend(backend string, caPEM []byte) error {
 	return nil
 }
 
+// logWriter 是诊断日志的出口:nil 表示照旧写用户配置目录下的 proxy.log;
+// 测试注入 bytes.Buffer 之类断言日志内容(改完由 t.Cleanup 恢复 nil)。
+var logWriter io.Writer
+
 // logLine 写诊断日志(桌面壳 GUI 进程的 stdout 抓不到;Android 上文件写不进去就静默跳过)。
 func logLine(format string, args ...any) {
+	msg := time.Now().Format("15:04:05.000 ") + fmt.Sprintf(format, args...) + "\n"
+	if w := logWriter; w != nil {
+		_, _ = io.WriteString(w, msg)
+		return
+	}
 	f, _ := os.OpenFile(logPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if f == nil {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, time.Now().Format("15:04:05.000 ")+format+"\n", args...)
+	_, _ = io.WriteString(f, msg)
 }
 
 // logPath 诊断日志位置(与引擎状态文件同目录)。

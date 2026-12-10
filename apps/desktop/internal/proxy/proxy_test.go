@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"io"
@@ -8,8 +10,60 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+// --- 日志捕获:logLine 支持注入 io.Writer,测试不碰真实 proxy.log ---------------
+
+// safeBuffer 是并发安全的日志接收端:收尾日志由请求 goroutine 在响应之后才写。
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLog 把 logLine 出口改到内存;t.Cleanup 恢复 nil,避免污染后续用例。
+func captureLog(t *testing.T) *safeBuffer {
+	t.Helper()
+	buf := &safeBuffer{}
+	logWriter = buf
+	t.Cleanup(func() { logWriter = nil })
+	return buf
+}
+
+// waitLog 轮询等到某段日志出现(日志可能比响应晚一步落盘)。
+func waitLog(t *testing.T, b *safeBuffer, substr string) string {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur := b.String()
+		if strings.Contains(cur, substr) {
+			return cur
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等不到日志 %q,实际日志:\n%s", substr, cur)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 把 httptest 的自签叶证书当根用(与既有用例一致)。
+func testCACert(srv *httptest.Server) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+}
 
 // 自签 TLS 后端:证明反代能用 pin 的根 CA 连上"OS 不信任"的服务器。
 func TestProxyForwardsWithPinnedCA(t *testing.T) {
@@ -214,5 +268,188 @@ func TestStartWithAddrRejectsNonLoopback(t *testing.T) {
 		if _, err := StartWithAddr(addr, nil, "", nil, nil); err == nil {
 			t.Fatalf("%q 不是回环监听,应被拒绝", addr)
 		}
+	}
+}
+
+// (a) 普通 HTTP:日志要有方法/路径,且绝不能漏出凭据。
+func TestProxyLogsPlainHTTPWithoutSecrets(t *testing.T) {
+	logs := captureLog(t)
+
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+
+	p, err := Start(nil, backend.URL, testCACert(backend))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer p.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, p.URL+"/v1/me", nil)
+	req.Header.Set("Origin", "http://wails.localhost")
+	req.Header.Set("Authorization", "Bearer super-secret-token")
+	req.Header.Set("Cookie", "session=deadbeef")
+	req.Header.Set("X-Imtree-Shell-Token", "shell-secret")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("应 200+ok,实际 %d %q", res.StatusCode, body)
+	}
+
+	out := waitLog(t, logs, "-> 200")
+	if !strings.Contains(out, "GET /v1/me") {
+		t.Fatalf("日志缺方法/路径:\n%s", out)
+	}
+	// 红线:凭据与请求体绝不进日志
+	for _, secret := range []string{"super-secret-token", "deadbeef", "shell-secret"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("日志泄漏了敏感字段 %q:\n%s", secret, out)
+		}
+	}
+}
+
+// (b) WS 升级成功:后端自己 Hijack 回 101,客户端手写升级请求,验证 101 + 双向透传 + 日志。
+func TestProxyWebSocketUpgradeHijack(t *testing.T) {
+	logs := captureLog(t)
+
+	const (
+		pingPayload = "ping!"
+		pongPayload = "pong!"
+	)
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			http.Error(w, "want websocket", http.StatusBadRequest)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("后端 ResponseWriter 不支持 Hijack")
+			return
+		}
+		conn, brw, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("后端 Hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		if _, err := brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+			t.Errorf("后端写 101: %v", err)
+			return
+		}
+		if err := brw.Flush(); err != nil {
+			t.Errorf("后端 flush 101: %v", err)
+			return
+		}
+		buf := make([]byte, len(pingPayload))
+		if _, err := io.ReadFull(brw, buf); err != nil {
+			t.Errorf("后端读 payload: %v", err)
+			return
+		}
+		if string(buf) != pingPayload {
+			t.Errorf("后端收到 %q,期望 %q", buf, pingPayload)
+			return
+		}
+		if _, err := brw.WriteString(pongPayload); err != nil {
+			t.Errorf("后端写 pong: %v", err)
+			return
+		}
+		_ = brw.Flush()
+	}))
+	defer backend.Close()
+
+	p, err := Start(nil, backend.URL, testCACert(backend))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer p.Close()
+
+	addr := strings.TrimPrefix(p.URL, "http://")
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("拨号反代失败: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("设置超时: %v", err)
+	}
+
+	// 手写 WS 升级请求(不引 gorilla,这条路径要覆盖的就是裸 HTTP 升级)
+	reqText := "GET /ws HTTP/1.1\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+		"Sec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := conn.Write([]byte(reqText)); err != nil {
+		t.Fatalf("写升级请求: %v", err)
+	}
+
+	br := bufio.NewReader(conn)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("读升级响应: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("应 101 Switching Protocols,实际 %d", res.StatusCode)
+	}
+	if got := res.Header.Get("Upgrade"); !strings.EqualFold(got, "websocket") {
+		t.Fatalf("101 响应缺 Upgrade: websocket,实际 %q", got)
+	}
+
+	// 双向固定字节:客户端 -> 后端 -> 客户端
+	if _, err := conn.Write([]byte(pingPayload)); err != nil {
+		t.Fatalf("写 payload: %v", err)
+	}
+	got := make([]byte, len(pongPayload))
+	if _, err := io.ReadFull(br, got); err != nil {
+		t.Fatalf("读 pong: %v", err)
+	}
+	if string(got) != pongPayload {
+		t.Fatalf("透传内容不对: %q", got)
+	}
+	_ = conn.Close()
+
+	out := waitLog(t, logs, "-> 101")
+	for _, want := range []string{"WS HIJACK GET /ws", "hijacked=true", "status=101"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("日志缺 %q:\n%s", want, out)
+		}
+	}
+}
+
+// (c) 上游不可达:ErrorHandler 记 PROXY ERR 并回 502(不能 200 也不能挂死)。
+func TestProxyUpstreamUnreachableLogsAnd502(t *testing.T) {
+	logs := captureLog(t)
+
+	p, err := Start(nil, "https://127.0.0.1:1", nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer p.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, p.URL+"/v1/me", nil)
+	req.Header.Set("Origin", "http://wails.localhost")
+	req.Header.Set("Authorization", "Bearer must-not-appear")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("上游不可达应 502,实际 %d", res.StatusCode)
+	}
+
+	out := waitLog(t, logs, "-> 502")
+	if !strings.Contains(out, "PROXY ERR") || !strings.Contains(out, "GET /v1/me") {
+		t.Fatalf("缺 PROXY ERR 或方法/路径:\n%s", out)
+	}
+	if strings.Contains(out, "must-not-appear") {
+		t.Fatalf("日志泄漏了鉴权头内容:\n%s", out)
 	}
 }
