@@ -3,9 +3,27 @@
   import Mark from "./Mark.svelte";
 
   const fromQuery = new URLSearchParams(location.search).get("server");
-  // 壳里没有 ?server=:默认留空让用户填(本地联调一般是 https://127.0.0.1:8443)
+  /** 壳里上次连过的后端(反代端口每次启动都变,存的是真实地址);坏了就当没有。 */
+  function lastServer(): { backend: string; caMode?: "public" | "self"; caPath: string } | null {
+    if (!app.shellMode || fromQuery) return null;
+    try {
+      const raw = localStorage.getItem("imtree.lastServer");
+      if (!raw) return null;
+      const v = JSON.parse(raw) as { backend?: unknown; caMode?: unknown; caPath?: unknown };
+      if (typeof v.backend !== "string" || !v.backend) return null;
+      return {
+        backend: v.backend,
+        caMode: v.caMode === "self" || v.caMode === "public" ? v.caMode : undefined,
+        caPath: typeof v.caPath === "string" ? v.caPath : "",
+      };
+    } catch {
+      return null;
+    }
+  }
+  const stored = lastServer();
+  // 壳里没有 ?server=:预填上次的后端;没有就让用户填(本地联调一般是 https://127.0.0.1:8443)
   let server = $state(
-    app.shellMode ? (fromQuery ?? "") : !fromQuery || fromQuery === "dev" ? "dev" : fromQuery,
+    app.shellMode ? (fromQuery ?? stored?.backend ?? "") : !fromQuery || fromQuery === "dev" ? "dev" : fromQuery,
   );
   let mode = $state<"login" | "register">("login");
   let username = $state("");
@@ -15,11 +33,12 @@
   // TLS 由 Go 用 pin 的根 CA 处理 —— 用户零操作,也不需要装任何证书。
   const shell = shellApp();
   let caMode = $state<"public" | "self">(
-    // Android 壳:自托管服务器多为自签 CA(安装包内置了开发根 CA),默认选自签;
+    // 预填优先;否则 Android 壳:自托管服务器多为自签 CA(安装包内置了开发根 CA),默认选自签;
     // 桌面壳/浏览器维持公网证书优先。
-    (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public",
+    stored?.caMode ??
+      ((globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public"),
   );
-  let caPath = $state("");
+  let caPath = $state(stored?.caPath ?? "");
   let busy = $state(false);
 
   /** 内部错误翻成人话(界面不把技术措辞丢给用户)。 */
@@ -28,10 +47,13 @@
     if (msg.includes("RefreshReplayedError") || msg.includes("refresh 已提交过"))
       return "登录状态需要重建(网络中断过一次)。再登录一次即可。";
     if (msg.includes("ERR_NOT_AUTHENTICATED")) return "用户名或口令不对。";
+    if (msg.includes("ERR_ACCOUNT_DISABLED")) return "账号已被管理员停用,请联系管理员。";
     if (msg.includes("ERR_CONFLICT")) return "这个用户名已经有人用了,换一个。";
     if (msg.includes("ERR_RATE_LIMITED")) return "试得太频繁了,等一分钟再试。";
     if (msg.includes("ERR_BAD_REQUEST") && mode === "register")
-      return "邀请码无效、过期或已用完。找管理员再要一个。";
+      return /口令|密码|password|长度|8\s*位|用户名|username/i.test(msg)
+        ? msg
+        : "邀请码无效、过期或已用完。找管理员再要一个。";
     if (msg.toLowerCase().includes("fetch") || msg.includes("ws "))
       return "连不上服务器。确认地址、端口,以及服务器是否在运行。";
     return msg;
@@ -39,6 +61,11 @@
 
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
+    app.error = null;
+    if (mode === "register" && [...password].length < 8) {
+      app.error = "口令至少需要 8 位字符。";
+      return;
+    }
     if (!server || !username || !password) return;
     if (mode === "register" && !invite) return;
     busy = true;
@@ -59,8 +86,9 @@
       }
       if (mode === "register") await app.register(target, invite, username, password, rawServer);
       else await app.login(target, username, password, rawServer);
-    } catch {
-      /* 错误已写进 app.error */
+    } catch (err) {
+      // 壳的 StartProxy 等非门面错误也要让用户看见;门面已写入的更具体错误不覆盖
+      if (!app.error) app.error = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
     }
@@ -112,7 +140,7 @@
     </label>
     <label class="field">
       <span>口令</span>
-      <input type="password" bind:value={password} autocomplete={mode === "register" ? "new-password" : "current-password"} required />
+      <input type="password" bind:value={password} autocomplete={mode === "register" ? "new-password" : "current-password"} minlength={mode === "register" ? 8 : undefined} required />
     </label>
 
     <div class="login__row">

@@ -45,6 +45,8 @@ export interface UiConv {
   myRole?: "owner" | "admin" | "member";
   /** 被管理员冻结(只读)。 */
   frozen?: boolean;
+  /** 对端已读水位(p2p 才有)。 */
+  peerReadSeq?: number;
   /** 已读水位序号;未读由消息里 seq > readSeq 且非自己的条数算出。 */
   readSeq: number;
   messages: UiMessage[];

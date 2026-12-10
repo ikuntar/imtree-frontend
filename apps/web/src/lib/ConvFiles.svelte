@@ -35,6 +35,7 @@
     const seen = new Set<string>();
     const out: Array<{ att: Att; ts: number; senderId: string }> = [];
     for (const m of [...conv.messages].reverse()) {
+      if (m.tombstone) continue;
       for (const a of m.attachments ?? []) {
         if (seen.has(a.file_id)) continue;
         seen.add(a.file_id);
@@ -61,18 +62,16 @@
     for (const r of shown) {
       const id = r.att.file_id;
       const img = r.att.kind === "image" || Boolean(r.att.mime?.startsWith("image/"));
-      if (img && thumbs[id] === undefined) {
+      if (img && !app.deletedFiles[id] && thumbs[id] === undefined) {
         thumbs[id] = null;
         void blobUrls.thumb(id, 256).then((u) => (thumbs[id] = u));
       }
     }
   });
 
-  /** 谁发的:自己显示"我",别人去掉 u- 前缀(与消息行一致的口径)。 */
+  /** 谁发的:与消息行一致,走 app.displayName(自己显示"我")。 */
   function who(senderId: string): string {
-    const bare = senderId.replace(/^user:/, "");
-    if (bare === app.meId) return "我";
-    return bare.replace(/^u-/, "");
+    return app.displayName(senderId);
   }
 
   /** 时间:今天的只给时分,更早的给日期(不再重复打印两个时间)。 */
@@ -124,7 +123,11 @@
                 {who(r.senderId)} · {when(r.ts)} · {r.att.size ? fileSize(r.att.size) : ""}
               </span>
             </div>
-            <button class="link" type="button" onclick={() => app.saveAttachment(r.att.file_id, r.att.name ?? "file")}>下载</button>
+            {#if app.deletedFiles[r.att.file_id]}
+              <span class="att__gone">文件已删除</span>
+            {:else}
+              <button class="link" type="button" onclick={() => app.saveAttachment(r.att.file_id, r.att.name ?? "file")}>下载</button>
+            {/if}
           </li>
         {/each}
       </ul>

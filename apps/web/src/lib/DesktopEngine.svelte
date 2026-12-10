@@ -8,7 +8,6 @@
    * 交互按 DESIGN §11 的一致性来:一次性明文(口令)、说明破坏性后果(端口占用)、
    * 失败给下一步(证书不对 → 选自签根 CA)。
    */
-  import { onDestroy } from "svelte";
   import { app } from "./state.svelte.ts";
 
   interface ShellStatus {
@@ -47,18 +46,18 @@
 
   /** 真实监听地址来自引擎事件(kind=mapping),状态里的 mappings 只是"请求的端口"。 */
   let localAddrs = $state<Record<string, string>>({});
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let unsub: (() => void) | undefined;
 
-  if (shell) {
+  $effect(() => {
+    const s = shell;
+    if (!s) return;
     const host = location.hostname || "127.0.0.1";
     if (app.engineCloud) cloud = app.engineCloud;
-    else void shell.DefaultCloud(host).then((c) => (cloud = cloud || c));
-    void shell.EngineStatus().then((s) => (status = s));
-    timer = setInterval(() => {
-      void shell.EngineStatus().then((s) => {
-        status = s;
-        if (!s.running) localAddrs = {};
+    else void s.DefaultCloud(host).then((c) => (cloud = cloud || c));
+    void s.EngineStatus().then((st) => (status = st));
+    const timer = setInterval(() => {
+      void s.EngineStatus().then((st) => {
+        status = st;
+        if (!st.running) localAddrs = {};
       });
     }, 2000);
 
@@ -71,12 +70,10 @@
       }
       if (ev.kind === "error" && ev.reason) err = ev.reason;
     });
-    if (typeof off === "function") unsub = off;
-  }
-
-  onDestroy(() => {
-    if (timer) clearInterval(timer);
-    unsub?.();
+    return () => {
+      clearInterval(timer);
+      if (typeof off === "function") off();
+    };
   });
 
   const running = $derived(Boolean(status?.running));
@@ -93,17 +90,42 @@
   async function start(): Promise<void> {
     if (!shell) return;
     err = null;
-    if (!code.trim()) {
-      err = "先填配对口令(在网页「发配对口令」里签发)。";
+    if (!cloud.trim()) {
+      err = "先填云端帧地址(host:8444)。";
       return;
     }
     // 自签路线允许不选文件:壳会退到 %APPDATA%\\imtree\\root_ca.crt(便于预置/自动化)
     // **按需映射**:启动时不预开任何端口,用到哪个服务再点「映射」(见 mapOne)。
+    // 口令可以留空:引擎有 engine.json 持久凭据时能直接续上。
     const mappings: Record<string, string> = {};
     busy = true;
     try {
       status = await shell.StartEngine(cloud.trim(), caMode, caPath, code.trim(), mappings);
       code = ""; // 一次性码:交给引擎后立刻从界面抹掉
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      err = msg.includes("缺少配对口令")
+        ? "首次需要配对口令:点“一键自动配对”,或到网页“发配对口令”后粘贴到这里。"
+        : msg;
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** 一次点完:网页侧签发口令 → 直接交给本机引擎启动(口令不落到输入框)。 */
+  async function autoPair(): Promise<void> {
+    const svc = app.svc;
+    if (!shell || !svc) return;
+    err = null;
+    if (!cloud.trim()) {
+      err = "先填云端帧地址(host:8444)。";
+      return;
+    }
+    busy = true;
+    try {
+      const pair = await svc.issuePairCode(900);
+      status = await shell.StartEngine(cloud.trim(), caMode, caPath, pair.code, {});
+      code = "";
     } catch (e) {
       err = e instanceof Error ? e.message : String(e);
     } finally {
@@ -152,10 +174,13 @@
 
   async function stop(): Promise<void> {
     if (!shell) return;
+    err = null;
     busy = true;
     try {
       await shell.StopEngine();
       status = await shell.EngineStatus();
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
     } finally {
       busy = false;
     }
@@ -211,9 +236,15 @@
         {/if}
       </div>
       <div class="acct__form">
-        <input class="input" bind:value={code} placeholder="配对口令(一次性)" aria-label="配对口令" />
+        <input class="input" bind:value={code} placeholder="配对口令(首次必填;已有本机凭据可留空)" aria-label="配对口令" />
         <button class="btn btn--sm" type="button" disabled={busy} onclick={start}>配对并启动</button>
       </div>
+      {#if !app.demo && app.svc && !running}
+        <div class="acct__form">
+          <button class="btn btn--sm btn--quiet" type="button" disabled={busy} onclick={autoPair}>一键自动配对</button>
+          <span class="frow__sub">网页已登录时直接签发口令交给引擎,无需手抄。</span>
+        </div>
+      {/if}
     {/if}
 
     {#if err}<p class="acct__msg att__gone">{err}</p>{/if}
@@ -241,12 +272,7 @@
                 <button class="link" type="button" disabled={busy} onclick={() => mapOne(s.serviceId)}>映射</button>
               {/if}
             {:else}
-              <input
-                class="input input--port"
-                bind:value={mappingPorts[s.serviceId]}
-                placeholder="端口(空=自动)"
-                aria-label={`${s.name} 的本地端口`}
-              />
+              <span class="frow__sub">启动引擎后可映射</span>
             {/if}
           </div>
         </li>

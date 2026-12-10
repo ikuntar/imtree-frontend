@@ -113,6 +113,9 @@ export interface AdminConvRow {
   member_count: number;
   max_seq: number;
   updated_ts: number;
+  frozen?: boolean;
+  /** 毫秒;0/缺省=未解散。 */
+  dissolved_at?: number;
 }
 
 export interface AdminAuditEntry {

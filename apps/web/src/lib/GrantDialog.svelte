@@ -6,6 +6,7 @@
    *  - 某人:2 小时(服务端强制把 exp 夹到 ≤7200,所以界面上不给自定义时长);
    *  - 某个群:长期有效直到撤销,成员退群即失效(成员资格运行时判定)。
    */
+  import { onDestroy } from "svelte";
   import { app } from "./state.svelte.ts";
 
   let mode = $state<"user" | "conv">("user");
@@ -13,17 +14,32 @@
   let picked = $state<{ id: string; name: string } | null>(null);
   let busy = $state(false);
   let el: HTMLDialogElement | undefined = $state();
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
-    el?.showModal();
+    if (el && !el.open) el.showModal();
+  });
+
+  onDestroy(() => {
+    if (searchTimer) clearTimeout(searchTimer);
   });
 
   const users = $derived(
-    mode === "user" && q.trim().length > 0 ? app.searchResults.filter((u) => u.name.includes(q.trim()) || u.userId.includes(q.trim())) : [],
+    mode === "user" && q.trim().length > 0
+      ? app.searchResults.filter(
+          (u) =>
+            u.userId !== app.meId &&
+            (u.name.includes(q.trim()) || u.userId.includes(q.trim())),
+        )
+      : [],
   );
 
-  async function search(): Promise<void> {
-    if (mode === "user") await app.search(q);
+  function search(): void {
+    if (mode !== "user") return;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      void app.search(q);
+    }, 220);
   }
 
   async function submit(): Promise<void> {
@@ -96,6 +112,10 @@
         {/each}
       </ul>
     {/if}
+  {/if}
+
+  {#if app.error}
+    <p class="dlg__foot" style="color:var(--negative)">{app.error}</p>
   {/if}
 
   <div class="dlg__actions">

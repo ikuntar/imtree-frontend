@@ -13,6 +13,12 @@
 
   const res = $derived(app.convRes);
   const total = $derived(res.services.length + res.shares.length);
+  let confirmUnbind = $state<string | null>(null);
+
+  /** 只有目录属主或管理员能挂/解绑(列表尚未加载时先放行,服务端兜底)。 */
+  function canManage(id: string): boolean {
+    return app.isAdmin || app.shares.length === 0 || app.shares.some((s) => s.id === id && s.reason === "owner");
+  }
 
   $effect(() => {
     if (open && app.activeId && app.convRes.convId !== app.activeId) {
@@ -38,6 +44,7 @@
   <aside class="cfiles" aria-label="会话资源">
     <div class="cfiles__head">
       <strong>资源 · {total}</strong>
+      <button class="link" type="button" style="margin-left:auto" onclick={() => app.activeId && app.loadConvResources(app.activeId)}>刷新</button>
       <button class="dlg__x" type="button" aria-label="关闭" onclick={onclose}>×</button>
     </div>
 
@@ -82,10 +89,17 @@
                   {#if !d.online}· 节点离线{/if}
                 </span>
               </div>
-              {#if d.reason === "bind_conv"}
-                <button class="link" type="button" onclick={() => app.unbindShare(d.id)}>解绑</button>
-              {:else}
-                <button class="link" type="button" onclick={() => app.bindShareToConv(d.id, app.activeId!)}>挂到会话</button>
+              {#if canManage(d.id)}
+                {#if d.reason === "bind_conv"}
+                  {#if confirmUnbind === d.id}
+                    <button class="link link--danger" type="button" onclick={() => { confirmUnbind = null; void app.unbindShare(d.id); }}>确认解绑</button>
+                    <button class="link" type="button" onclick={() => (confirmUnbind = null)}>取消</button>
+                  {:else}
+                    <button class="link" type="button" onclick={() => (confirmUnbind = d.id)}>解绑</button>
+                  {/if}
+                {:else}
+                  <button class="link" type="button" onclick={() => app.bindShareToConv(d.id, app.activeId!)}>挂到会话</button>
+                {/if}
               {/if}
             </li>
           {/each}

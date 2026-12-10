@@ -28,7 +28,7 @@
   });
 
   $effect(() => {
-    el?.showModal();
+    if (el && !el.open) el.showModal();
   });
 
   const left = $derived(app.pair ? Math.max(0, Math.floor((app.pair.expiresAt * 1000 - now) / 1000)) : 0);
@@ -110,7 +110,11 @@
       <button class="btn btn--text" type="button" onclick={close}>关闭</button>
     </div>
     <p class="dlg__foot">
-      二维码要等桌面端(M6)配对时再给:零依赖原则下网页不引 QR 库,现在就复制这串码粘过去。
+      口令只显示这一次:复制后粘贴到桌面端/手机端的“本机引擎”里即可(也可在引擎页直接“一键自动配对”)。
     </p>
+  {/if}
+
+  {#if app.error}
+    <p class="dlg__foot" style="color:var(--negative)">{app.error}</p>
   {/if}
 </dialog>

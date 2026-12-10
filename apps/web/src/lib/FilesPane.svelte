@@ -12,7 +12,9 @@
   let input: HTMLInputElement | undefined = $state();
   let q = $state("");
   /** 两个页签:我的云盘 / 共享目录(共享目录就是内置文件浏览器,不需要挂盘符)。 */
-  let tab = $state<"cloud" | "shared">("cloud");
+  const tab = $derived(app.filesTab);
+  let mountNeedsEngine = $state(false);
+  let confirmDelId = $state<string | null>(null);
   let mountRoot = $state("");
   let mountBusy = $state(false);
   let mountErr = $state<string | null>(null);
@@ -23,13 +25,21 @@
   };
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
 
+  const canBrowseShared = $derived(typeof shell?.StartMount === "function" && typeof shell?.MapService === "function");
+
   /** 打开「共享目录」页签:把所有可见目录聚合到一个本地根(按需映射上游),交给文件浏览器。 */
   async function openShared(): Promise<void> {
-    tab = "shared";
-    if (!shell || mountRoot || mountBusy) return;
-    mountBusy = true;
+    app.filesTab = "shared";
+    if (mountRoot || mountBusy) return;
     mountErr = null;
+    mountNeedsEngine = false;
+    if (!canBrowseShared) {
+      mountErr = "共享目录浏览需要桌面端或手机端(网页不直连局域网资源)。";
+      return;
+    }
+    mountBusy = true;
     try {
+      if (!app.demo && (app.shares.length === 0 || app.services.length === 0)) await app.loadServiceData();
       const specs: Array<{ prefix: string; upstream: string }> = [];
       for (const sh of app.shares) {
         const svc = app.services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
@@ -43,11 +53,33 @@
       }
       mountRoot = await shell.StartMount(specs);
     } catch (e) {
-      mountErr = e instanceof Error ? e.message : String(e);
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/引擎未运行|未启动|not running/i.test(msg)) {
+        mountNeedsEngine = true;
+        mountErr = "本机引擎还没有启动,共享目录需要经引擎转发。";
+      } else {
+        mountErr = msg;
+      }
     } finally {
       mountBusy = false;
     }
   }
+
+  function retryShared(): void {
+    mountErr = null;
+    mountNeedsEngine = false;
+    void openShared();
+  }
+
+  function goEngine(): void {
+    app.servicesTab = "engine";
+    app.screen = "services";
+  }
+
+  // 从别处(如「我的」页回退)把页签切到 shared 时也要自动准备
+  $effect(() => {
+    if (app.filesTab === "shared" && app.screen === "files" && !mountRoot && !mountBusy && !mountErr) void openShared();
+  });
   let kind = $state<"all" | "image" | "file">("all");
 
   /** 搜索 + 类型过滤(云端文件可能很多,列表要能收窄)。 */
@@ -103,17 +135,23 @@
 
 <div class="files">
   <div class="seg files__tabs" role="tablist">
-    <button class="seg__i" class:seg__i--on={tab === "cloud"} type="button" onclick={() => (tab = "cloud")}>我的云盘</button>
-    <button class="seg__i" class:seg__i--on={tab === "shared"} type="button" onclick={openShared}>共享目录</button>
+    <button class="seg__i" class:seg__i--on={tab === "cloud"} type="button" role="tab" aria-selected={tab === "cloud"} onclick={() => (app.filesTab = "cloud")}>我的云盘</button>
+    <button class="seg__i" class:seg__i--on={tab === "shared"} type="button" role="tab" aria-selected={tab === "shared"} onclick={openShared}>共享目录</button>
   </div>
 
   {#if tab === "shared"}
     {#if mountErr}
       <p class="acct__hint">{mountErr}</p>
+      {#if shell && canBrowseShared}
+        <div class="acct__form">
+          {#if mountNeedsEngine}<button class="btn btn--sm" type="button" onclick={goEngine}>前往启动本机引擎</button>{/if}
+          <button class="btn btn--text btn--sm" type="button" onclick={retryShared}>重试</button>
+        </div>
+      {/if}
     {:else if mountBusy || !mountRoot}
       <p class="acct__hint">正在准备共享目录…</p>
     {:else}
-      <FileBrowser root={mountRoot} onclose={() => (tab = "cloud")} />
+      <FileBrowser root={mountRoot} onclose={() => (app.filesTab = "cloud")} />
     {/if}
   {:else}
   <div class="files__bar">
@@ -197,7 +235,12 @@
           </span>
           <div class="frow__act">
             <button class="link" type="button" onclick={() => app.saveAttachment(f.id, f.name)}>下载</button>
-            <button class="link link--danger" type="button" onclick={() => app.removeFile(f.id)}>删除</button>
+            {#if confirmDelId === f.id}
+              <button class="link link--danger" type="button" onclick={() => { confirmDelId = null; void app.removeFile(f.id); }}>确认删除{f.status === "linked" ? "(会话中引用将失效)" : ""}</button>
+              <button class="link" type="button" onclick={() => (confirmDelId = null)}>取消</button>
+            {:else}
+              <button class="link link--danger" type="button" onclick={() => (confirmDelId = f.id)}>删除</button>
+            {/if}
           </div>
         </li>
       {/each}

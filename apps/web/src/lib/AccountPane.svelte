@@ -8,7 +8,6 @@
    *  - 群授权的目标显示**群名**,拿不到就显示 id 尾巴,不显示 `conv:xxx` 原串。
    */
   import { app } from "./state.svelte.ts";
-  import FileBrowser from "./FileBrowser.svelte";
   import { shortTime } from "./format.ts";
 
   let oldPwd = $state("");
@@ -17,6 +16,9 @@
   let pwdMsg = $state<string | null>(null);
   let busy = $state(false);
   let confirmLogout = $state(false);
+  /** 吊销设备 / 撤销授权都要点两次(误点一次不可逆)。 */
+  let confirmDevice = $state<string | null>(null);
+  let confirmGrant = $state<string | null>(null);
   /** 每个目录行选择的"挂到哪个会话"(会话 id)。 */
   let bindTarget = $state<Record<string, string>>({});
   /** 待确认解绑的目录 id(解绑后属主暂时也看不见它,见后端 #17,所以先确认)。 */
@@ -31,6 +33,8 @@
     WebClientReady(): Promise<boolean>;
   };
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
+  /** 只有壳同时提供挂载/聚合接口时才显示盘符控件(旧壳/手机壳没有)。 */
+  const canMountDrive = $derived(typeof shell?.MountDrive === "function" && typeof shell?.StartMount === "function");
   let mountBusy = $state(false);
   /** 选项:是否自动尝试挂盘符(默认试一次,失败不弹 UAC,直接退到内置浏览)。 */
   let autoMount = $state(localStorage.getItem("imtree.automount") !== "0");
@@ -38,9 +42,6 @@
     autoMount = v;
     localStorage.setItem("imtree.automount", v ? "1" : "0");
   }
-  /** 内置浏览(盘符不可用时的兜底):聚合根地址 + 当前路径 + 列表。 */
-  let browseRoot = $state("");
-
 
   /**
    * 把所有可见共享目录聚合到**一个**盘符:每个目录按名字挂到聚合根下,
@@ -51,6 +52,8 @@
     app.error = null;
     mountBusy = true;
     try {
+      // 刚进页面时服务清单可能还没到:先补一次,否则会把"缺 WebDAV 服务"误报给用户
+      if (app.services.length === 0) await app.loadServiceData();
       const specs: Array<{ prefix: string; upstream: string }> = [];
       const missing: string[] = [];
       for (const sh of app.shares) {
@@ -84,9 +87,10 @@
       } else {
         app.notice = "WebClient 未运行(不触发 UAC),改用应用内浏览。";
       }
-      // 浏览统一收在「文件 → 共享目录」,这里只提示并跳过去
+      // 浏览统一收在「文件 → 共享目录」;保留上面已给出的原因,只追加跳转说明
+      app.notice = (app.notice ? app.notice + " " : "") + "已切到“文件 → 共享目录”浏览。";
+      app.filesTab = "shared";
       app.screen = "files";
-      app.notice = "已切到「文件 → 共享目录」浏览。";
     } catch (e) {
       app.error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -123,7 +127,7 @@
     if (p.startsWith("conv:")) return `群「${convName(p)}」`;
     if (p.startsWith("user:")) {
       const id = p.slice(5);
-      return id === app.meId ? "我自己" : id;
+      return id === app.meId ? "我自己" : app.displayName(id);
     }
     return p;
   }
@@ -146,6 +150,10 @@
     pwdMsg = null;
     if (!oldPwd || !newPwd) {
       pwdMsg = "旧口令和新口令都要填。";
+      return;
+    }
+    if ([...newPwd].length < 8) {
+      pwdMsg = "新口令至少需要 8 位字符。";
       return;
     }
     if (newPwd !== confirmPwd) {
@@ -184,8 +192,11 @@
             <div class="frow__act">
               {#if d.current}
                 <span class="frow__sub">当前设备(要下线请用登出)</span>
+              {:else if confirmDevice === d.id}
+                <button class="link link--danger" type="button" onclick={() => { confirmDevice = null; void app.revokeDevice(d.id); }}>确认吊销</button>
+                <button class="link" type="button" onclick={() => (confirmDevice = null)}>取消</button>
               {:else}
-                <button class="link link--danger" type="button" onclick={() => app.revokeDevice(d.id)}>吊销</button>
+                <button class="link link--danger" type="button" onclick={() => (confirmDevice = d.id)}>吊销</button>
               {/if}
             </div>
           </li>
@@ -230,7 +241,12 @@
             </div>
             <div class="frow__act">
               {#if !g.revoked}
-                <button class="link link--danger" type="button" onclick={() => app.revokeGrant(g.id)}>撤销</button>
+                {#if confirmGrant === g.id}
+                  <button class="link link--danger" type="button" onclick={() => { confirmGrant = null; void app.revokeGrant(g.id); }}>确认撤销</button>
+                  <button class="link" type="button" onclick={() => (confirmGrant = null)}>取消</button>
+                {:else}
+                  <button class="link link--danger" type="button" onclick={() => (confirmGrant = g.id)}>撤销</button>
+                {/if}
               {/if}
             </div>
           </li>
@@ -257,19 +273,12 @@
     {/if}
   </section>
 
-  {#if app.notice}
-    <div class="notice">
-      {app.notice}
-      <button class="btn btn--text" type="button" onclick={() => (app.notice = "")}>知道了</button>
-    </div>
-  {/if}
-
   <section class="acct__block">
     <h2>共享目录</h2>
     <p class="acct__hint">
       目录属于属主,不跟着群走:挂到某个会话只是让该会话成员看见;也可以按授权给个人/别的群(多受众)。
     </p>
-    {#if shell && app.shares.length > 0}
+    {#if canMountDrive && app.shares.length > 0}
       <div class="acct__form">
         <button class="btn btn--sm" type="button" disabled={mountBusy} onclick={mountAll}>
           全部挂到 W:
@@ -301,76 +310,40 @@
                 {#if !s.online}· 节点离线,恢复后可用{/if}
               </span>
             </div>
-            <div class="frow__act">
-              {#if s.bindConv}
-                {#if confirmUnbind === s.id}
-                  <button class="link link--danger" type="button" onclick={() => { confirmUnbind = null; void app.unbindShare(s.id); }}>确认解绑</button>
-                  <button class="link" type="button" onclick={() => (confirmUnbind = null)}>算了</button>
+            {#if s.reason === "owner" || app.isAdmin}
+              <div class="frow__act">
+                {#if s.bindConv}
+                  {#if confirmUnbind === s.id}
+                    <button class="link link--danger" type="button" onclick={() => { confirmUnbind = null; void app.unbindShare(s.id); }}>确认解绑</button>
+                    <button class="link" type="button" onclick={() => (confirmUnbind = null)}>算了</button>
+                  {:else}
+                    <button class="link" type="button" onclick={() => (confirmUnbind = s.id)}>解绑</button>
+                  {/if}
                 {:else}
-                  <button class="link" type="button" onclick={() => (confirmUnbind = s.id)}>解绑</button>
+                  <select class="input" style="max-width:150px" aria-label={`把 ${s.name} 挂到会话`} bind:value={bindTarget[s.id]}>
+                    <option value="">挂到会话…</option>
+                    {#each app.convs as c (c.id)}
+                      <option value={c.id}>{c.name}</option>
+                    {/each}
+                  </select>
+                  <button
+                    class="link"
+                    type="button"
+                    disabled={!bindTarget[s.id]}
+                    onclick={() => app.bindShareToConv(s.id, bindTarget[s.id])}>绑定</button>
                 {/if}
-              {:else}
-                <select class="input" style="max-width:150px" aria-label={`把 ${s.name} 挂到会话`} bind:value={bindTarget[s.id]}>
-                  <option value="">挂到会话…</option>
-                  {#each app.convs as c (c.id)}
-                    <option value={c.id}>{c.name}</option>
-                  {/each}
-                </select>
-                <button
-                  class="link"
-                  type="button"
-                  disabled={!bindTarget[s.id]}
-                  onclick={() => app.bindShareToConv(s.id, bindTarget[s.id])}>绑定</button>
-              {/if}
-            </div>
+              </div>
+            {/if}
           </li>
         {/each}
       </ul>
     {/if}
   </section>
 
-  {#if browseRoot}
-    <section class="acct__block">
-      <h2>浏览共享目录(不挂盘符)</h2>
-      <p class="acct__hint">
-        当前:{browsePath}
-        <button class="btn btn--text btn--sm" type="button" onclick={() => {
-          const parts = browsePath.replace(/\/$/, "").split("/").filter(Boolean);
-          parts.pop();
-          void browseTo(parts.length ? "/" + parts.join("/") + "/" : "/");
-        }}>上一级</button>
-        <button class="btn btn--text btn--sm" type="button" onclick={() => { browseRoot = ""; browseEntries = []; }}>关闭</button>
-        {#if browseBusy}· 读取中…{/if}
-      </p>
-      {#if browseEntries.length === 0}
-        <p class="acct__hint">这个目录是空的,或者上游不支持 WebDAV 列目录。</p>
-      {:else}
-        <ul class="flist">
-          {#each browseEntries as e (e.href)}
-            <li class="frow">
-              <div class="frow__ic" aria-hidden="true">{e.dir ? "目" : "文"}</div>
-              <div class="frow__meta">
-                <span class="frow__name">{e.name}</span>
-                <span class="frow__sub">{e.dir ? "目录" : `${e.size} B`}</span>
-              </div>
-              <div class="frow__act">
-                {#if e.dir}
-                  <button class="link" type="button" onclick={() => browseTo(browsePath.replace(/\/$/, "") + "/" + e.name + "/")}>进入</button>
-                {:else}
-                  <a class="link" href={browseRoot + e.href} target="_blank" rel="noreferrer">下载</a>
-                {/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {/if}
-
   <section class="acct__block">
     <h2>登出</h2>
     {#if confirmLogout}
-      <p class="acct__hint">登出后要重新输口令;本地缓存的消息不会删,重登同一账号还在。</p>
+      <p class="acct__hint">登出会清除本机保存的登录凭据与本地缓存(消息、文件缓存);重新登录后会从服务器重新同步。</p>
       <div class="acct__form">
         <button class="btn btn--sm" type="button" onclick={() => { confirmLogout = false; void app.logout(); }}>确认登出</button>
         <button class="btn btn--text btn--sm" type="button" onclick={() => (confirmLogout = false)}>算了</button>

@@ -104,6 +104,9 @@ export function shellApp(): ShellApi | undefined {
 class AppState {
   demo = $state(true);
   screen = $state<Screen>("chats");
+  /** 文件页/服务页的当前页签放在全局状态里:别处可以直接跳到某个页签。 */
+  filesTab = $state<"cloud" | "shared">("cloud");
+  servicesTab = $state<"services" | "grants" | "engine">("services");
   /** 用户登录时填的后端地址推导出的"帧口地址"(host:8444),给桌面壳的引擎做默认值。
    *  壳里界面跑在 wails.localhost 上,直接用 location.hostname 会得到 wails.localhost:8444(连不上)。 */
   engineCloud = $state("");
@@ -216,6 +219,20 @@ class AppState {
 
   get active(): UiConv | undefined {
     return this.convs.find((c) => c.id === this.activeId);
+  }
+
+  /** 发送者/用户的展示名:自己=我,其次用户目录,最后才退回裸 id。 */
+  displayName(senderId: string): string {
+    const bare = (senderId ?? "").replace(/^user:/, "");
+    if (!bare) return "未知用户";
+    if (bare === this.meId || (this.demo && bare === "u-me")) return "我";
+    const hit = this.svc?.userName(bare);
+    if (hit) return hit;
+    if (this.demo) {
+      const demoNames: Record<string, string> = { "u-chen": "陈墨", "u-lin": "林一", "u-bob": "bob", "u-sys": "告警机器人" };
+      if (demoNames[bare]) return demoNames[bare]!;
+    }
+    return bare;
   }
 
   get unreadTotal(): number {
@@ -484,6 +501,9 @@ class AppState {
 
   select(id: string): void {
     this.activeId = id;
+    if (this.convRes.convId && this.convRes.convId !== id) {
+      this.convRes = { convId: "", services: [], shares: [], loading: false };
+    }
     const conv = this.convs.find((c) => c.id === id);
     if (!conv) return;
     const last = conv.messages[conv.messages.length - 1];
@@ -493,7 +513,9 @@ class AppState {
       void this.svc
         .openConv(id)
         .then((msgs) => {
-          conv.messages = msgs.map((m) => toUiMessage(m, this.svc?.self?.userId ?? ""));
+          // 期间列表可能已刷新(conv 对象被换掉):重新按 id 取,别改到旧对象上
+          const cur = this.convs.find((c) => c.id === id);
+          if (cur) cur.messages = msgs.map((m) => toUiMessage(m, this.svc?.self?.userId ?? ""));
         })
         .catch((e: unknown) => {
           this.error = e instanceof Error ? e.message : String(e);
@@ -782,6 +804,8 @@ class AppState {
     try {
       await this.svc.deleteFile(fileId);
       this.cloud = this.cloud.filter((f) => f.id !== fileId);
+      // 会话里引用它的附件立刻显示"文件已删除"
+      this.deletedFiles = { ...this.deletedFiles, [fileId]: true };
     } catch (e) {
       this.error = friendlyFileError(e);
     }
@@ -920,7 +944,8 @@ class AppState {
     if (!this.svc) return;
     try {
       const r = await this.svc.adminKick(u.id);
-      this.error = r.kicked > 0 ? `已断开 ${r.kicked} 个连接(凭证仍有效)` : "这个人当前不在线。";
+      this.error = null;
+      this.notice = r.kicked > 0 ? `已断开 ${r.kicked} 个连接(凭证仍有效)` : "这个人当前不在线。";
     } catch (e) {
       this.error = friendlyAdminError(e);
     }
@@ -972,7 +997,10 @@ class AppState {
     if (!this.svc) return;
     try {
       const r = await this.svc.adminFreezeConv(convId, freeze);
-      if (!r.changed) this.error = freeze ? "本来就是冻结状态。" : "本来就是可写状态。";
+      if (!r.changed) {
+        this.error = null;
+        this.notice = freeze ? "本来就是冻结状态。" : "本来就是可写状态。";
+      }
       await this.loadAdminConvs();
     } catch (e) {
       this.error = friendlyAdminError(e);
@@ -1191,6 +1219,10 @@ class AppState {
     this.cloud = [];
     this.engineCloud = "";
     this.logicalServer = "";
+    this.filesTab = "cloud";
+    this.servicesTab = "services";
+    this.download = null;
+    this.uploading = null;
     this.connection = "relogin";
   }
 
@@ -1352,7 +1384,7 @@ function friendlyAdminError(e: unknown): string {
 
 function friendlyServiceError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
-  if (/ERR_SCOPE_DENIED/.test(msg)) return "没有权限:只有服务的属主能分享它。";
+  if (/ERR_SCOPE_DENIED/.test(msg)) return "没有权限:只有资源属主或管理员能执行此操作。";
   if (/ERR_QUOTA|429/.test(msg)) return "操作太频繁了,稍等一会儿再试。";
   if (/ERR_NOT_FOUND|404/.test(msg)) return "没找到对象(可能已被删除)。";
   if (/ERR_NOT_AUTHENTICATED|401/.test(msg)) return "登录状态失效了,请重新登录。";
@@ -1471,12 +1503,14 @@ function toUiConv(
     unread: number;
     myRole?: "owner" | "admin" | "member";
     frozen?: boolean;
+    peerReadSeq?: number;
     lastMessage?: StoredMessage;
   },
   svc: ChatService | null,
   names: Record<string, string>,
 ): UiConv {
   const last = item.lastMessage;
+  const selfId = (svc?.self?.userId ?? "").replace(/^user:/, "");
   const peer = item.members.find((m) => m !== svc?.self?.userId);
   const title = item.name || (peer ? (names[peer] ?? peer) : item.convId);
   const msgs: UiMessage[] = last
@@ -1485,10 +1519,13 @@ function toUiConv(
           id: `${item.convId}-${last.seq}`,
           seq: last.seq,
           senderId: last.sender_id ?? "",
-          mine: false,
+          mine: Boolean(selfId) && (last.sender_id ?? "").replace(/^user:/, "") === selfId,
           body: last.tombstone ? "这条消息已撤回" : preview(last.body),
           ts: last.msg_ts ?? 0,
           state: "sent",
+          tombstone: Boolean(last.tombstone),
+          kind: last.kind,
+          attachments: attachmentsOf(last),
         },
       ]
     : [];
@@ -1500,6 +1537,7 @@ function toUiConv(
     memberIds: item.members,
     myRole: item.myRole,
     frozen: item.frozen,
+    peerReadSeq: item.peerReadSeq,
     readSeq: Math.max(0, (last?.seq ?? 0) - item.unread),
     messages: msgs,
   };

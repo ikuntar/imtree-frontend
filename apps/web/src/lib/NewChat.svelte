@@ -1,5 +1,6 @@
 <script lang="ts">
   /** 新建:单聊(搜索某人)或群(名字 + 多选成员)。 */
+  import { onDestroy, onMount } from "svelte";
   import Dialog from "./Dialog.svelte";
   import { app } from "./state.svelte.ts";
 
@@ -9,10 +10,22 @@
   let picked = $state<string[]>([]);
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+
+  onMount(() => {
+    app.searchResults = [];
+    app.error = null;
+  });
+
+  onDestroy(() => {
+    if (timer) clearTimeout(timer);
+  });
+
   function oninput(): void {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void app.search(q), 220);
   }
+
+  const people = $derived(app.searchResults.filter((u) => u.userId !== app.meId));
 
   function toggle(id: string): void {
     picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
@@ -20,6 +33,9 @@
 </script>
 
 <Dialog title="新建对话" onclose={() => (app.dialog = null)}>
+  {#if app.error}
+    <p class="hint" style="color:var(--negative)">{app.error}</p>
+  {/if}
   <div class="seg" role="tablist" aria-label="类型">
     <button type="button" role="tab" aria-selected={mode === "p2p"} class:on={mode === "p2p"} onclick={() => (mode = "p2p")}>单聊</button>
     <button type="button" role="tab" aria-selected={mode === "grp"} class:on={mode === "grp"} onclick={() => (mode = "grp")}>群</button>
@@ -39,11 +55,11 @@
 
   {#if app.searching}
     <p class="hint">搜索中…</p>
-  {:else if q && app.searchResults.length === 0}
+  {:else if q && people.length === 0}
     <p class="hint">没有匹配的用户。</p>
   {:else}
     <ul class="people">
-      {#each app.searchResults as u (u.userId)}
+      {#each people as u (u.userId)}
         <li>
           <button type="button" class="person" onclick={() => (mode === "p2p" ? app.startP2P(u.userId) : toggle(u.userId))}>
             <span class="person__name">{u.name}</span>

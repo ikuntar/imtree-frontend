@@ -61,6 +61,34 @@
           {app.screen === "files" ? "文件" : app.screen === "services" ? "服务" : app.screen === "admin" ? "管理台" : "我的"}
         </h1>
       </header>
+      {#if app.connection === "relogin"}
+        <div class="notice notice--warn">登录已失效,消息暂存本地不会丢。</div>
+      {/if}
+      {#if app.error}
+        <div class="notice">
+          {app.error}
+          <button class="btn btn--text" type="button" onclick={() => (app.error = null)}>知道了</button>
+        </div>
+      {/if}
+      {#if app.notice}
+        <div class="notice">
+          {app.notice}
+          <button class="btn btn--text" type="button" onclick={() => (app.notice = "")}>知道了</button>
+        </div>
+      {/if}
+      {#if app.download}
+        <div class="progress progress--inline" role="status">
+          <div class="progress__row">
+            <span class="progress__name">{app.download.name}</span>
+            <span class="progress__pct">
+              {Math.min(100, Math.round((app.download.done / Math.max(1, app.download.total)) * 100))}%
+            </span>
+          </div>
+          <div class="progress__bar">
+            <i style={`width:${Math.min(100, Math.round((app.download.done / Math.max(1, app.download.total)) * 100))}%`}></i>
+          </div>
+        </div>
+      {/if}
       {#if app.screen === "admin"}
         <div class="chat__pane">
           <AdminPane />

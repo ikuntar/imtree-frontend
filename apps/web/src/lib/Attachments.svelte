@@ -8,6 +8,7 @@
    * - `thumb_status != ready` → 缩略图 404 → 显示首字占位(不显示破图);
    *   410 已删/已回收 → 「文件已删除」,不给下载按钮。
    */
+  import { onDestroy } from "svelte";
   import { app } from "./state.svelte.ts";
   import { blobUrls } from "./blobs.ts";
   import { fileSize } from "./format.ts";
@@ -25,6 +26,8 @@
 
   let { items, onsave }: { items: Att[]; onsave: (id: string, name: string) => void } = $props();
 
+  let destroyed = false;
+  onDestroy(() => (destroyed = true));
   const thumbs = $state<Record<string, string | null | undefined>>({});
   /** 大图预览:正在看的那张(1024 档,单独缓存,不进 256 的 LRU)。 */
   let preview = $state<Att | null>(null);
@@ -46,6 +49,7 @@
 
   async function loadThumb(fileId: string): Promise<void> {
     for (let attempt = 0; attempt <= THUMB_RETRY.length; attempt++) {
+      if (destroyed || app.deletedFiles[fileId]) return;
       const url = await blobUrls.thumb(fileId, 256);
       if (url) {
         thumbs[fileId] = url;
@@ -54,6 +58,7 @@
       const wait = THUMB_RETRY[attempt];
       if (wait === undefined) return;
       await new Promise((r) => setTimeout(r, wait));
+      if (destroyed) return;
     }
   }
 
@@ -63,7 +68,9 @@
       return;
     }
     const id = preview.file_id;
-    void blobUrls.thumb(id, 1024).then((u) => (previewUrl = u));
+    void blobUrls.thumb(id, 1024).then((u) => {
+      if (!destroyed && preview?.file_id === id) previewUrl = u;
+    });
   });
 
   function isImage(a: Att): boolean {

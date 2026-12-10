@@ -146,11 +146,18 @@ await page.waitForTimeout(800);
 console.log("    files:", [...files.keys()].join(","));
 check("重命名(MOVE)生效", files.has("a/c.txt") && !files.has("a/b.txt"), [...files.keys()].join(","));
 
-// 删除
+// 删除:筛选框里按 Delete 不得删文件;按钮删除需二次确认
 await page.locator(".fb__row", { hasText: "c.txt" }).first().click();
-await page.locator("button", { hasText: "删除" }).click();
+await page.locator(".fb__filter").focus();
+await page.keyboard.press("Delete");
+await page.waitForTimeout(500);
+check("筛选框内按 Delete 不会删文件", files.has("a/c.txt"));
+await page.locator("button", { hasText: /^删除$/ }).click();
+await page.waitForTimeout(400);
+check("点删除后需二次确认(文件仍在)", files.has("a/c.txt"));
+await page.locator("button", { hasText: "确认删除" }).click();
 await page.waitForTimeout(800);
-check("删除(DELETE)生效", !files.has("a/c.txt"), [...files.keys()].join(","));
+check("确认删除(DELETE)生效", !files.has("a/c.txt"), [...files.keys()].join(","));
 
 await page.screenshot({ path: "workspace/ui-filebrowser.png" });
 const failed = results.filter((r) => !r.ok).length;

@@ -10,7 +10,7 @@
     type="button"
     aria-label="对话"
     aria-current={app.screen === "chats" ? "page" : undefined}
-    title="对话"
+    title={app.unreadTotal > 0 ? `对话(${app.unreadTotal} 条未读)` : "对话"}
     onclick={() => (app.screen = "chats")}
   >
     <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">

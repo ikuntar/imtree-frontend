@@ -179,3 +179,22 @@
 - [x] D-6 `core-ts` 状态机修复：实时 `MSG` 保留 `revCursor`、`touchConv` 不跳推 `cursor`、登录后启动自动重连并清内存明文口令、HTTP 401 续期失败停重放、`logout()` 置 `relogin`、`forceTakeOver` 传 `force=true`、补齐 `loadServiceData` 与 `ensureService` 调用 `blobUrls.use`
 - [x] D-7 修复 Desktop 内置文件浏览器 `StartMount` 缺 `http://` 前缀与 `browse.go` 根路径/`Href` 层级错乱；允许修改 `engine.json` 后免 L1 重启生效；`app.go` 公网/HTTPS 正式证书模式改走系统根证书池
 
+
+## 后续路线与 UI 热点流程整改（2026-12-10）
+
+### Priority 1：UI 与热点操作流程全量审计与整改
+- [x] 全局:非聊天页也能看到错误/提示/下载进度;登录页不吞壳错误、区分口令长度与邀请码错误
+- [x] 会话列表:搜索可用、附件消息预览、自己发的最后一条不再误标为对方
+- [x] 聊天热点:IME 回车不误发、普通成员可见群信息/退群、显示名替代裸 id、管理员撤回 + 二次确认、对端已读
+- [x] 文件:内置浏览器快捷键不误删、根目录禁写、删除二次确认、下载走 fetch、a11y 告警清零;云盘删除确认;共享目录自动取数与引擎引导
+- [x] 引擎/服务:免 L1 重启、一键自动配对、响应式告警清零;授权撤销确认
+- [x] 我的/管理台:口令长度校验、破坏性操作二次确认、冻结/解散状态展示、删除死代码
+
+### Priority 2：真机与生产路径验收
+- [ ] ECS 公网 IP + Let's Encrypt IP 证书(S1)零安装 Web + 自动续期
+- [ ] Windows 真机:命名管道、StartMount 内置浏览 + WebClient `W:`、engine.json 免口令重启、托盘/单实例
+- [ ] Android 真机复测 C-5/D-5:固定回环端口会话保持、文件选择器上传、FileBrowser 下载
+
+### Priority 3：架构清债
+- [ ] 拆分 `apps/web/src/lib/state.svelte.ts`(1500+ 行)为领域 store
+- [ ] 更新 `DESIGN-FRONTEND.md` 中过时的 Android 原生/gomobile 段落

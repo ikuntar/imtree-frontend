@@ -36,6 +36,8 @@
   /** 正在编辑的消息 seq(null=不在编辑)。 */
   let editing = $state<number | null>(null);
   let editText = $state("");
+  /** 撤回两步确认中的消息 seq(null=未进入确认)。 */
+  let confirmRevokeSeq = $state<number | null>(null);
 
   const conv = $derived(app.active);
   const rows = $derived(
@@ -44,6 +46,30 @@
       dayStart: i === 0 || dayLabel(all[i - 1]!.ts) !== dayLabel(m.ts) ? dayLabel(m.ts) : null,
     })),
   );
+
+  /** 文件数:按 file_id 去重,忽略已撤回(tombstone)的消息。 */
+  const fileCount = $derived.by(() => {
+    const c = conv;
+    if (!c) return 0;
+    const seen = new Set<string>();
+    for (const m of c.messages) {
+      if (m.tombstone) continue;
+      for (const a of m.attachments ?? []) seen.add(a.file_id);
+    }
+    return seen.size;
+  });
+
+  let lastActiveId = app.activeId;
+  $effect(() => {
+    const id = app.activeId;
+    if (id === lastActiveId) return;
+    lastActiveId = id;
+    editing = null;
+    confirmRevokeSeq = null;
+    filesOpen = false;
+    resOpen = false;
+    void tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight }));
+  });
 
   $effect(() => {
     const list = rows;
@@ -60,15 +86,22 @@
   }
 
   function onkeydown(e: KeyboardEvent): void {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       submit();
     }
   }
 
-  /** 撤回只在窗口内给入口(服务端限 120 秒;超窗会被拒)。 */
+  /** 撤回:作者 120 秒内;管理员不限作者。tombstone/待发/失败没有可撤的内容。 */
   function canRevoke(m: UiMessage): boolean {
-    return m.mine && !m.tombstone && Date.now() - m.ts < 120_000;
+    if (m.tombstone || m.state === "queued" || m.state === "failed") return false;
+    if (app.isAdmin) return true;
+    return m.mine && Date.now() - m.ts < 120_000;
+  }
+
+  async function confirmRevoke(m: UiMessage): Promise<void> {
+    confirmRevokeSeq = null;
+    await app.revokeMessage(m);
   }
 
   function startEdit(m: UiMessage): void {
@@ -91,6 +124,10 @@
           ? "需要重新登录"
           : "离线 · 自动重连",
   );
+
+  const downloadPct = $derived(
+    app.download ? Math.min(100, Math.round((app.download.done / Math.max(1, app.download.total)) * 100)) : 0,
+  );
 </script>
 
 <header class="chat__head">
@@ -103,16 +140,18 @@
   {#if conv?.kind === "grp"}<span class="chat__meta">{conv.members} 人</span>{/if}
   <div class="chat__right">
     {#if conv}
-      {@const fileCount = conv.messages.reduce((n, m) => n + (m.attachments?.length ?? 0), 0)}
+      {@const resCount = app.convRes.convId === conv.id ? app.convRes.services.length + app.convRes.shares.length : 0}
       <button class="btn btn--quiet btn--sm" type="button" onclick={() => (resOpen = !resOpen)}>
-        资源{(app.convRes.services.length + app.convRes.shares.length) > 0 ? ` ${app.convRes.services.length + app.convRes.shares.length}` : ""}
+        资源{resCount > 0 ? ` ${resCount}` : ""}
       </button>
       <button class="btn btn--quiet btn--sm" type="button" onclick={() => (filesOpen = !filesOpen)}>
         文件{fileCount > 0 ? ` ${fileCount}` : ""}
       </button>
     {/if}
-    {#if conv?.kind === "grp" && conv?.myRole === "owner"}
-      <button class="btn btn--quiet btn--sm" type="button" onclick={() => (app.dialog = "group")}>群管理</button>
+    {#if conv?.kind === "grp"}
+      <button class="btn btn--quiet btn--sm" type="button" onclick={() => (app.dialog = "group")}>
+        {conv.myRole === "owner" || conv.myRole === "admin" ? "群管理" : "群信息"}
+      </button>
     {/if}
     <span class="status" class:status--offline={app.connectionShown === "offline"} class:status--error={app.connectionShown === "relogin"}>
       <span class="status__dot"></span>
@@ -169,12 +208,22 @@
         class:msg--failed={row.m.state === "failed"}
       >
         {#if !row.m.mine && conv.kind === "grp"}
-          <span class="msg__who">{row.m.senderId.replace(/^user:/, "")}</span>
+          <span class="msg__who">{app.displayName(row.m.senderId)}</span>
         {/if}
 
         {#if editing === row.m.seq}
           <div class="msg__edit">
-            <textarea bind:value={editText} rows="2" aria-label="编辑消息"></textarea>
+            <textarea
+              bind:value={editText}
+              rows="2"
+              aria-label="编辑消息"
+              onkeydown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  editing = null;
+                }
+              }}
+            ></textarea>
             <div class="msg__editrow">
               <button class="btn btn--text" type="button" onclick={() => (editing = null)}>取消</button>
               <button class="btn btn--sm" type="button" onclick={() => saveEdit(row.m)}>保存</button>
@@ -198,13 +247,23 @@
               <span>发送失败</span>
               <button class="msg__retry" type="button" onclick={() => app.retryFailed(row.m)}>重试</button>
             {:else}
-              <span>{row.m.state === "read" ? "已读" : "已发"}</span>
+              <span>
+                {row.m.state === "read" ||
+                (conv.kind === "p2p" && conv.peerReadSeq && row.m.seq <= conv.peerReadSeq)
+                  ? "已读"
+                  : "已发"}
+              </span>
             {/if}
-            {#if !row.m.tombstone && editing !== row.m.seq}
-              <button class="msg__act" type="button" onclick={() => startEdit(row.m)}>编辑</button>
-              {#if canRevoke(row.m)}
-                <button class="msg__act" type="button" onclick={() => app.revokeMessage(row.m)}>撤回</button>
-              {/if}
+          {/if}
+          {#if row.m.mine && !row.m.tombstone && row.m.state !== "queued" && row.m.state !== "failed" && editing !== row.m.seq}
+            <button class="msg__act" type="button" onclick={() => startEdit(row.m)}>编辑</button>
+          {/if}
+          {#if canRevoke(row.m)}
+            {#if confirmRevokeSeq === row.m.seq}
+              <button class="msg__act" type="button" onclick={() => void confirmRevoke(row.m)}>确认撤回</button>
+              <button class="msg__act" type="button" onclick={() => (confirmRevokeSeq = null)}>取消</button>
+            {:else}
+              <button class="msg__act" type="button" onclick={() => (confirmRevokeSeq = row.m.seq)}>撤回</button>
             {/if}
           {/if}
         </div>
@@ -234,6 +293,18 @@
     </div>
     <div class="progress__bar">
       <i style={`width:${Math.min(100, Math.round((app.uploading.done / Math.max(1, app.uploading.total)) * 100))}%`}></i>
+    </div>
+  </div>
+{/if}
+
+{#if app.download}
+  <div class="progress progress--inline" role="status">
+    <div class="progress__row">
+      <span class="progress__name">{app.download.name}</span>
+      <span class="progress__pct">下载 {downloadPct}%</span>
+    </div>
+    <div class="progress__bar">
+      <i style={`width:${downloadPct}%`}></i>
     </div>
   </div>
 {/if}

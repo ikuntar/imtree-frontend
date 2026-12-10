@@ -6,6 +6,7 @@
    * 三处护栏必须在前端置灰,不靠服务端 400 兜底:①不能对自己停用/降级;②
    * `meta.admin_count<=1` 时不能动最后一个管理员;③重置口令的明文只显示一次。
    */
+  import { onDestroy } from "svelte";
   import { app } from "./state.svelte.ts";
   import { clockTime, shortTime } from "./format.ts";
 
@@ -18,6 +19,30 @@
   let busy = $state(false);
   let copied = $state<string | null>(null);
   let showCreate = $state(false);
+  /** 破坏性操作两步确认(点第一次变成"确认?",再点才执行)。 */
+  let confirmAct = $state<string | null>(null);
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onDestroy(() => {
+    if (searchTimer) clearTimeout(searchTimer);
+  });
+
+  function onQueryInput(): void {
+    app.adminQuery = query;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      void app.loadAdminUsers();
+    }, 220);
+  }
+
+  function runConfirmed(key: string, fn: () => unknown): void {
+    if (confirmAct !== key) {
+      confirmAct = key;
+      return;
+    }
+    confirmAct = null;
+    void fn();
+  }
 
   const meId = $derived(app.meId);
 
@@ -47,6 +72,10 @@
   }
 
   async function createUser(): Promise<void> {
+    if ([...newPwd].length < 8) {
+      app.error = "初始口令至少需要 8 位字符。";
+      return;
+    }
     busy = true;
     const ok = await app.adminCreateUser(newName.trim(), newPwd, newRole);
     busy = false;
@@ -74,11 +103,11 @@
 </script>
 
 <div class="admin">
-  <div class="seg admin__tabs">
-    <button class="seg__i" class:seg__i--on={tab === "users"} type="button" onclick={() => (tab = "users")}>用户</button>
-    <button class="seg__i" class:seg__i--on={tab === "invites"} type="button" onclick={() => (tab = "invites")}>邀请</button>
-    <button class="seg__i" class:seg__i--on={tab === "convs"} type="button" onclick={() => (tab = "convs")}>会话</button>
-    <button class="seg__i" class:seg__i--on={tab === "audit"} type="button" onclick={() => (tab = "audit")}>审计</button>
+  <div class="seg admin__tabs" role="tablist">
+    <button class="seg__i" class:seg__i--on={tab === "users"} type="button" role="tab" aria-selected={tab === "users"} onclick={() => { tab = "users"; confirmAct = null; }}>用户</button>
+    <button class="seg__i" class:seg__i--on={tab === "invites"} type="button" role="tab" aria-selected={tab === "invites"} onclick={() => { tab = "invites"; confirmAct = null; }}>邀请</button>
+    <button class="seg__i" class:seg__i--on={tab === "convs"} type="button" role="tab" aria-selected={tab === "convs"} onclick={() => { tab = "convs"; confirmAct = null; }}>会话</button>
+    <button class="seg__i" class:seg__i--on={tab === "audit"} type="button" role="tab" aria-selected={tab === "audit"} onclick={() => { tab = "audit"; confirmAct = null; }}>审计</button>
   </div>
 
   {#if tab === "users"}
@@ -88,7 +117,7 @@
         bind:value={query}
         placeholder="按名字前缀搜索"
         aria-label="搜索用户"
-        oninput={() => { app.adminQuery = query; app.loadAdminUsers(); }}
+        oninput={onQueryInput}
       />
       <button class="btn btn--sm" type="button" onclick={() => (showCreate = !showCreate)}>
         {showCreate ? "收起" : "建号"}
@@ -105,7 +134,7 @@
         </div>
         <button class="btn btn--sm" type="button" disabled={busy || !newName.trim() || !newPwd} onclick={createUser}>创建</button>
       </div>
-      <p class="admin__hint">重名会被拒绝(用户名唯一)。口令以 argon2id 存储。</p>
+      <p class="admin__hint">重名会被拒绝(用户名唯一);口令至少 8 位,以 argon2id 存储。</p>
     {/if}
 
     <ul class="flist">
@@ -124,19 +153,23 @@
             </span>
           </div>
           <div class="frow__act">
-            <button class="link" type="button" title={why ?? ""} disabled={Boolean(why) || u.id === meId} onclick={() => app.adminResetUserPassword(u)}>重置口令</button>
-            <button class="link" type="button" title={why ?? ""} disabled={Boolean(why)} onclick={() => app.adminToggleRole(u)}>
-              {u.role === "admin" ? "降为成员" : "设为管理员"}
+            <button class="link" type="button" title={why ?? ""} disabled={Boolean(why) || u.id === meId} onclick={() => runConfirmed(`reset:${u.id}`, () => app.adminResetUserPassword(u))}>
+              {confirmAct === `reset:${u.id}` ? "确认?" : "重置口令"}
             </button>
-            <button class="link" type="button" disabled={u.id === meId} onclick={() => app.adminKickUser(u)}>踢线</button>
+            <button class="link" type="button" title={why ?? ""} disabled={Boolean(why)} onclick={() => runConfirmed(`role:${u.id}`, () => app.adminToggleRole(u))}>
+              {confirmAct === `role:${u.id}` ? "确认?" : u.role === "admin" ? "降为成员" : "设为管理员"}
+            </button>
+            <button class="link" type="button" disabled={u.id === meId} onclick={() => runConfirmed(`kick:${u.id}`, () => app.adminKickUser(u))}>
+              {confirmAct === `kick:${u.id}` ? "确认?" : "踢线"}
+            </button>
             <button
               class="link"
               class:link--danger={!u.disabled}
               type="button"
               title={why ?? ""}
               disabled={Boolean(why) || u.id === meId || busy}
-              onclick={() => app.adminToggleDisabled(u)}
-            >{u.disabled ? "恢复" : "停用"}</button>
+              onclick={() => (u.disabled ? void app.adminToggleDisabled(u) : runConfirmed(`disable:${u.id}`, () => app.adminToggleDisabled(u)))}
+            >{u.disabled ? "恢复" : confirmAct === `disable:${u.id}` ? "确认?" : "停用"}</button>
           </div>
         </li>
       {/each}
@@ -166,7 +199,9 @@
           </div>
           <div class="frow__act">
             {#if inv.status === "pending"}
-              <button class="link link--danger" type="button" onclick={() => app.revokeInvite(inv.id)}>吊销</button>
+              <button class="link link--danger" type="button" onclick={() => runConfirmed(`invite:${inv.id}`, () => app.revokeInvite(inv.id))}>
+                {confirmAct === `invite:${inv.id}` ? "确认?" : "吊销"}
+              </button>
             {:else}
               <span class="frow__sub">不可吊销</span>
             {/if}
@@ -180,20 +215,27 @@
   {:else if tab === "convs"}
     <ul class="flist">
       {#each app.adminConvs as c (c.conv_id)}
-        <li class="frow">
+        <li class="frow" class:frow--dim={Boolean(c.dissolved_at)}>
           <div class="frow__meta">
             <span class="frow__name">
               {c.name || "未命名群"}
               <span class="badge">{c.type === "grp" ? "群" : "单聊"}</span>
+              {#if c.frozen}<span class="badge badge--warn">已冻结</span>{/if}
+              {#if c.dissolved_at}<span class="badge">已解散</span>{/if}
             </span>
             <span class="frow__sub">
               owner {c.owner || "—"} · {c.member_count} 人 · max_seq {c.max_seq} · {shortTime(c.updated_ts)}
             </span>
           </div>
           <div class="frow__act">
-            {#if c.type === "grp"}
-              <button class="link" type="button" onclick={() => app.freezeConv(c.conv_id, true)}>冻结</button>
-              <button class="link" type="button" onclick={() => app.freezeConv(c.conv_id, false)}>解冻</button>
+            {#if c.type === "grp" && !c.dissolved_at}
+              {#if c.frozen}
+                <button class="link" type="button" onclick={() => app.freezeConv(c.conv_id, false)}>解冻</button>
+              {:else}
+                <button class="link" type="button" onclick={() => runConfirmed(`freeze:${c.conv_id}`, () => app.freezeConv(c.conv_id, true))}>
+                  {confirmAct === `freeze:${c.conv_id}` ? "确认?" : "冻结"}
+                </button>
+              {/if}
             {/if}
           </div>
         </li>

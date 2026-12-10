@@ -25,7 +25,7 @@
   });
 
   /** 三段:能用什么(服务)/ 我给出去的(授权)/ 本机数据面(引擎)。 */
-  let tab = $state<"services" | "grants" | "engine">("services");
+  let confirmRevoke = $state<string | null>(null);
 
   function grantTarget(g: { principal: string }): string {
     const [kind, id] = g.principal.split(":");
@@ -34,13 +34,14 @@
       return c ? `群「${c.name}」` : `群 ${id.slice(0, 8)}…`;
     }
     if (kind === "agent") return `agent ${id}`;
+    if (kind === "user") return app.displayName(id);
     return id;
   }
 
-  // 切到「我的分享」时按需拉一次授权(否则要先进过「我的」页才有数据)
+  // 每次进入「我的分享」都重取授权(撤销/新增可能发生在别处,不能只认第一次)
   $effect(() => {
-    if (app.demo || app.screen !== "services" || tab !== "grants") return;
-    if (app.grants.issued.length === 0) void app.loadGrants();
+    if (app.demo || app.screen !== "services" || app.servicesTab !== "grants") return;
+    void app.loadGrants();
   });
 
   function share(s: { serviceId: string; name: string }): void {
@@ -51,12 +52,12 @@
 
 <div class="svcs">
   <div class="seg svcs__tabs" role="tablist">
-    <button class="seg__i" class:seg__i--on={tab === "services"} type="button" onclick={() => (tab = "services")}>可用服务</button>
-    <button class="seg__i" class:seg__i--on={tab === "grants"} type="button" onclick={() => (tab = "grants")}>我的分享</button>
-    <button class="seg__i" class:seg__i--on={tab === "engine"} type="button" onclick={() => (tab = "engine")}>本机引擎</button>
+    <button class="seg__i" class:seg__i--on={app.servicesTab === "services"} type="button" role="tab" aria-selected={app.servicesTab === "services"} onclick={() => (app.servicesTab = "services")}>可用服务</button>
+    <button class="seg__i" class:seg__i--on={app.servicesTab === "grants"} type="button" role="tab" aria-selected={app.servicesTab === "grants"} onclick={() => (app.servicesTab = "grants")}>我的分享</button>
+    <button class="seg__i" class:seg__i--on={app.servicesTab === "engine"} type="button" role="tab" aria-selected={app.servicesTab === "engine"} onclick={() => (app.servicesTab = "engine")}>本机引擎</button>
   </div>
 
-  {#if tab === "services"}
+  {#if app.servicesTab === "services"}
   <p class="svcs__hint">
     服务由桌面端/手机端在你自己的机器上注册;这里只做"谁能用"的控制面,网页不转发流量。
   </p>
@@ -103,7 +104,7 @@
       {/each}
     </ul>
   {/if}
-  {:else if tab === "grants"}
+  {:else if app.servicesTab === "grants"}
     {#if app.grants.issued.length === 0}
       <div class="empty">
         <h2>还没有分享出去的东西</h2>
@@ -112,7 +113,7 @@
     {:else}
       <ul class="flist">
         {#each app.grants.issued as g (g.id)}
-          <li class="frow">
+          <li class="frow" class:frow--dim={g.revoked}>
             <div class="frow__ic" aria-hidden="true">{g.kind === "acl" ? "策" : "授"}</div>
             <div class="frow__meta">
               <span class="frow__name">{g.resource}</span>
@@ -123,7 +124,14 @@
               </span>
             </div>
             <div class="frow__act">
-              <button class="link link--danger" type="button" onclick={() => app.revokeGrant(g.id)}>撤销</button>
+              {#if g.revoked}
+                <span class="frow__sub">已撤销</span>
+              {:else if confirmRevoke === g.id}
+                <button class="link link--danger" type="button" onclick={() => { confirmRevoke = null; app.revokeGrant(g.id); }}>确认撤销</button>
+                <button class="link" type="button" onclick={() => (confirmRevoke = null)}>取消</button>
+              {:else}
+                <button class="link link--danger" type="button" onclick={() => (confirmRevoke = g.id)}>撤销</button>
+              {/if}
             </div>
           </li>
         {/each}

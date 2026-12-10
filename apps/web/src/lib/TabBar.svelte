@@ -18,10 +18,7 @@
     <button
       type="button"
       aria-current={app.screen === item.id ? "page" : undefined}
-      onclick={() => {
-        app.screen = item.id;
-        if (item.id !== "chats") app.activeId = app.activeId;
-      }}
+      onclick={() => (app.screen = item.id)}
     >
       {item.label}{#if item.id === "chats" && app.unreadTotal > 0}<span class="conv__dot"></span>{/if}
     </button>

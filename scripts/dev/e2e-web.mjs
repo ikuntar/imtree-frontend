@@ -165,6 +165,14 @@ try {
   await bob.locator(".msg", { hasText: m1 }).first().waitFor({ timeout: 20000 });
   check("bob 实时收到(WS 推送)", true);
 
+  // 会话列表搜索:过滤后只剩匹配项,清空后恢复
+  const totalConvs = await alice.locator(".conv").count();
+  await alice.locator('input[aria-label="搜索对话"]').fill(`${stamp}-a2b`);
+  const filtered = await alice.locator(".conv").count();
+  check("会话搜索可过滤", filtered >= 1 && filtered <= totalConvs, `${filtered}/${totalConvs}`);
+  await alice.locator('input[aria-label="搜索对话"]').fill("");
+  check("清空搜索后恢复全部", (await alice.locator(".conv").count()) === totalConvs);
+
   const m2 = `${stamp}-b2a`;
   await send(bob, m2);
   await alice.locator(".msg", { hasText: m2 }).first().waitFor({ timeout: 20000 });
@@ -173,6 +181,7 @@ try {
   // ---- M4 服务控制面:发口令出码 + 我的页(设备/授权) ----
   await alice.locator('.rail__item[aria-label="服务"]').click();
   await alice.locator(".svcs").waitFor({ timeout: 15000 });
+  await alice.locator(".svcs__tabs button", { hasText: "本机引擎" }).click();
   await alice.locator("button", { hasText: "发配对口令" }).first().click();
   await alice.locator("dialog[open] button", { hasText: "签发口令" }).click();
   let codeOk = true;
@@ -281,6 +290,7 @@ try {
   });
   const shellPage = await login(ctxD, "alice", "alicepw");
   await shellPage.locator('.rail__item[aria-label="服务"]').click();
+  await shellPage.locator(".svcs__tabs button", { hasText: "本机引擎" }).click();
   await shellPage.locator(".svcs .acct__block").waitFor({ timeout: 15000 });
   check("壳内:服务页出现「本地转发引擎」卡片", await shellPage.locator(".svcs h2", { hasText: "本地转发引擎" }).count() === 1);
   const cloudVal = await shellPage.locator('input[aria-label="云端地址"]').inputValue();
