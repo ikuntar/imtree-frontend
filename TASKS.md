@@ -193,7 +193,9 @@
 ### Priority 2：真机与生产路径验收
 - [ ] ECS 公网 IP + Let's Encrypt IP 证书(S1)零安装 Web + 自动续期
 - [ ] Windows 真机:命名管道、StartMount 内置浏览 + WebClient `W:`、engine.json 免口令重启、托盘/单实例
-- [ ] Android 真机复测 C-5/D-5:固定回环端口会话保持、文件选择器上传、FileBrowser 下载
+- [x] D-5 Android 真机复测(2026-12-11,LG G8/Android 10):固定回环端口 47821 在 force-stop 与整机重启后会话/历史保持;文件选择器上传通过(c3-upload.txt 33B 已落库并发出)
+- [ ] C-5 Android 控制面安全复测:shell token/origin 拒绝路径未单独攻击测试
+- [ ] FileBrowser/附件下载(Android):WebView 无 DownloadListener,Blob `<a download>` 不落盘(2026-12-11 实测无文件、无报错),需补下载通道
 
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)

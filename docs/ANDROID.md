@@ -101,6 +101,26 @@ Playwright 的 `connectOverCDP` 在 Android WebView 上会因 `Browser.setDownlo
 | 「打开」入口 | 拉起系统 Chrome，页面显示上游内容与 `127.0.0.1:38337` |
 | 息屏 30 分钟存活 | 通过（2026-12-01 16:20–16:50）：pid 19335 全程未变，映射监听持续存在，结束时经 adb forward 取上游仍 HTTP 200 |
 
+## 2026-12-11 真机复测(C3)
+
+设备仍是 LG G8(LM-G820,Android 10 / API 29,arm64)。
+
+| 项 | 结果 |
+|---|---|
+| 固定回环端口 47821 | 通过:force-stop 冷启动、整机重启后端口不变 |
+| 会话/历史保持 | 通过:冷启动与重启后均无需重登,会话列表与历史正常 |
+| 文件选择器上传 | 通过:`c3-upload.txt`(33B)选中后上传、落库并发出 |
+| FileBrowser/附件下载 | **失败**:点「下载」无文件落盘、无错误提示 |
+
+- 上传首测失败的原因不在 App:该机开发者选项「不保留活动」(always_finish_activities) 为开启状态,从
+  DocumentsUI 返回时 Activity 被 `always-finish` 销毁重建,WebView 重载导致文件 input 回调丢失并触发
+  重复标签页接管。把该选项关掉并重启后,上传稳定通过。真机测试前应确认此选项为关。
+- 下载失败是产品缺口:下载走 `URL.createObjectURL(blob)` + `<a download>`,WebView 没有
+  `DownloadListener`/保存桥,点击后静默无操作。需要补下载通道(DownloadListener + MediaStore/SAF,
+  或由原生壳接收 blob 落盘),不能只靠网页 a 标签。
+- `targetSdk=34`,但本次只在 API 29 验证;API 33+ 的 `POST_NOTIFICATIONS` 运行时权限、API 34 的
+  FGS `dataSync` 强校验仍未在真机/API 34 环境验证。
+
 ## 已知边界
 
 - 映射端口监听 `127.0.0.1`，Android 没有「按 App 隔离回环」——映射期间同机任何 App 都能连（与后端文档一致，对策=随机端口/用完即关）。
