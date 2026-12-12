@@ -1,10 +1,19 @@
 package com.imtree.app
 
+import android.Manifest
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.text.TextUtils
+import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -13,7 +22,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import android.app.Activity
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 唯一界面:WebView 载入本机 Go 壳提供的同一份 Web 界面(http://127.0.0.1:47821;
@@ -30,14 +43,103 @@ class MainActivity : Activity() {
     /** 网页上传:WebView 把系统选择器的结果回填到这里(同一时刻只有一个在等)。 */
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
-    private class ShellBridge(private val tok: String) {
+    private class ShellBridge(private val ctx: Context, private val tok: String) {
         @JavascriptInterface
         fun token(): String = tok
+
+        // ---- WebView 下载落盘桥 -------------------------------------------------
+        // 网页下载是 Blob URL(<a download>),WebView 没有 DownloadListener 时不会落盘。
+        // JS 分片传 base64,这里流式写入 MediaStore(API 29+)或应用外部 Downloads 目录。
+        private data class SaveSession(val out: OutputStream, val uri: Uri?, val file: File?, val label: String)
+        private val saves = ConcurrentHashMap<String, SaveSession>()
+
+        @JavascriptInterface
+        fun saveStart(name: String, mime: String): String {
+            val safe = safeName(name)
+            val id = UUID.randomUUID().toString()
+            return try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safe)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/imtree")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
+                    val out = ctx.contentResolver.openOutputStream(uri) ?: run {
+                        ctx.contentResolver.delete(uri, null, null)
+                        return ""
+                    }
+                    saves[id] = SaveSession(out, uri, null, "下载/imtree/$safe")
+                } else {
+                    val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir, "imtree")
+                    dir.mkdirs()
+                    val f = File(dir, safe)
+                    saves[id] = SaveSession(FileOutputStream(f), null, f, f.absolutePath)
+                }
+                id
+            } catch (e: Exception) {
+                Log.e("imtree-shell", "saveStart 失败: ${e.message}")
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun saveChunk(id: String, base64: String): Boolean {
+            val s = saves[id] ?: return false
+            return try {
+                s.out.write(Base64.decode(base64, Base64.DEFAULT))
+                true
+            } catch (e: Exception) {
+                Log.e("imtree-shell", "saveChunk 失败: ${e.message}")
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun saveFinish(id: String): String {
+            val s = saves.remove(id) ?: return ""
+            return try {
+                s.out.flush()
+                s.out.close()
+                if (s.uri != null) {
+                    val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    ctx.contentResolver.update(s.uri, values, null, null)
+                }
+                s.label
+            } catch (e: Exception) {
+                Log.e("imtree-shell", "saveFinish 失败: ${e.message}")
+                if (s.uri != null) ctx.contentResolver.delete(s.uri, null, null) else s.file?.delete()
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun saveAbort(id: String) {
+            val s = saves.remove(id) ?: return
+            try {
+                s.out.close()
+            } catch (_: Exception) {
+            }
+            if (s.uri != null) ctx.contentResolver.delete(s.uri, null, null) else s.file?.delete()
+        }
+
+        private fun safeName(name: String): String {
+            val base = File(name).name
+            val clean = base.replace(Regex("[\\/:*?\"<>|\\x00-\\x1f]"), "_").trim()
+            return if (clean.isBlank() || clean == "." || clean == "..") "file" else clean.take(120)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
+        // Android 13+ 前台服务通知需要运行时权限;不请求的话通知栏不显示。
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
+        }
 
         // 先起前台服务(它负责拉起本机壳),再拿地址载入界面。
         startForegroundService(Intent(this, EngineService::class.java))
@@ -135,7 +237,7 @@ class MainActivity : Activity() {
                 shellUri = Uri.parse(url)
                 Log.i("imtree-shell", "界面地址: $url")
                 runOnUiThread {
-                    web.addJavascriptInterface(ShellBridge(tok), "__imtreeBridge")
+                    web.addJavascriptInterface(ShellBridge(applicationContext, tok), "__imtreeBridge")
                     web.loadUrl(url)
                 }
             } catch (e: Exception) {
@@ -191,6 +293,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_FILE_CHOOSER = 1001
+        private const val REQ_NOTIFICATIONS = 1002
 
         /** accept 里只认真正的 MIME(如 image/x);`.png` 这类扩展名不能放进 EXTRA_MIME_TYPES。 */
         private fun isMimeType(s: String): Boolean {

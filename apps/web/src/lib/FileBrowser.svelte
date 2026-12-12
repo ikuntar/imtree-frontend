@@ -7,6 +7,7 @@
    * 数据来自壳的 `GET /__list`(代理 PROPFIND);写操作直接打到聚合根,由它转发给上游 WebDAV。
    */
   import { fileSize } from "./format.ts";
+  import { saveBlobAndroid } from "./android-save.ts";
   import { app } from "./state.svelte.ts";
 
   let { root, onclose }: { root: string; onclose: () => void } = $props();
@@ -141,6 +142,11 @@
         return;
       }
       const blob = await res.blob();
+      const saved = await saveBlobAndroid(blob, en.name);
+      if (saved !== null) {
+        app.notice = `已保存到 ${saved}`;
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

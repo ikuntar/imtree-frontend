@@ -6,6 +6,7 @@
 import type { AppState } from "../state.svelte.ts";
 import { friendlyFileError } from "./errors.ts";
 import { imageMeta } from "./mappers.ts";
+import { saveBlobAndroid } from "../android-save.ts";
 
 export class FilesStore {
   private app: AppState;
@@ -166,6 +167,11 @@ export class FilesStore {
         return;
       }
       const blob = await res.blob();
+      const saved = await saveBlobAndroid(blob, name || "file");
+      if (saved !== null) {
+        this.app.notice = `已保存到 ${saved}`;
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

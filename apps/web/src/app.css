@@ -699,7 +699,8 @@ time,
     display: none;
   }
 
-  .shell[data-view="chat"] .chat {
+  .shell[data-view="chat"] .chat,
+  .shell[data-view="section"] .chat {
     display: flex;
     height: 100%;
     padding-bottom: var(--bottombar-h);
