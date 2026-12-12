@@ -9,10 +9,20 @@
   "use strict";
 
   const SHELL = "/__shell/";
+  const nativeBridge = window.__imtreeBridge;
   const SHELL_TOKEN =
-    window.__imtreeBridge && typeof window.__imtreeBridge.token === "function"
-      ? String(window.__imtreeBridge.token())
+    nativeBridge && typeof nativeBridge.token === "function"
+      ? String(nativeBridge.token())
       : "";
+  // 下载落盘桥:只暴露保存方法,不把 token() 留在全局。
+  if (nativeBridge && typeof nativeBridge.saveStart === "function") {
+    window.__imtreeSave = {
+      saveStart: (name, mime) => nativeBridge.saveStart(name, mime),
+      saveChunk: (id, b64) => nativeBridge.saveChunk(id, b64),
+      saveFinish: (id) => nativeBridge.saveFinish(id),
+      saveAbort: (id) => nativeBridge.saveAbort(id),
+    };
+  }
   try {
     delete window.__imtreeBridge;
   } catch {
@@ -56,7 +66,7 @@
         EngineStatus: () => call("EngineStatus", {}),
         StartEngine: (cloud, caMode, caPath, code, mappings) =>
           call("StartEngine", { cloud, caMode, caPath, code, mappings }),
-        MapService: (serviceId, port) => call("MapService", { serviceId, port }),
+        MapService: (serviceId, port, lan) => call("MapService", { serviceId, port, lan: !!lan }),
         UnmapService: (serviceId) => call("UnmapService", { serviceId }),
         StopEngine: () => call("StopEngine", {}),
         // 映射端口在本机回环:交给 Kotlin 用系统浏览器打开(自定义 scheme 在 WebViewClient 里拦截)。

@@ -263,12 +263,16 @@ func (c *control) register(mux *http.ServeMux) {
 		var a struct {
 			ServiceID string `json:"serviceId"`
 			Port      int    `json:"port"`
+			LAN       bool   `json:"lan"`
 		}
 		if err := decode(r, &a); err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if a.LAN {
+			return c.mgr.MapLAN(a.ServiceID, a.Port)
+		}
 		return c.mgr.Map(a.ServiceID, a.Port)
 	}))
 

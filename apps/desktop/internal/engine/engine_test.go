@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -116,12 +117,16 @@ type fakeMapper struct {
 }
 
 func (f *fakeMapper) Map(serviceID string, port int) (string, error) {
+	return f.MapBind(serviceID, port, "127.0.0.1")
+}
+
+func (f *fakeMapper) MapBind(serviceID string, port int, host string) (string, error) {
 	if serviceID == f.failOn {
 		return "", errors.New("listen tcp 127.0.0.1:port: bind: address already in use")
 	}
-	addr := "127.0.0.1:" + strconv.Itoa(port)
+	addr := host + ":" + strconv.Itoa(port)
 	if port == 0 {
-		addr = "127.0.0.1:41000"
+		addr = host + ":41000"
 	}
 	f.mu.Lock()
 	if f.mapped == nil {
@@ -164,6 +169,25 @@ func TestMapOnDemandAndUnmap(t *testing.T) {
 	}
 	if _, ok := m.Status().Addrs["node:webdav"]; ok {
 		t.Fatal("解映射后状态里仍留有地址")
+	}
+}
+
+func TestMapLAN(t *testing.T) {
+	m := New(nil)
+	fm := &fakeMapper{}
+	m.newRunner = func(cfg Config, emit func(Event)) runner { return fm }
+	if _, err := m.Start(Config{Cloud: "127.0.0.1:8444", L1: "code"}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	addr, err := m.MapLAN("node:webdav", 0)
+	if err != nil {
+		t.Fatalf("MapLAN: %v", err)
+	}
+	if !strings.HasPrefix(addr, "0.0.0.0:") {
+		t.Fatalf("MapLAN 应回 0.0.0.0:<port>,实际 %q", addr)
+	}
+	if got := m.Status().Addrs["node:webdav"]; got != addr {
+		t.Fatalf("状态里没有 LAN 地址: %q", got)
 	}
 }
 

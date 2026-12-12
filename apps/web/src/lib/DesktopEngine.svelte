@@ -22,7 +22,7 @@
   interface ShellApi {
     EngineStatus(): Promise<ShellStatus>;
     StartEngine(cloud: string, caMode: string, caPath: string, code: string, mappings: Record<string, string>): Promise<ShellStatus>;
-    MapService(serviceId: string, port: number): Promise<string>;
+    MapService(serviceId: string, port: number, lan?: boolean): Promise<string>;
     UnmapService(serviceId: string): Promise<void>;
     StopEngine(): Promise<void>;
     PickCAFile(): Promise<string>;
@@ -31,6 +31,14 @@
   }
 
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
+  /** 只有 Android 壳的 MapService 接受第三个参数(桌面 Wails 绑定保持两参)。 */
+  const isAndroid = (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid === true;
+  /** 显式局域网开关:默认关;开启后「映射」监听 0.0.0.0,同网段设备可访问。 */
+  let lanListen = $state(localStorage.getItem("imtree.engine.lan") === "1");
+  function setLan(v: boolean): void {
+    lanListen = v;
+    localStorage.setItem("imtree.engine.lan", v ? "1" : "0");
+  }
 
   let cloud = $state("");
   // Android 壳:自托管服务器多为自签 CA(安装包内置开发根 CA),默认自签;桌面壳维持公网证书优先。
@@ -145,7 +153,7 @@
     }
     busy = true;
     try {
-      const addr = await shell.MapService(sid, port);
+      const addr = await shell.MapService(sid, port, isAndroid && lanListen);
       localAddrs = { ...localAddrs, [sid]: addr };
       status = await shell.EngineStatus();
     } catch (e) {
@@ -249,6 +257,14 @@
 
     {#if err}<p class="acct__msg att__gone">{err}</p>{/if}
 
+    {#if isAndroid && running}
+      <label class="frow__sub" style="display:flex;gap:8px;align-items:center;margin:8px 0">
+        <input type="checkbox" checked={lanListen} onchange={(e) => setLan(e.currentTarget.checked)} aria-label="允许局域网访问映射端口" />
+        允许局域网访问映射端口(0.0.0.0;同网段设备可连,注意服务自身鉴权)
+      </label>
+      <p class="acct__hint">改这个开关后,已映射的服务要先「停止」再「映射」才生效。</p>
+    {/if}
+
     <ul class="flist">
       {#each app.services as s (s.serviceId)}
         <li class="frow">
@@ -259,7 +275,7 @@
           <div class="frow__act">
             {#if running}
               {#if localPortOf(s.serviceId)}
-                <span class="frow__sub">{localAddrOf(s.serviceId)}</span>
+                <span class="frow__sub">{localAddrOf(s.serviceId)?.startsWith("0.0.0.0:") ? `局域网 ${localAddrOf(s.serviceId)}` : localAddrOf(s.serviceId)}</span>
                 <button class="link" type="button" onclick={() => shell!.OpenLocalMapping(localPortOf(s.serviceId)!)}>打开</button>
                 <button class="link" type="button" onclick={() => unmapOne(s.serviceId)}>停止</button>
               {:else}
@@ -279,7 +295,7 @@
       {/each}
     </ul>
     <p class="acct__hint">
-      映射只在本机可用,且按需开端口:启动引擎不占用任何端口,点「映射」才监听;留空由系统分配。
+      映射默认只在本机可用,且按需开端口:启动引擎不占用任何端口,点「映射」才监听;留空由系统分配。Android 打开上面的局域网开关后监听 0.0.0.0,用 http://手机IP:端口 访问。
     </p>
   </section>
 {/if}

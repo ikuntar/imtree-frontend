@@ -190,6 +190,20 @@ func (m *Manager) Stop() {
 // Map 在运行中的引擎上临时开一个本地端口(port=0 由系统分配)。
 // 返回实际监听地址(127.0.0.1:<port>)。端口冲突等错误原样返回,不改已有映射。
 func (m *Manager) Map(serviceID string, port int) (string, error) {
+	return m.mapWith(serviceID, port, "")
+}
+
+// MapLAN 是 Map 的显式局域网版本:监听 0.0.0.0,同网段设备可访问。
+// 只应在用户明确打开「允许局域网访问」后调用;默认路径仍是回环。
+func (m *Manager) MapLAN(serviceID string, port int) (string, error) {
+	return m.mapWith(serviceID, port, imtreeclient.BindLAN)
+}
+
+type bindMapper interface {
+	MapBind(serviceID string, port int, host string) (string, error)
+}
+
+func (m *Manager) mapWith(serviceID string, port int, bind string) (string, error) {
 	if serviceID == "" {
 		return "", errors.New("缺 service_id")
 	}
@@ -203,7 +217,19 @@ func (m *Manager) Map(serviceID string, port int) (string, error) {
 	if !ok {
 		return "", errors.New("当前引擎不支持运行期映射")
 	}
-	addr, err := mp.Map(serviceID, port)
+	var (
+		addr string
+		err  error
+	)
+	if bind == "" {
+		addr, err = mp.Map(serviceID, port)
+	} else {
+		bm, ok := cur.(bindMapper)
+		if !ok {
+			return "", errors.New("当前引擎不支持局域网监听")
+		}
+		addr, err = bm.MapBind(serviceID, port, bind)
+	}
 	if err != nil {
 		return "", err
 	}
