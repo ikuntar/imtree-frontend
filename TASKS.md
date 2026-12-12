@@ -194,8 +194,11 @@
 - [ ] ECS 公网 IP + Let's Encrypt IP 证书(S1)零安装 Web + 自动续期
 - [ ] Windows 真机:命名管道、StartMount 内置浏览 + WebClient `W:`、engine.json 免口令重启、托盘/单实例
 - [x] D-5 Android 真机复测(2026-12-11,LG G8/Android 10):固定回环端口 47821 在 force-stop 与整机重启后会话/历史保持;文件选择器上传通过(c3-upload.txt 33B 已落库并发出)
+- [x] Android 下载落盘(2026-12-12):ShellBridge 分片写 MediaStore `Downloads/imtree`,LG 实测 33B 文件保存并校验一致;FileBrowser 与聊天附件共用
+- [x] Android 映射可选局域网监听(2026-12-12):默认回环;引擎页开关后 0.0.0.0,LG 实测同网段 PROPFIND 207,关闭后端口收回
+- [x] Android 13+ 通知权限 / API 34 FGS 类型(2026-12-12,API34 模拟器):POST_NOTIFICATIONS 弹窗并授权,EngineService foreground type=dataSync 正常
+- [x] 窄屏非聊天页可见性(2026-12-12):修复 `data-view="section"` 下 `.chat` 被隐藏(LG 真机服务页恢复)
 - [ ] C-5 Android 控制面安全复测:shell token/origin 拒绝路径未单独攻击测试
-- [ ] FileBrowser/附件下载(Android):WebView 无 DownloadListener,Blob `<a download>` 不落盘(2026-12-11 实测无文件、无报错),需补下载通道
 
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)

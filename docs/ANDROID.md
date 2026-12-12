@@ -110,7 +110,7 @@ Playwright 的 `connectOverCDP` 在 Android WebView 上会因 `Browser.setDownlo
 | 固定回环端口 47821 | 通过:force-stop 冷启动、整机重启后端口不变 |
 | 会话/历史保持 | 通过:冷启动与重启后均无需重登,会话列表与历史正常 |
 | 文件选择器上传 | 通过:`c3-upload.txt`(33B)选中后上传、落库并发出 |
-| FileBrowser/附件下载 | **失败**:点「下载」无文件落盘、无错误提示 |
+| FileBrowser/附件下载 | 失败(2026-12-12 已补,见下节) |
 
 - 上传首测失败的原因不在 App:该机开发者选项「不保留活动」(always_finish_activities) 为开启状态,从
   DocumentsUI 返回时 Activity 被 `always-finish` 销毁重建,WebView 重载导致文件 input 回调丢失并触发
@@ -121,8 +121,27 @@ Playwright 的 `connectOverCDP` 在 Android WebView 上会因 `Browser.setDownlo
 - `targetSdk=34`,但本次只在 API 29 验证;API 33+ 的 `POST_NOTIFICATIONS` 运行时权限、API 34 的
   FGS `dataSync` 强校验仍未在真机/API 34 环境验证。
 
+## 2026-12-12 补齐与复测
+
+| 项 | 结果 |
+|---|---|
+| 附件/FileBrowser 下载落盘 | 通过:LG G8 上 `c3-upload.txt`(33B)保存到 `/sdcard/Download/imtree/`,内容一致 |
+| 映射可选局域网监听 | 通过:引擎页开启后 `node:webdav → 0.0.0.0:37731`,同网段(WSL)PROPFIND 返回 207;关闭后回到 `127.0.0.1`,原局域网端口拒绝连接 |
+| Android 13+ 通知权限 | 通过(API 34 模拟器):启动弹 `POST_NOTIFICATIONS` 授权,允许后 granted=true |
+| API 34 前台服务类型 | 通过:`EngineService isForeground=true, types=1(dataSync)`,无异常 |
+
+- 下载实现:WebView 仍不能直接用 Blob URL 下载;Android 壳新增 `ShellBridge.saveStart/saveChunk/saveFinish/saveAbort`
+  (`__imtreeSave`,不暴露 token),网页分 512KiB 片经 base64 写入 MediaStore `Downloads/imtree`(API 29+),
+  旧系统退回应用外部 Downloads 目录。`FileBrowser` 与聊天附件下载共用。
+- 局域网监听是显式 opt-in:引擎页复选框默认关,只在 Android 壳出现;开启后新映射监听 `0.0.0.0`,UI 显示
+  「局域网 0.0.0.0:<端口>」并提示用 `http://手机IP:端口` 访问;已有映射需先停止再映射。默认仍是回环。
+- 移动端布局修复:非聊天页(`data-view="section"`)在窄屏下被 `.chat{display:none}` 误隐藏,服务/文件/我的
+  页面只剩底栏;已补 `.shell[data-view="section"] .chat{display:flex}`,LG 真机服务页恢复可见。
+- API 34 验证用的是临时 `linux/amd64` 壳二进制(仅为模拟器测试,不入库、不进发布 APK);正式 APK 仍只带
+  arm64-v8a。Android 14 真机/OEM(小米 HyperOS)后台策略仍未覆盖。
+
 ## 已知边界
 
-- 映射端口监听 `127.0.0.1`，Android 没有「按 App 隔离回环」——映射期间同机任何 App 都能连（与后端文档一致，对策=随机端口/用完即关）。
+- 映射端口默认监听 `127.0.0.1`；显式打开局域网开关后监听 `0.0.0.0`，同网段任何设备都能连（服务自身鉴权负责访问控制，界面必须提示风险）。Android 没有「按 App 隔离回环」——回环映射期间同机任何 App 也能连（对策=随机端口/用完即关）。
 - 内置开发 CA 只应出现在 debug 包；发布包不要带。
 - 尚未做：SAF DocumentsProvider（把共享目录暴露给系统文件选择器）、开机自启、通知栏快捷操作、正式签名与分发。
