@@ -198,8 +198,7 @@
 - [x] Android 映射可选局域网监听(2026-12-12):默认回环;引擎页开关后 0.0.0.0,LG 实测同网段 PROPFIND 207,关闭后端口收回
 - [x] Android 13+ 通知权限 / API 34 FGS 类型(2026-12-12,API34 模拟器):POST_NOTIFICATIONS 弹窗并授权,EngineService foreground type=dataSync 正常
 - [x] 窄屏非聊天页可见性(2026-12-12):修复 `data-view="section"` 下 `.chat` 被隐藏(LG 真机服务页恢复)
-- [x] C-5 Android 控制面安全复测(2026-12-14,API34 模拟器):`/healthz` 200;无壳头/缺 token/错 token 均 **403**;正确 token 200;`Origin: https://evil.example` **403**,同源 `http://127.0.0.1:47821` 200。token 由 `run-as` 读取壳进程环境(仅调试包可做,普通 App 拿不到)
-- [ ] 物理 Android 真机复测:C-5 本轮用 API34 模拟器完成;LG G8 `192.168.0.196:5555` 当前 adb `unauthorized`(需手机端接受 RSA),恢复后补物理机同项
+- [x] C-5 Android 控制面安全复测(2026-12-14,API34 模拟器 + LG G8/Android 10 真机):`/healthz` 200;无壳头/缺 token/错 token 均 **403**;正确 token 200;`Origin: https://evil.example` **403**,同源 `http://127.0.0.1:47821` 200。token 由 `run-as` 读取壳进程环境(仅调试包可做,普通 App 拿不到)
 
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)
