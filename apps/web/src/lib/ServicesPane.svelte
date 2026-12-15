@@ -38,6 +38,16 @@
     return id;
   }
 
+  function protoLabel(proto: string): string {
+    if (proto === "webdav") return "WebDAV";
+    if (proto === "tcp") return "TCP";
+    if (proto === "udp") return "UDP";
+    if (proto === "http") return "HTTP";
+    return proto.toUpperCase() || "服务";
+  }
+
+  const onlineCount = $derived(app.services.filter((s) => s.nodeOnline).length);
+
   // 每次进入「我的分享」都重取授权(撤销/新增可能发生在别处,不能只认第一次)
   $effect(() => {
     if (app.demo || app.screen !== "services" || app.servicesTab !== "grants") return;
@@ -51,16 +61,28 @@
 </script>
 
 <div class="svcs">
+  <div class="svcs__bar">
+    <p class="svcs__hint">服务由你自己的设备注册；这里管理“谁能用”，真正的转发仍由本机引擎完成。</p>
+    {#if !app.demo}
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => { app.clearPairCode(); app.dialog = "pair"; }}>
+        发配对口令
+      </button>
+    {/if}
+  </div>
+
   <div class="seg svcs__tabs" role="tablist">
-    <button class="seg__i" class:seg__i--on={app.servicesTab === "services"} type="button" role="tab" aria-selected={app.servicesTab === "services"} onclick={() => (app.servicesTab = "services")}>可用服务</button>
-    <button class="seg__i" class:seg__i--on={app.servicesTab === "grants"} type="button" role="tab" aria-selected={app.servicesTab === "grants"} onclick={() => (app.servicesTab = "grants")}>我的分享</button>
-    <button class="seg__i" class:seg__i--on={app.servicesTab === "engine"} type="button" role="tab" aria-selected={app.servicesTab === "engine"} onclick={() => (app.servicesTab = "engine")}>本机引擎</button>
+    <button class="seg__i" class:seg__i--on={app.servicesTab === "services"} type="button" role="tab" aria-selected={app.servicesTab === "services"} onclick={() => (app.servicesTab = "services")}>
+      可用服务<span class="seg__count">{app.services.length}</span>
+    </button>
+    <button class="seg__i" class:seg__i--on={app.servicesTab === "grants"} type="button" role="tab" aria-selected={app.servicesTab === "grants"} onclick={() => (app.servicesTab = "grants")}>
+      我分享的<span class="seg__count">{app.grants.issued.length}</span>
+    </button>
+    <button class="seg__i" class:seg__i--on={app.servicesTab === "engine"} type="button" role="tab" aria-selected={app.servicesTab === "engine"} onclick={() => (app.servicesTab = "engine")}>
+      本机引擎
+    </button>
   </div>
 
   {#if app.servicesTab === "services"}
-  <p class="svcs__hint">
-    服务由桌面端/手机端在你自己的机器上注册;这里只做"谁能用"的控制面,网页不转发流量。
-  </p>
   {#if app.demo}
     <div class="empty">
       <h2>演示模式没有真实服务</h2>
@@ -75,33 +97,34 @@
   {:else if app.services.length === 0}
     <div class="empty">
       <h2>还没有可用的服务</h2>
-      <p>服务要由桌面端/节点在你自己的机器上注册;别人分享给你的会直接出现在这里。</p>
+      <p>服务由桌面端/节点注册；别人分享给你的也会出现在这里。</p>
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.loadServices()}>刷新</button>
     </div>
   {:else}
-    <ul class="flist">
+    <p class="svcs__meta">{app.services.length} 个可连接 · {onlineCount} 个在线</p>
+    <ul class="flist svcs__list">
       {#each app.services as s (s.serviceId)}
-        <li class="frow" class:frow--dim={!s.nodeOnline}>
-          <div class="frow__ic" aria-hidden="true">{s.proto === "tcp" ? "T" : s.proto === "webdav" ? "W" : "S"}</div>
+        <li class="frow svcs__row" class:frow--dim={!s.nodeOnline}>
+          <span class="svcs__proto" aria-hidden="true">{protoLabel(s.proto)}</span>
           <div class="frow__meta">
             <span class="frow__name">
               {s.name}
               <span class="badge" class:badge--own={s.source === "owner"}>{SOURCE_LABEL[s.source] ?? s.source}</span>
             </span>
             <span class="frow__sub">
-              {s.nodeId} · {s.proto}
-              {#if !s.nodeOnline}· 节点离线:云端转发暂停{/if}
+              {s.nodeId} · {protoLabel(s.proto)} · {s.nodeOnline ? "在线" : "节点离线,云端转发暂停"}
             </span>
             {#if s.directHint === "lan" && s.lan}
               <span class="frow__sub">
-                局域网地址 {s.lan} · 网页不直连,需桌面端/手机端
+                局域网 {s.lan} · 仅同网段可用,网页不直连
               </span>
             {/if}
           </div>
           <div class="frow__act">
             {#if s.source === "owner"}
               <button class="link" type="button" onclick={() => share(s)}>分享</button>
-            {:else}
-              <span class="frow__sub">来源:{SOURCE_LABEL[s.source] ?? s.source}</span>
+            {:else if !s.nodeOnline}
+              <span class="frow__sub">等待节点</span>
             {/if}
           </div>
         </li>
@@ -109,6 +132,7 @@
     </ul>
   {/if}
   {:else if app.servicesTab === "grants"}
+    <p class="svcs__hint">你签发出去的服务授权；个人授权 2 小时内有效，群授权长期有效，撤销后立即失效。</p>
     {#if app.grants.issued.length === 0}
       <div class="empty">
         <h2>还没有分享出去的东西</h2>
@@ -142,12 +166,6 @@
       </ul>
     {/if}
   {:else}
-    <div class="svcs__bar">
-      <p class="svcs__hint">引擎跑在你自己的机器上,负责真正的转发;网页只下发配对与映射指令。</p>
-      <button class="btn btn--sm" type="button" onclick={() => { app.clearPairCode(); app.dialog = "pair"; }}>
-        发配对口令
-      </button>
-    </div>
     <DesktopEngine />
   {/if}
 </div>

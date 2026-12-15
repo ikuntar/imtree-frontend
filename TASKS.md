@@ -201,6 +201,9 @@
 - [x] C-5 Android 控制面安全复测(2026-12-14,API34 模拟器 + LG G8/Android 10 真机):`/healthz` 200;无壳头/缺 token/错 token 均 **403**;正确 token 200;`Origin: https://evil.example` **403**,同源 `http://127.0.0.1:47821` 200。token 由 `run-as` 读取壳进程环境(仅调试包可做,普通 App 拿不到)
 - [x] 手机/壳端离线演示入口(2026-12-15):`enterDemo/leaveDemo` + `?demo=1`;LG 真机 CDP 验证可进会话演示、切文件页、返回登录;修复登录页 400→390 横向溢出、演示状态文案、管理员 5 项底栏
 - [ ] UI 审计后续(2026-12-15,详见 `docs/UI-AUDIT-2026-12-15.md`):移动触控目标(消息动作 26×16.5、btn 38px 等)、登录证书折叠为高级设置 + 正确单选组、离线演示是否补文件/服务样例、状态契约/矩阵、元数据「待发 1/4」与 12px 字号
+- [x] 服务页层级重做(2026-12-15):顶部发口令、页签计数、协议全称、在线/局域网状态分行;`svcs__bar` 可换行,390px 不横向溢出
+- [x] Android 系统返回黑屏(2026-12-15):WebView 启动占位页 → 壳页历史未清导致返回落回黑屏;`onPageFinished` 首屏后 `clearHistory`,CDP `Page.getNavigationHistory` 只剩 1 条
+- [ ] 扫码临时访问(设计完成,未实现):`docs/QR-TEMPORARY-ACCESS-2026-12-15.md` 给出 login/service 两类一次性 ticket、`/v1/qr/*` 契约、Web 服务 cookie 与 Android 深链边界;P1 先做临时登录,HTTP/WebDAV 服务再做扫码
 
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)

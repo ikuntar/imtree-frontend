@@ -40,6 +40,8 @@ import java.util.concurrent.ConcurrentHashMap
 class MainActivity : Activity() {
     private lateinit var web: WebView
     @Volatile private var shellUri: Uri? = null
+    /** 首屏加载后清掉启动占位页的历史，避免系统返回键退回黑屏。 */
+    @Volatile private var shellHistoryCleared = false
     /** 网页上传:WebView 把系统选择器的结果回填到这里(同一时刻只有一个在等)。 */
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
@@ -187,6 +189,19 @@ class MainActivity : Activity() {
                 }
             }
             webViewClient = object : WebViewClient() {
+                // 启动时先 loadData 显示“正在启动本机壳…”，再 loadUrl 真正的界面。
+                // 这两步会留下一页历史：按系统返回键时 WebView 会退回启动占位页，
+                // 也就是用户看到的黑屏。首屏加载完成后清掉历史，让返回到根页时退出 Activity。
+                override fun onPageFinished(view: WebView, url: String) {
+                    val base = shellUri
+                    if (!shellHistoryCleared && base != null &&
+                        url.startsWith("${base.scheme}://${base.host}:${base.port}")
+                    ) {
+                        shellHistoryCleared = true
+                        view.clearHistory()
+                    }
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val url = request.url
                     // 映射端口交给系统浏览器打开(和桌面壳「打开本地映射」一致):
