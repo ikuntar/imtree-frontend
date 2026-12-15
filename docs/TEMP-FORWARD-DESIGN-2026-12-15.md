@@ -24,7 +24,8 @@
   现有 user 2h / conv 长期规则）。`svc:connect` 不授予转发权。
 - 签发临时分享时校验：服务存在且未软删 + 属主或 `svc:forward` grant。
 - **每次 redeem / 每次开流 / 每次 `/proxy` 请求**都重新校验服务状态和转发权；
-  服务下线、软删、转发权撤销 → 拒绝新请求。
+  服务下线、软删、转发权撤销 → 拒绝新请求。`/proxy` 的逐请求判定走 §6 进程内缓存 +
+  撤销事件失效，不在热路径上查 SQLite，也不允许 TTL 宽限。
 - 迁移：SQLite 不能改 CHECK，新增 schema_migrations v13 重建 `grants` 表，CHECK 加
   `svc:forward`；`store.grantPerms`、`POST /v1/grants` 服务 `perm` 校验同步放开
   （仅资源属主可签发）。
@@ -36,7 +37,8 @@
 | 字段 | 说明 |
 |---|---|
 | id | 应用生成主键 |
-| owner_user_id | 签发者（必须 owner/有 forward 权） |
+| issuer_user_id | 签发者（服务属主，或持有 `svc:forward` 的用户） |
+| service_owner_user_id | 服务属主（管理视图判权用；以服务当前 owner 为准） |
 | service_id | 只绑定一个服务 |
 | ticket_hash | 只存 hash；明文只在创建响应出现一次 |
 | mode | `browser` / `app` / `both`（签发时按 proto 决定） |
@@ -44,10 +46,10 @@
 | expires_at | unix 秒；建议 5/10/15/30 分钟，上限 30 分钟 |
 | max_uses | 默认 1（一次 redeem；浏览器之后靠 cookie，不重复核销） |
 | used_count | 原子递增 |
-| revoked_at / revoked_by | 手动或过期 |
+| revoked_at / revoked_by | 手动或过期；revoked_by 记录 owner/issuer/admin/expired |
 | created_at / last_used_at | 审计/管理 |
 
-索引：`(owner_user_id, expires_at)`、`(service_id, expires_at)`、`ticket_hash UNIQUE`。
+索引：`(issuer_user_id, expires_at)`、`(service_id, expires_at)`、`(forward_grant_id)`、`ticket_hash UNIQUE`。
 
 ### `temp_sessions`（一次 redeem 产生的转发会话）
 
@@ -193,8 +195,21 @@ App 的临时 agent token 由 `auth.IssueAgentToken` 签发，TTL 取
   - `temp_forward_revoke`（属主撤销/接收方停止/GC 过期）
   - 临时流 `STREAM_OPEN` 的 detail 追加 `via=temp_forward, share_id=...`（或独立
     `temp_forward_stream_open`，二者取一但统一过滤）。
-- 属主管理：服务卡「临时分享」显示 active 列表（模式、剩余时间、已用次数），
-  逐条/全部停止；`GET/DELETE /v1/temp-shares...`。
+- **视图隔离（必须按此实现）**：
+  - `GET /v1/temp-shares?view=mine`：只返回 `issuer_user_id = 当前用户` 的记录；每个用户
+    都可用，非属主转发者也只能看到自己发出的，不能看到属主或其他人的。
+  - `GET /v1/temp-shares?view=managed&service_id=...`：仅服务属主可调用，返回该服务
+    全部签发记录（含非属主 issuer），显示 issuer 和状态；非属主调用 403。
+  - 前端：服务卡属主看「服务管理 / 全部临时分享」；非属主只在自己的「我发出的临时分享」
+    看自己记录；两者都显示 issuer/剩余时间/模式/撤销者。
+  - `DELETE /v1/temp-shares/{id}`：仅 **服务属主或该 share 的 issuer** 可撤销；属主可撤销
+    任何人的，非属主只能撤销自己发出的；非属主不能撤销属主或其他人的（403）。
+    撤销审计写 `temp_forward_revoke`，detail 带 `by_role=owner|issuer|admin|system`、
+    `reason`，不写 ticket/token。
+  - 属主始终有最高撤销权；非属主停止自己记录后，属主视图仍能看到该已撤销记录。
+- **签发隔离**：`POST /v1/temp-shares` 记录 issuer 和 `forward_grant_id`；非属主每次
+  redeem/开流都按 `issuer_user_id` 当前持有的 `svc:forward` 判定，不能借别人的 grant
+  或服务属主身份通过；`svc:connect` 仍不算转发权。
 - 接收方：App 仅转发页/浏览器页的「停止转发」只停止自己的 session；属主撤销是
   服务端权威。
 - 活跃流：`streamBinding`/`HTTPProxy` 记录 `share_id`；`DELETE` 或接收方 stop 时
@@ -208,15 +223,43 @@ App 的临时 agent token 由 `auth.IssueAgentToken` 签发，TTL 取
 - **级联撤销闭环**：
   - 服务软删/摘除/节点离线：所有该服务 temp_share revoke，关闭活跃流；redeem/代理
     每次重查服务状态与转发权。
-  - 撤销 `svc:forward` grant：签发者非 owner 时，引用该 grant 的 temp_share 立即失效；
-    temp_share 记录 `forward_grant_id`（owner 为空）并在每次使用重查；活跃 session 同时关闭。
-  - 群解散/退群：现有 conv grant 批量撤销时同步 revoke 依赖该 conv forward 的 share；
-    成员资格变化在每次使用动态判定。
+  - **属主收回某人的 `svc:forward` grant**：同一撤销事务里查出
+    `temp_shares.forward_grant_id = grant_id` 的全部记录（含已 redeem 的 session），
+    逐条 revoke share/session → 调用 `CloseByShare(share_id)` 掐断所有活跃长连接 →
+    清 auth 缓存 → 写 `temp_forward_revoke`。**不能只靠“下次重查转发权”**，否则已建立的
+    长连接/SSE/WebDAV 流会继续传；重查只用于兜底新请求。
+  - 群/会话型 forward grant：解散时所有引用该 grant 的 share 全量级联；成员退群/被踢时
+    只级联 `forward_grant_id=该 grant AND issuer_user_id=该成员` 的 share（其他成员不受
+    影响），并立即 `CloseByShare`；每次新请求再动态校验成员资格。
+  - 撤销 grant 的实现必须接入通用 `Store.RevokeGrant` 钩子/服务层（不能只改 grants 行）；
+    管理员/属主/群解散任何入口撤销 grant 都走同一级联，测试覆盖。
   - 管理员停用用户：该用户作为 owner 的 temp_share 全部 revoke/session 关闭；被停用
     用户作为接收方的 session 也拒绝。
   - 所有级联在同一事务/任务里落 `temp_forward_revoke` 审计；不能只删行或只置 grant。
 
-## 6. 安全清单
+## 6. `/proxy` 每请求鉴权：不走 SQLite
+
+每次 `/proxy` 请求都查 `temp_shares`/`temp_sessions`/`grants` 会与写入争 SQLite 读锁，
+增加尾延迟；改为**进程内授权缓存 + 事件失效**：
+
+- 缓存键：cookie/agent token 的 hash；值：`{share_id, service_id, issuer, expires_at,
+  forward_grant_id}`，不含明文 token；`RWMutex` 保护，读路径 O(1)。`/proxy` 命中缓存
+  不查数据库；未命中（首次/重启/刚失效）才做一次只读查询并回填。
+- 撤销/级联统一走失效函数：`RevokeTempShare` 删除该 share 的全部缓存并 `CloseByShare`；
+  `RevokeGrant` 级联删除引用该 grant 的 share 缓存并逐个 `CloseByShare`；服务摘除、
+  用户停用、群成员变化同样调用；过期由定时器在内存中判断并淘汰。缓存条目带到期时间，
+  命中时先判到期，绝不返回宽限期。
+- 撤销路径是单进程内同步失效：当前 `imtreed` 单进程部署下，撤销后新请求立即 403、
+  已开流立即关闭，无“等 TTL 才失效”的窗口。若未来多实例，必须改用共享失效（如
+  版本号/消息总线）或每请求查共享状态；**不能让每个实例各自缓存且假设能即时失效**。
+- 服务在线状态/引擎注册表本来就在内存，放同一套变更事件里；不要把 `/proxy` 做成
+  每请求一次服务表 + 会话表 + grant 表三次查询。
+- 缓存未命中时只允许单次读取 + 回填，不递归查询；失败按拒绝处理（fail closed）；
+  `/proxy` 对同一 session 的并发首请求合并回填，避免缓存击穿。
+- 测试：在 1.6GB SQLite 上跑 `/proxy` 高频请求，证明请求路径无 `SELECT`；
+  撤销后 100ms 内新请求 403、活跃流被关闭；进程重启后从 DB 恢复仍正确。
+
+## 7. 安全清单
 
 - ticket 256bit 随机、只存 hash、一次性、短 TTL；inspect 不消费；redeem 原子核销。
 - 不在 QR/URL query 放 ticket（fragment 除外）；不把 ticket/agent token 写日志/审计。
@@ -231,17 +274,19 @@ App 的临时 agent token 由 `auth.IssueAgentToken` 签发，TTL 取
 - 所有临时转发独立于普通 grant；服务/转发权/账号状态变化即时拒绝。
 - 仍不做 E2EE：临时 HTTP/WebDAV 代理处明文可见；文档与 UI 必须写明。
 
-## 7. 实施顺序（每步独立可验）
+## 8. 实施顺序（每步独立可验）
 
 1. **DB/权限**：schema_migrations v13 重建 grants（svc:forward）+ temp_shares/temp_sessions
    v14；`svc:forward` 校验/API/单测；agent scope 不变。
-2. **后端签发/管理**：`POST/GET/DELETE /v1/temp-shares`、inspect、redeem；临时
-   agent token + `TempForwardAuthorizer`（不写 grants）；审计；GC；测试。
+2. **后端签发/管理**：`POST/GET/DELETE /v1/temp-shares`（mine/managed 视图隔离）、
+   inspect、redeem；临时 agent token + `TempForwardAuthorizer`（不写 grants）；
+   `/proxy` 授权缓存 + 失效钩子；审计；GC；测试。
 3. **浏览器路径**：`/s` 落地页、cookie、`/proxy` 临时分支、路径隔离测试；HTTP/WebDAV 真链。
 4. **前端**：服务卡「临时分享」QR/倒计时/复制链接、临时转发管理列表、我的页汇总；
    QR 编码器可以加小依赖或自写（D7 放宽）。
 5. **Android 仅转发模式**：`imtree://share` intent、`AgentToken` 登录入口、ForwardOnly UI、
    本地映射/代理、停止/过期；普通聊天库不触碰。
-6. **撤销收口**：活跃流登记/关闭、stop 端点、过期 GC、审计过滤、管理员查询。
+6. **撤销收口**：活跃流登记/`CloseByShare`、撤销 `svc:forward` 的 grant→share 级联、
+   服务/群/用户停用级联、stop 端点、过期 GC、审计过滤、管理员查询。
 
 当前状态：设计已确认，**尚未实现**；先按 1→6 逐阶段验证 + commit，不跳过权限/撤销。

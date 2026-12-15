@@ -33,6 +33,16 @@
   });
 
   let scroller: HTMLDivElement | undefined = $state();
+  /** 粘贴/拖入文本时，某些输入法/WebView 会紧跟着补发 Enter；短时间内不把该 Enter 当发送。 */
+  let ignoreEnterUntil = 0;
+  function onBeforeInput(e: InputEvent): void {
+    if (e.inputType === "insertFromPaste" || e.inputType === "insertFromDrop") {
+      ignoreEnterUntil = performance.now() + 250;
+    }
+  }
+  function onPaste(): void {
+    ignoreEnterUntil = performance.now() + 250;
+  }
   /** 正在编辑的消息 seq(null=不在编辑)。 */
   let editing = $state<number | null>(null);
   let editText = $state("");
@@ -87,6 +97,8 @@
 
   function onkeydown(e: KeyboardEvent): void {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (performance.now() < ignoreEnterUntil) return;
       e.preventDefault();
       submit();
     }
@@ -324,6 +336,8 @@
   <textarea
     bind:value={draft}
     {onkeydown}
+    onbeforeinput={onBeforeInput}
+    onpaste={onPaste}
     rows="1"
     placeholder={coarse ? "发消息" : "发消息,Enter 发送,Shift+Enter 换行"}
     aria-label="消息输入框"
