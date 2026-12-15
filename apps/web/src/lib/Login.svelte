@@ -153,7 +153,7 @@
     </div>
 
     <div class="login__row">
-      <button class="btn btn--text" type="button" onclick={() => { location.href = "?"; }}>先用离线演示</button>
+      <button class="btn btn--text" type="button" onclick={() => app.enterDemo()}>查看离线演示</button>
     </div>
 
     {#if app.error}

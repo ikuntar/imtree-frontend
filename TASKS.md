@@ -199,6 +199,8 @@
 - [x] Android 13+ 通知权限 / API 34 FGS 类型(2026-12-12,API34 模拟器):POST_NOTIFICATIONS 弹窗并授权,EngineService foreground type=dataSync 正常
 - [x] 窄屏非聊天页可见性(2026-12-12):修复 `data-view="section"` 下 `.chat` 被隐藏(LG 真机服务页恢复)
 - [x] C-5 Android 控制面安全复测(2026-12-14,API34 模拟器 + LG G8/Android 10 真机):`/healthz` 200;无壳头/缺 token/错 token 均 **403**;正确 token 200;`Origin: https://evil.example` **403**,同源 `http://127.0.0.1:47821` 200。token 由 `run-as` 读取壳进程环境(仅调试包可做,普通 App 拿不到)
+- [x] 手机/壳端离线演示入口(2026-12-15):`enterDemo/leaveDemo` + `?demo=1`;LG 真机 CDP 验证可进会话演示、切文件页、返回登录;修复登录页 400→390 横向溢出、演示状态文案、管理员 5 项底栏
+- [ ] UI 审计后续(2026-12-15,详见 `docs/UI-AUDIT-2026-12-15.md`):移动触控目标(消息动作 26×16.5、btn 38px 等)、登录证书折叠为高级设置 + 正确单选组、离线演示是否补文件/服务样例、状态契约/矩阵、元数据「待发 1/4」与 12px 字号
 
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)

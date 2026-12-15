@@ -651,9 +651,15 @@ time,
 
 .login__row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   margin-top: 18px;
+}
+
+.login__row > .frow__sub {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .login__err {
@@ -713,8 +719,7 @@ time,
   .tabbar {
     position: fixed;
     inset: auto 0 0 0;
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    display: flex;
     height: var(--bottombar-h);
     background: var(--surface);
     border-top: 1px solid var(--border);
@@ -722,6 +727,8 @@ time,
   }
 
   .tabbar button {
+    flex: 1 1 0;
+    min-width: 0;
     border: 0;
     background: transparent;
     display: grid;

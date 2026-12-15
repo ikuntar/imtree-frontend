@@ -116,13 +116,15 @@
   }
 
   const connectionLabel = $derived(
-    app.connectionShown === "online"
-      ? "在线"
-      : app.connectionShown === "connecting"
-        ? "连接中"
-        : app.connectionShown === "relogin"
-          ? "需要重新登录"
-          : "离线 · 自动重连",
+    app.demo
+      ? "离线演示"
+      : app.connectionShown === "online"
+        ? "在线"
+        : app.connectionShown === "connecting"
+          ? "连接中"
+          : app.connectionShown === "relogin"
+            ? "需要重新登录"
+            : "离线 · 自动重连",
   );
 
   const downloadPct = $derived(

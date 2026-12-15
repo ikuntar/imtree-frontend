@@ -62,13 +62,19 @@ export class SessionStore {
 
   // ---------------------------------------------------------------- 模式装配
 
-  /** 启动:默认 demo;带 `?server=` 则连真链;桌面壳里没有 query → 直接给登录页(让用户填服务器)。 */
+  /** 启动:默认 demo;带 `?server=` 则连真链;桌面/手机壳里没有 query → 登录页(让用户填服务器)。
+   *  `?demo=1` 强制演示(壳里也能看),登录页的“查看离线演示”走 enterDemo()。 */
   async boot(forceLeader = false): Promise<void> {
     const params = new URLSearchParams(location.search);
     const server = params.get("server");
+    const wantDemo = params.get("demo") === "1";
     // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
     const inShell = Boolean(shellApp());
     this.shellMode = inShell;
+    if (wantDemo) {
+      this.enterDemo();
+      return;
+    }
     if (!server && inShell) {
       this.demo = false;
       // 上次登录过的后端:壳里本地反代端口每次启动都变,所以把真实地址记在 localStorage,
@@ -93,14 +99,39 @@ export class SessionStore {
     }
     this.demo = !server;
     if (!server) {
-      this.app.convs = demoConvs();
-      this.connection = "offline"; // demo 里刻意显示"离线",让投递账本与状态条可见
-      const first = this.app.convs[0]?.id;
-      if (first) this.app.select(first);
+      this.enterDemo();
       return;
     }
     if (!(await this.claimLeadership(forceLeader))) return;
     await this.connectReal(server);
+  }
+
+  /** 进入离线演示:不连后端、不写真实账号库;壳里也允许。 */
+  enterDemo(): void {
+    this.demo = true;
+    this.screen = "chats";
+    this.connection = "offline";
+    this.offlineAt = null;
+    this.error = null;
+    this.role = "member";
+    this.form();
+  }
+
+  /** 从离线演示返回登录页(壳里可重新填服务器)。 */
+  leaveDemo(): void {
+    this.demo = false;
+    this.connection = "relogin";
+    this.offlineAt = null;
+    this.error = null;
+    this.app.convs = [];
+    this.app.activeId = "";
+    this.screen = "chats";
+  }
+
+  private form(): void {
+    this.app.convs = demoConvs();
+    const first = this.app.convs[0]?.id;
+    if (first) this.app.select(first);
   }
 
   /**

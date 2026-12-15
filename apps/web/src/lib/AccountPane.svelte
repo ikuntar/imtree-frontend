@@ -171,6 +171,13 @@
 </script>
 
 <div class="acct">
+  {#if app.demo}
+    <section class="acct__block">
+      <h2>离线演示</h2>
+      <p class="acct__hint">当前是内置示例数据，不会连接服务器或发送消息。</p>
+      <button class="btn btn--sm btn--text" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
+    </section>
+  {/if}
   <section class="acct__block">
     <h2>设备</h2>
     {#if app.devices.length === 0}

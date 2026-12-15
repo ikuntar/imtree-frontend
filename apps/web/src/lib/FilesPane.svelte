@@ -190,7 +190,11 @@
   {#if app.demo}
     <div class="empty">
       <h2>演示模式没有真实文件</h2>
-      <p>用 <code>?server=dev</code> 连上本机后端,这里会列出你云盘里的文件。</p>
+      {#if app.shellMode}
+        <p>这是离线演示，不会读取真实云盘；返回登录并连接服务器后才有文件。</p>
+      {:else}
+        <p>用 <code>?server=dev</code> 连上本机后端,这里会列出你云盘里的文件。</p>
+      {/if}
     </div>
   {:else if app.cloudLoading && app.cloud.length === 0}
     <div class="empty"><h2>正在取文件列表…</h2></div>

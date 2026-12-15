@@ -78,6 +78,8 @@ export class AppState {
   get connectionShown() { return this.session.connectionShown; }
   get needLogin() { return this.session.needLogin; }
   boot(forceLeader = false) : Promise<void> { return this.session.boot(forceLeader); }
+  enterDemo() : void { return this.session.enterDemo(); }
+  leaveDemo() : void { return this.session.leaveDemo(); }
   claimLeadership(force = false) : Promise<boolean> { return this.session.claimLeadership(force); }
   forceTakeOver() : Promise<void> { return this.session.forceTakeOver(); }
   register(

@@ -64,7 +64,11 @@
   {#if app.demo}
     <div class="empty">
       <h2>演示模式没有真实服务</h2>
-      <p>用 <code>?server=dev</code> 连上本机后端后,这里会列出你能用的服务。</p>
+      {#if app.shellMode}
+        <p>这是离线演示，不会连接节点；返回登录并连接服务器后才有服务。</p>
+      {:else}
+        <p>用 <code>?server=dev</code> 连上本机后端后,这里会列出你能用的服务。</p>
+      {/if}
     </div>
   {:else if app.servicesLoading && app.services.length === 0}
     <div class="empty"><h2>正在取服务清单…</h2></div>
