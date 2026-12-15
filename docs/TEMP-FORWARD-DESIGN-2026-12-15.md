@@ -40,6 +40,7 @@
 | service_id | 只绑定一个服务 |
 | ticket_hash | 只存 hash；明文只在创建响应出现一次 |
 | mode | `browser` / `app` / `both`（签发时按 proto 决定） |
+| forward_grant_id | 非属主签发时引用的 `svc:forward` grant id；属主为空 |
 | expires_at | unix 秒；建议 5/10/15/30 分钟，上限 30 分钟 |
 | max_uses | 默认 1（一次 redeem；浏览器之后靠 cookie，不重复核销） |
 | used_count | 原子递增 |
@@ -60,11 +61,12 @@
 | expires_at / revoked_at | 独立短时；≤ share.expires_at |
 | created_at / last_seen_at | 管理/审计 |
 
-App 的 agent token 由 `auth.IssueAgentToken` 签发，TTL 取
-`min(share 剩余, 10 分钟, 1h 上限)`，scope 只用 `svc:connect`；同时写一条
-`grants(principal="agent:<agent_id>", resource="svc:<service_id>", perm="svc:connect",
-exp=share.expires_at, issued_by=owner, kind="token")`。不创建用户、不写 devices、
-不写普通账号的聊天库。
+App 的临时 agent token 由 `auth.IssueAgentToken` 签发，TTL 取
+`min(share 剩余, 10 分钟, 1h 上限)`，scope 只用 `svc:connect`；**不写 grants 表**。
+`temp_sessions(agent_id)` 是唯一授权记录；服务端 `canConnect` 先查临时授权器
+（`TempForwardAuthorizer`：principal=`agent:<agent_id>` 时按 session/share 校验
+未撤销、未过期、服务匹配、转发权仍在），命中才放行，否则才回落到原 grants 逻辑。
+`/v1/*` 继续拒绝 agent；不创建用户、不写 devices、不写普通账号聊天库。
 
 ## 3. API 契约（控制面）
 
@@ -100,8 +102,8 @@ exp=share.expires_at, issued_by=owner, kind="token")`。不创建用户、不写
 
 ### `DELETE /v1/temp-shares/{id}`（需 L2，签发者）
 
-原子 revoke share + 所有 session + 对应 agent grant；同时关闭该 share 的活跃流/
-代理请求（见 §5）。重复撤销 200 幂等。
+原子 revoke share + 所有 session；同时关闭该 share 的活跃流/
+代理请求（见 §5）。重复撤销 200 幂等。**不读写 grants 表**（访客不进入 grants）。
 
 ### `POST /v1/temp-shares/inspect`（无需登录，严格限速）
 
@@ -125,7 +127,7 @@ exp=share.expires_at, issued_by=owner, kind="token")`。不创建用户、不写
   `Set-Cookie: imtree_temp=<opaque>; Path=/proxy/<service_id>/; HttpOnly; Secure;
   SameSite=Strict; Max-Age=<剩余>`，返回 `{redirect:"/proxy/<service_id>/"}`；
   **body 不返回 token**。
-- `client=app`：创建 `temp_sessions(kind=app_agent)` + agent grant + 签发 agent token；
+- `client=app`：创建 `temp_sessions(kind=app_agent)` + 签发 agent token（不写 grants）；
   返回 `{token, service_id, proto, expires_at, server}`（token 只在这一次响应出现）。
 - 不在 URL/日志中记录 ticket；响应 `Cache-Control: no-store`。
 
@@ -146,11 +148,17 @@ exp=share.expires_at, issued_by=owner, kind="token")`。不创建用户、不写
 ### `/proxy/*` 的临时代理分支
 
 - 现有 Bearer L2 路径保持不变。
-- 新增 cookie 分支：无 `Authorization` 时读取 `imtree_temp` cookie，按 hash 查
-  `temp_sessions`，校验 kind=browser_cookie、未撤销、未过期、share 有效、服务可连接；
-  只允许 `session.service_id == path` 的 `<service_id>`。
-- 用该 session 关联的 agent 主体/临时授权走与 STREAM_OPEN 相同的 `canConnect`；
-  `/proxy` 的响应不得暴露 session/token。
+- 新增 cookie 分支：无 `Authorization` 时按 **每个 share/session 唯一 cookie 名**
+  （`__Secure-imtree-temp-<share_id>`）读取 cookie，按 hash 查 `temp_sessions`；
+  **不能把所有服务共用一个 `imtree_temp` 名**（多 share/多服务会产生 Cookie 碰撞，
+  服务端取到错误 session）。校验 kind=browser_cookie、未撤销、未过期、share 有效、
+  服务匹配、转发权仍在；只允许 `session.service_id == path` 的 `<service_id>`。
+- 路径必须是规范形式：`/proxy/<service_id>/...` 中 `<service_id>` 只允许
+  `[A-Za-z0-9][A-Za-z0-9:._-]*`（禁止 `/`、`..`、`%2f/%5c`）；`rest` 禁止 `.`/`..`、
+  `//`、反斜杠、编码分隔符和 NUL；解码后必须等于 `path.Clean` 的规范路径，否则 400/404，
+  **不静默 clean 后放行**，防止 `/proxy/<svc>/../other` 或编码 `/` 逃出服务根路径。
+- 用该 session 关联的临时 agent 主体走 `TempForwardAuthorizer`（不是 grants 表）
+  再走与 STREAM_OPEN 相同的连接判定；`/proxy` 的响应不得暴露 session/token。
 - 仅 `proto=http` 可走；其他协议回 404/426，不泄露服务存在性。
 - 代理请求和流绑定记录 `share_id`，供撤销时关闭。
 
@@ -190,18 +198,35 @@ exp=share.expires_at, issued_by=owner, kind="token")`。不创建用户、不写
 - 接收方：App 仅转发页/浏览器页的「停止转发」只停止自己的 session；属主撤销是
   服务端权威。
 - 活跃流：`streamBinding`/`HTTPProxy` 记录 `share_id`；`DELETE` 或接收方 stop 时
-  关闭所有关联连接；agent JWT 自包含不能单靠撤 grant 断已开流，必须做这步。
-- 过期 GC：定时把过期 share/session revoke、清 agent grant；审计 `temp_forward_revoke`
-  reason=`expired`。
+  关闭所有关联连接；agent JWT 自包含不能单靠撤授权断已开流，必须做这步。
+- 过期 GC：定时把过期 share/session revoke，删 session；审计 `temp_forward_revoke`
+  reason=`expired`；不操作 grants。
+- **`svc:forward` 管理视图**：`GET /v1/grants` 的 `issued`/`grants` 要包含
+  `svc:forward` 行（可按 perm 过滤），`GET /v1/services` 给属主标 `can_forward`；
+  前端「我分享的」区分「普通连接授权」与「转发授权」，临时分享列表单独一栏；
+  管理端审计只看 `temp_forward_*`，不把访客写进 grants 表。
+- **级联撤销闭环**：
+  - 服务软删/摘除/节点离线：所有该服务 temp_share revoke，关闭活跃流；redeem/代理
+    每次重查服务状态与转发权。
+  - 撤销 `svc:forward` grant：签发者非 owner 时，引用该 grant 的 temp_share 立即失效；
+    temp_share 记录 `forward_grant_id`（owner 为空）并在每次使用重查；活跃 session 同时关闭。
+  - 群解散/退群：现有 conv grant 批量撤销时同步 revoke 依赖该 conv forward 的 share；
+    成员资格变化在每次使用动态判定。
+  - 管理员停用用户：该用户作为 owner 的 temp_share 全部 revoke/session 关闭；被停用
+    用户作为接收方的 session 也拒绝。
+  - 所有级联在同一事务/任务里落 `temp_forward_revoke` 审计；不能只删行或只置 grant。
 
 ## 6. 安全清单
 
 - ticket 256bit 随机、只存 hash、一次性、短 TTL；inspect 不消费；redeem 原子核销。
 - 不在 QR/URL query 放 ticket（fragment 除外）；不把 ticket/agent token 写日志/审计。
-- 临时 token 只 scope `svc:connect` + 单服务 grant；`/v1/*` 拒绝 agent；不能读聊天/文件/
-  管理；不创建用户/邀请码/长期 refresh。
-- 浏览器 cookie：HttpOnly + Secure + SameSite=Strict + Path=/proxy/<service_id>/；
-  同一个浏览器不能借它访问 `/v1` 或其他服务。
+- 临时 token 只 scope `svc:connect` + `temp_sessions` 单服务授权（不写 grants）；`/v1/*`
+  拒绝 agent；不能读聊天/文件/管理；不创建用户/邀请码/长期 refresh。
+- 浏览器 cookie：**每个 share/session 唯一名**（`__Secure-imtree-temp-<share_id>`）+
+  HttpOnly + Secure + SameSite=Strict + Path=/proxy/<service_id>/；服务端只按 cookie
+  值查 session，不靠 cookie 名/Path 推断服务；不能访问 `/v1` 或其他服务。
+- `/proxy` 路径必须严格规范化：service_id 白名单、禁止 `/..`/编码分隔符/反斜杠/`//`；
+  解码后与 `path.Clean` 不一致即拒，禁止静默 clean 放行（根路径逃逸/跨服务绕过）。
 - 落地页无第三方脚本、无自动跳转循环；`Referrer-Policy: no-referrer`。
 - 所有临时转发独立于普通 grant；服务/转发权/账号状态变化即时拒绝。
 - 仍不做 E2EE：临时 HTTP/WebDAV 代理处明文可见；文档与 UI 必须写明。
@@ -210,8 +235,8 @@ exp=share.expires_at, issued_by=owner, kind="token")`。不创建用户、不写
 
 1. **DB/权限**：schema_migrations v13 重建 grants（svc:forward）+ temp_shares/temp_sessions
    v14；`svc:forward` 校验/API/单测；agent scope 不变。
-2. **后端签发/管理**：`POST/GET/DELETE /v1/temp-shares`、inspect、redeem；agent grant/token；
-   审计；GC；测试。
+2. **后端签发/管理**：`POST/GET/DELETE /v1/temp-shares`、inspect、redeem；临时
+   agent token + `TempForwardAuthorizer`（不写 grants）；审计；GC；测试。
 3. **浏览器路径**：`/s` 落地页、cookie、`/proxy` 临时分支、路径隔离测试；HTTP/WebDAV 真链。
 4. **前端**：服务卡「临时分享」QR/倒计时/复制链接、临时转发管理列表、我的页汇总；
    QR 编码器可以加小依赖或自写（D7 放宽）。
