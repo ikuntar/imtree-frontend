@@ -3,6 +3,13 @@
 状态：设计稿，后端 ticket/QR 端点尚未实现；本轮只改了服务页 UI 和 Android 返回黑屏。
 协议 v1 冻结；下面新增的 HTTP 端点属于控制面扩展，不改帧格式。
 
+## 0. 方向约定（先纠正）
+
+**二维码展示在要登录/要打开服务的网页或桌面端，手机 App 扫。**
+不让电脑用摄像头扫手机，也不把用户名、口令或 refresh token 放进二维码。
+二维码里只有高熵、短时、一次性的 request id/ticket。上一条把 A/B 写成通用
+“设备”没说方向，容易被读成电脑扫手机，这里固定为“电脑显示、手机扫”。
+
 ## 1. 服务页为什么现在不清晰
 
 当前 `ServicesPane` 把三种东西塞在同一视觉层：
@@ -40,40 +47,43 @@
 场景：设备 A 已登录（桌面 Web/Android），设备 B 只是临时用浏览器，不想在 B 上
 输入长口令。A 生成一次性二维码，B 扫一下获得**短时、可撤销**的会话。
 
-### 流程
+### 流程（桌面网页登录，手机 App 扫）
 
-1. A（已有 L2）打开「临时登录」→ `POST /v1/qr/tickets`
-   `{kind:"login", ttl_secs:90, session_ttl_secs:7200, device_name:"B 浏览器"}`
-   → `{ticket:"...", expires_at:"...", qr_url:"https://host/qr#<ticket>"}`
-2. A 显示二维码 + 90 秒倒计时。二维码只放 **fragment**（`#ticket`），浏览器不会把
-   fragment 发给服务器/日志；页面 JS 读取后 POST 兑换。
-3. B 扫码打开 `https://host/qr#<ticket>`。页面 `POST /v1/qr/redeem`
-   `{ticket, device_id, device_name}`：
-   - 服务端原子地把 ticket 从 `pending` 置为 `consumed`（affected=0 即失败）；
-   - 校验未过期、未撤销；
-   - 给 B 签发一对新的 L2 凭证（独立 `device_id`，出现在 A 的设备列表里）；
-   - 按 `session_ttl_secs` 限制这次登录的 refresh 生命周期（或到期自动吊销）；
-   - 返回 `{access_token, refresh_token, expires_at, user}`。
-4. B 把凭证存入本机（IndexedDB/凭据库），进入正常 Web 界面；A 看到「B 浏览器」
-   设备，可随时吊销。B 自己也有正常登出。
-5. ticket 过期/已用/撤销 → 统一 `ERR_QR_INVALID`（不泄露“过期还是不存在”）。
+1. **桌面浏览器**（未登录）打开登录页，点「用手机扫码登录」：
+   `POST /v1/qr/login/start`（无需登录）
+   `{device_name:"Chrome · Windows", ua}` → `{request_id, expires_at, qr_url:"https://host/qr#<request_id>"}`
+2. 桌面显示二维码 + 90 秒倒计时；二维码里**只有** `#request_id`，没有用户名/口令。
+3. **手机 App**（已登录）扫码，App 通过深链拿到 request_id，调用
+   `GET /v1/qr/login/{request_id}` 看到「允许这台浏览器登录？」以及桌面 UA/IP；
+   用户点「允许」→ `POST /v1/qr/login/{request_id}/approve`（带手机自己的 L2）。
+4. 服务端原子地把 request 从 `pending` 置为 `approved`（affected=0 即失败），
+   记下批准用户/设备/时间；桌面通过 `GET /v1/qr/login/{request_id}/status` 轮询到 approved。
+5. 桌面用自己的 request_id 兑换 `POST /v1/qr/login/{request_id}/redeem`：
+   - 原子置 `consumed`；
+   - 给桌面签发一对新的 L2 凭证（独立 `device_id`，出现在手机/账号的设备列表里）；
+   - 按 `session_ttl_secs` 限制这次登录的 refresh 生命周期（默认 2 小时）；
+   - 桌面存凭证，进入正常 Web 界面。
+6. request 过期/已用/撤销 → 统一 `ERR_QR_INVALID`；手机可随时在设备列表吊销桌面。
+7. 如果只是「已登录桌面给另一台手机开临时网页会话」，仍由桌面显示二维码、
+   手机扫；这是同一 ticket 模型的另一种用途，不是电脑扫手机。
 
 ### 为什么不用现有 L1 码
 
 L1 是帧面设备绑定码：首用要求 `proof={pubkey,sig}`（DPoP 式 Ed25519），浏览器没有
 稳定的设备密钥，直接复用会把"设备绑定"语义搞乱。QR 登录用独立的一次性 HTTP
-ticket，不碰 L1/L2 协议。
+request，不碰 L1/L2 协议。
 
 ### 不能做什么
 
 - 不在二维码里放用户名/口令/refresh token——二维码会被截图、拍照、转发；
-- 不把 A 的长期 refresh 复制给 B；
-- 不做“扫码即永久登录”；默认登录 ticket 只换 2 小时会话，设备列表可撤销；
+- 不让桌面浏览器用摄像头扫手机（方向固定为电脑显示、手机扫）；
+- 不把长期 refresh 复制给临时浏览器；默认登录 request 只换 2 小时会话；
 - 不把 QR 端点放在无 TLS 的公网地址上。
 
 ## 3. 扫码临时使用某个服务
 
-用户想“临时用一下服务”，要分协议，不能假装网页什么都能连。
+用户想“临时用一下服务”，要分协议，不能假装网页什么都能连。方向仍是
+**桌面/网页服务页显示二维码，手机 App 扫**；服务页不会要求电脑摄像头扫手机。
 
 ### HTTP / WebDAV 服务（可以扫码进浏览器）
 
