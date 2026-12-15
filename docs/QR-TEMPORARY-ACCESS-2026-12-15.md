@@ -10,6 +10,40 @@
 二维码里只有高熵、短时、一次性的 request id/ticket。上一条把 A/B 写成通用
 “设备”没说方向，容易被读成电脑扫手机，这里固定为“电脑显示、手机扫”。
 
+## 0.1 审查发现（实现前必须先修正的点）
+
+这份设计整体可行，但直接照抄会踩下面几处，默认修正如下：
+
+1. **“有 App 就用 App”不能靠网页检测**：网页无法可靠知道 App 是否安装。
+   修正：扫码落地页提供 `imtree://share?server=...&ticket=...` 深链 + 浏览器路径；
+   移动端先尝试深链，失败/用户拒绝再走浏览器；不支持资源类型时只展示 App 链接。
+   App 深链必须带 **server 地址**（ticket 本身不包含云端 host）和 CA 信任方式。
+2. **`svc:forward` 目前不存在**：`grants` 的 DDL CHECK、`grantPerms`、agent scope 白名单
+   都只有 `svc:connect`；不改 schema 就无法“只转发拥有转发权的资源”。
+   修正：新增迁移重建 `grants` 的 CHECK 加 `svc:forward`，`POST /v1/grants` 允许
+   属主签发 `svc:forward`；临时转发校验必须用 `svc:forward`，不能用 `svc:connect` 代替。
+3. **访客不能拿完整 L2**：临时转发 token 必须限定 `service_id` + `svc:connect`。
+   复用现有 agent 凭证：为 `agent:<share-id>` 写一条限时 grant，再 `IssueAgentToken`
+   （TTL≤1h，实际≤10 分钟）；不要把 owner 的 L2/refresh 给访客。
+   `/proxy` 的 verifier 需同时接受 `VerifyAgentToken`，但只允许 `/proxy/<该服务>/`；
+   `/v1/*` 继续拒绝 agent。
+4. **浏览器 cookie 与协议范围**：`/proxy` 现在只收 Bearer；某些服务 `proto=ws`/`tcp`/`udp`
+   不能被浏览器当页面打开。修正：只有 `proto=http`（WebDAV/HTTP）走浏览器 cookie；
+   `ws` 不在浏览器路径承诺；`tcp/udp/ssh` 只给 App 深链。落地页先用 ticket 查元数据
+   （不消费），用户选路径时再 redeem；ticket 只在 redeem 时原子核销一次，避免“先试
+   App 失败导致浏览器/App 二选一不可用”。
+5. **撤销要能停活跃会话**：agent token 是自包含 JWT，撤 grant 只能阻止新 `STREAM_OPEN`；
+   已在跑的 HTTP 请求/流不会自动断。修正：临时转发打开的流在绑定表记录 `share_id`，
+   `DELETE /v1/temp-shares/{id}` 撤销时同时关闭该 share 的活跃流/代理请求；否则 UI
+   “停止转发”只是名义上的。若实现成本超预算，至少给所有 guest 流加 10 分钟硬超时并
+   在 UI 明确写出。
+6. **手动管理边界**：属主看/撤销自己签发的临时转发；接收方只能停止本地转发，不能
+   撤销别人的 ticket；管理员审计只读；所有 `temp_forward_*` 审计包含 share id/service，
+   不写 ticket 明文。
+
+> 结论：设计方向没有问题，但第 1–4 点必须先落实到 schema/鉴权/落地页契约，再写代码；
+> 否则会出现“扫码只有 App 能开、`svc:forward` 无法校验、访客拿过高权限、撤销不生效”。
+
 ## 1. 服务页为什么现在不清晰
 
 当前 `ServicesPane` 把三种东西塞在同一视觉层：
