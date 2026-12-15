@@ -1,0 +1,222 @@
+# 临时服务转发实现方案（2026-12-15）
+
+范围：手机/网页上已登录的用户，把自己有**转发权**的一个服务临时分享给他人。
+临时**登录**二维码另见 `QR-TEMPORARY-ACCESS-2026-12-15.md` §2，不复用这里的服务 ticket。
+
+## 0. 拍板原则
+
+1. 二维码/链接就是**服务器地址**：`https://<server>/s#<ticket>`（ticket 在 fragment，
+   不进访问日志）。
+2. 落地页不自动探测 App：固定有「在 imtree 中打开」；浏览器能承载时再显示
+   「在浏览器打开」；不能承载只给 App 链接。
+3. **浏览器不是转发引擎**：只有 `proto=http`（HTTP/WebDAV）走浏览器；TCP/UDP/SSH/WS
+   只走 App。
+4. 访客只拿**限定一个服务、短时、可撤销**的凭证，不拿 owner 的 L2 access/refresh。
+5. 所有临时转发独立记录、独立审计、可手动停止；不混进普通 grant/share 生命周期。
+6. 方向固定：**手机显示二维码，对方手机扫**；不需要电脑摄像头扫手机。
+
+## 1. 权限：`svc:forward`
+
+现有 `grants` 只有 `svc:connect`；临时转发需要单独权限，避免“能连接=能转发”。
+
+- 资源属主天然拥有 `svc:forward`。
+- 非属主必须有显式 `svc:forward` grant（`user:<id>` 或 `conv:<id>` 动态成员；TTL 沿用
+  现有 user 2h / conv 长期规则）。`svc:connect` 不授予转发权。
+- 签发临时分享时校验：服务存在且未软删 + 属主或 `svc:forward` grant。
+- **每次 redeem / 每次开流 / 每次 `/proxy` 请求**都重新校验服务状态和转发权；
+  服务下线、软删、转发权撤销 → 拒绝新请求。
+- 迁移：SQLite 不能改 CHECK，新增 schema_migrations v13 重建 `grants` 表，CHECK 加
+  `svc:forward`；`store.grantPerms`、`POST /v1/grants` 服务 `perm` 校验同步放开
+  （仅资源属主可签发）。
+
+## 2. 数据模型
+
+### `temp_shares`（一次分享一条）
+
+| 字段 | 说明 |
+|---|---|
+| id | 应用生成主键 |
+| owner_user_id | 签发者（必须 owner/有 forward 权） |
+| service_id | 只绑定一个服务 |
+| ticket_hash | 只存 hash；明文只在创建响应出现一次 |
+| mode | `browser` / `app` / `both`（签发时按 proto 决定） |
+| expires_at | unix 秒；建议 5/10/15/30 分钟，上限 30 分钟 |
+| max_uses | 默认 1（一次 redeem；浏览器之后靠 cookie，不重复核销） |
+| used_count | 原子递增 |
+| revoked_at / revoked_by | 手动或过期 |
+| created_at / last_used_at | 审计/管理 |
+
+索引：`(owner_user_id, expires_at)`、`(service_id, expires_at)`、`ticket_hash UNIQUE`。
+
+### `temp_sessions`（一次 redeem 产生的转发会话）
+
+| 字段 | 说明 |
+|---|---|
+| id | 应用生成主键 |
+| share_id | 外键 temp_shares |
+| kind | `browser_cookie` / `app_agent` |
+| token_hash | 浏览器 cookie 的 opaque token；只存 hash |
+| agent_id | App/代理解析用的临时 agent 主体 id（`tmp-<share_id>-<rand>`） |
+| expires_at / revoked_at | 独立短时；≤ share.expires_at |
+| created_at / last_seen_at | 管理/审计 |
+
+App 的 agent token 由 `auth.IssueAgentToken` 签发，TTL 取
+`min(share 剩余, 10 分钟, 1h 上限)`，scope 只用 `svc:connect`；同时写一条
+`grants(principal="agent:<agent_id>", resource="svc:<service_id>", perm="svc:connect",
+exp=share.expires_at, issued_by=owner, kind="token")`。不创建用户、不写 devices、
+不写普通账号的聊天库。
+
+## 3. API 契约（控制面）
+
+### `POST /v1/temp-shares`（需 L2，属主或 svc:forward）
+
+```json
+{ "service_id": "node:webdav", "ttl_secs": 600 }
+```
+
+响应：
+
+```json
+{
+  "id": "ts_...",
+  "ticket": "随机高熵一次性明文",
+  "expires_at": "2026-12-15T...Z",
+  "url": "https://host:8443/s#<ticket>",
+  "service_id": "node:webdav",
+  "proto": "http",
+  "mode": "both"
+}
+```
+
+- `mode`: `proto=http` 时 `both`（App 深链 + 浏览器），否则 `app`。
+- `url` 由配置 `public_base_url` 生成（无配置时按请求 Host/scheme，反代场景必须配）。
+- 限速：每用户/每服务并发活跃 share 数上限（默认 5）；`ttl_secs` 夹取 60..1800。
+
+### `GET /v1/temp-shares`（需 L2）
+
+只列**自己签发**的临时分享（含已过期/已撤销，默认 `active` 过滤可查询），返回
+`id/service_id/proto/mode/expires_at/used_count/max_uses/revoked_at/created_at`；
+不返回 ticket 明文。
+
+### `DELETE /v1/temp-shares/{id}`（需 L2，签发者）
+
+原子 revoke share + 所有 session + 对应 agent grant；同时关闭该 share 的活跃流/
+代理请求（见 §5）。重复撤销 200 幂等。
+
+### `POST /v1/temp-shares/inspect`（无需登录，严格限速）
+
+```json
+{ "ticket": "..." }
+```
+
+返回 `{service_id,name,proto,browser_ok,expires_at}`；**不消费 ticket**，让落地页
+决定显示哪些按钮。无效/过期/撤销统一 `ERR_TEMP_SHARE_INVALID`，不泄露原因。
+
+### `POST /v1/temp-shares/redeem`（无需登录，严格限速）
+
+```json
+{ "ticket": "...", "client": "browser" | "app", "device_id": "可选" }
+```
+
+- 原子核销：`UPDATE temp_shares SET used_count=used_count+1 WHERE id=? AND revoked_at IS NULL
+  AND expires_at>? AND used_count < max_uses`，affected=0 → 失败。
+- 重新校验服务/转发权/协议：`client=browser` 但 `proto!=http` → 拒绝。
+- `client=browser`：创建 `temp_sessions(kind=browser_cookie)`，响应
+  `Set-Cookie: imtree_temp=<opaque>; Path=/proxy/<service_id>/; HttpOnly; Secure;
+  SameSite=Strict; Max-Age=<剩余>`，返回 `{redirect:"/proxy/<service_id>/"}`；
+  **body 不返回 token**。
+- `client=app`：创建 `temp_sessions(kind=app_agent)` + agent grant + 签发 agent token；
+  返回 `{token, service_id, proto, expires_at, server}`（token 只在这一次响应出现）。
+- 不在 URL/日志中记录 ticket；响应 `Cache-Control: no-store`。
+
+### `GET /s`（落地页）
+
+服务器地址本身返回的无登录 HTML（静态/服务端模板均可）：
+
+1. 读 `location.hash` 的 `#ticket`；缺失显示“链接不完整”。
+2. `POST inspect` 得到服务名/协议/过期时间。
+3. 固定按钮「在 imtree 中打开」：
+   `imtree://share?server=<encodeURIComponent(location.origin)>&ticket=<ticket>&ca=<self|public>`
+   （`ca` 由服务端部署/响应告知，或 App 自行选择）。
+4. 若 `browser_ok=true`，显示「在浏览器打开」：`POST redeem {client:"browser"}`
+   → 跟随 `redirect`（cookie 已由响应设置）。
+5. 若 `browser_ok=false`，只显示 App 按钮 + 下载链接；不显示“在浏览器打开”。
+6. 页面不引用第三方脚本；`Referrer-Policy: no-referrer`；ticket 只存在内存/URL fragment。
+
+### `/proxy/*` 的临时代理分支
+
+- 现有 Bearer L2 路径保持不变。
+- 新增 cookie 分支：无 `Authorization` 时读取 `imtree_temp` cookie，按 hash 查
+  `temp_sessions`，校验 kind=browser_cookie、未撤销、未过期、share 有效、服务可连接；
+  只允许 `session.service_id == path` 的 `<service_id>`。
+- 用该 session 关联的 agent 主体/临时授权走与 STREAM_OPEN 相同的 `canConnect`；
+  `/proxy` 的响应不得暴露 session/token。
+- 仅 `proto=http` 可走；其他协议回 404/426，不泄露服务存在性。
+- 代理请求和流绑定记录 `share_id`，供撤销时关闭。
+
+### App 仅转发模式
+
+- Android 增加 `imtree://share` intent filter / 深链解析；收到后启动**独立、内存态**
+  的 ForwardOnly 模式（不登录、不加普通账号库、不加载会话/文件/管理台）。
+- App 调用 `POST /v1/temp-shares/redeem {client:"app"}` 拿 agent token；在 `pkg/imtreeclient`
+  增加以 agent token 进行 `AUTH(method=agent_token)` 的入口（不新增协议方法），引擎只按
+  `STREAM_OPEN` 打开 ticket 指定的 `service_id`：
+  - HTTP/WebDAV：本机回环 HTTP 代理/映射，WebView 打开本机 URL；
+  - TCP/UDP/SSH：本机回环端口映射，页面显示地址/端口与剩余时间；
+  - 只显示「临时转发 · 服务名 · 剩余时间 · 停止转发」。
+- 停止/过期/进程退出：关闭本地监听、清内存 token、调用 `POST /v1/temp-shares/{id}/stop`
+  （用临时 agent token 或本地 share id）；服务端 revoke session/grant。
+
+## 4. 三条路径的选择
+
+| 接收方 | 结果 |
+|---|---|
+| 有 App，点「在 imtree 中打开」 | App 仅转发模式，支持该服务协议 |
+| 无 App，`proto=http`，点「在浏览器打开」 | 服务端 `/proxy` + 路径限定 cookie |
+| 无 App，`proto!=http` | 只显示「在 imtree 中打开」/下载链接；不伪装网页可连 |
+| App 深链失败/未安装 | 不自动循环；留在落地页，HTTP 可点浏览器按钮，否则下载 App |
+
+## 5. 审计、手动管理与撤销
+
+- 审计动作（全部带 `share_id`、`service_id`、`mode`，不写 ticket/token 明文）：
+  - `temp_forward_issue`（签发）
+  - `temp_forward_open`（redeem/打开）
+  - `temp_forward_denied`（无效/无权/过期）
+  - `temp_forward_revoke`（属主撤销/接收方停止/GC 过期）
+  - 临时流 `STREAM_OPEN` 的 detail 追加 `via=temp_forward, share_id=...`（或独立
+    `temp_forward_stream_open`，二者取一但统一过滤）。
+- 属主管理：服务卡「临时分享」显示 active 列表（模式、剩余时间、已用次数），
+  逐条/全部停止；`GET/DELETE /v1/temp-shares...`。
+- 接收方：App 仅转发页/浏览器页的「停止转发」只停止自己的 session；属主撤销是
+  服务端权威。
+- 活跃流：`streamBinding`/`HTTPProxy` 记录 `share_id`；`DELETE` 或接收方 stop 时
+  关闭所有关联连接；agent JWT 自包含不能单靠撤 grant 断已开流，必须做这步。
+- 过期 GC：定时把过期 share/session revoke、清 agent grant；审计 `temp_forward_revoke`
+  reason=`expired`。
+
+## 6. 安全清单
+
+- ticket 256bit 随机、只存 hash、一次性、短 TTL；inspect 不消费；redeem 原子核销。
+- 不在 QR/URL query 放 ticket（fragment 除外）；不把 ticket/agent token 写日志/审计。
+- 临时 token 只 scope `svc:connect` + 单服务 grant；`/v1/*` 拒绝 agent；不能读聊天/文件/
+  管理；不创建用户/邀请码/长期 refresh。
+- 浏览器 cookie：HttpOnly + Secure + SameSite=Strict + Path=/proxy/<service_id>/；
+  同一个浏览器不能借它访问 `/v1` 或其他服务。
+- 落地页无第三方脚本、无自动跳转循环；`Referrer-Policy: no-referrer`。
+- 所有临时转发独立于普通 grant；服务/转发权/账号状态变化即时拒绝。
+- 仍不做 E2EE：临时 HTTP/WebDAV 代理处明文可见；文档与 UI 必须写明。
+
+## 7. 实施顺序（每步独立可验）
+
+1. **DB/权限**：schema_migrations v13 重建 grants（svc:forward）+ temp_shares/temp_sessions
+   v14；`svc:forward` 校验/API/单测；agent scope 不变。
+2. **后端签发/管理**：`POST/GET/DELETE /v1/temp-shares`、inspect、redeem；agent grant/token；
+   审计；GC；测试。
+3. **浏览器路径**：`/s` 落地页、cookie、`/proxy` 临时分支、路径隔离测试；HTTP/WebDAV 真链。
+4. **前端**：服务卡「临时分享」QR/倒计时/复制链接、临时转发管理列表、我的页汇总；
+   QR 编码器可以加小依赖或自写（D7 放宽）。
+5. **Android 仅转发模式**：`imtree://share` intent、`AgentToken` 登录入口、ForwardOnly UI、
+   本地映射/代理、停止/过期；普通聊天库不触碰。
+6. **撤销收口**：活跃流登记/关闭、stop 端点、过期 GC、审计过滤、管理员查询。
+
+当前状态：设计已确认，**尚未实现**；先按 1→6 逐阶段验证 + commit，不跳过权限/撤销。
