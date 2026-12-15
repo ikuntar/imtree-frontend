@@ -96,9 +96,51 @@ request，不碰 L1/L2 协议。
 - **同局域网**：可作为补充给 `http://手机IP:端口`，但这是服务自身鉴权、且需要显式
   局域网绑定；不作为默认方案，也不把地址当成 imtree 授权。
 
+### 3.1 接收方路径（2026-12-15 拍板）
+
+扫描 `https://host/s#<ticket>` 后的选择顺序固定为：
+
+1. **有 imtree App**：优先 App 路径。二维码/落地页提供 `imtree://share/<ticket>` 深链，
+   Android 收到后进入 **仅转发模式**（不登录聊天账号、不加载会话/文件/管理台）：
+   - 只兑换这一张 ticket，拿到仅对该 `service_id` 有效的短时转发 token；
+   - 只显示「临时转发 · 服务名 · 剩余时间 · 停止转发」，可映射到本机回环端口或打开
+     浏览器可承载的 HTTP/WebDAV 页面；
+   - 退出/过期即停止转发并销毁 token；不写普通账号的聊天库。
+   - 阻止用临时转发 token 调消息/云盘/管理 API（服务端 scope 校验）。
+2. **无 App，且浏览器能承载该资源类型**（HTTP/WebDAV）：走浏览器临时会话。
+   `/s` 落地页兑换 ticket → 设置 `/proxy/<service_id>/` 路径限定的 HttpOnly、Secure、
+   SameSite=Strict 短时 cookie → 跳转 `/proxy/...`；不支持 TCP/SSH/UDP 等四层资源。
+3. **无 App，浏览器也不支持**（TCP/SSH/UDP 等）：扫描出来的页面只显示说明和
+   **imtree App 链接**（下载/深链），不在网页伪装能直连，也不把端口和凭证塞进 QR。
+
+### 3.2 转发权、审计与手动管理
+
+- **转发权**：资源属主天然有 `svc:forward`；非属主必须有显式 `svc:forward` 授权
+  （`svc:connect` 只代表能连接，不等于有转发权）。签发临时转发时校验一次，
+  打开/重兑换时再校验一次；资源被软删/离线或转发权被撤销后，已有 ticket 立即失效。
+- **一律记为临时转发**：`temp_shares` 表记录签发人、service_id、ticket hash、模式
+  (`app|browser`)、TTL、最大使用次数、使用记录、撤销时间；审计事件用
+  `temp_forward_issue` / `temp_forward_open` / `temp_forward_denied` / `temp_forward_revoke`
+  （不是普通 `grant_issue` / `stream_open`），`GET /v1/admin/audit` 可按动作过滤。
+- **手动管理**：
+  - 属主在服务卡「临时分享」里看到当前临时转发列表（目标模式、剩余时间、已用次数），
+    可一条或全部「停止转发」；`GET /v1/temp-shares`、`DELETE /v1/temp-shares/{id}`。
+  - App/浏览器接收方页也有「停止转发/退出」，本地立即断开；服务端记录撤销。
+  - 到期自动失效；已撤销/过期 ticket 再次扫描统一 `ERR_TEMP_SHARE_INVALID`。
+- **QR 内容**：只有随机 ticket（高熵，只存 hash）；不放用户名/口令/L2 refresh。
+
+### 3.3 操作面
+
+- 手机服务卡：`临时分享` → 选择 5/10/15/30 分钟（默认 10）→ 显示二维码 + 倒计时 +
+  「复制链接」；QR 由手机显示，对方手机扫。
+- 对方的落地页：先尝试 App 深链，其次按资源类型打开浏览器，再不行显示 App 下载/深链；
+  这是“有 App 用 App、浏览器能处理用浏览器、否则给 App 链接”。
+- 手动管理入口：服务页「临时转发」列表（属主）+ 「我的」页汇总；接收方 App 的
+  仅转发模式页只保留「停止转发」。
+
 ### HTTP / WebDAV 服务（可以扫码进浏览器）
 
-1. 服务属主或有 `svc:connect` 授权的人在服务卡点「扫码访问」：
+1. 资源属主或有 `svc:forward` 授权的人在服务卡点「扫码访问」：
    `POST /v1/qr/tickets {kind:"service", service_id:"node:webdav", ttl_secs:90}`
    → `{ticket, qr_url:"https://host/s#<ticket>"}`。
 2. B 扫码打开 `/s#<ticket>`，JS POST `/v1/qr/redeem`；服务端校验**同一套**
@@ -134,9 +176,11 @@ request，不碰 L1/L2 协议。
 1. **先做本轮的**：服务页层级 + 状态文案 + Android 返回黑屏（已做）。
 2. **P1** 后端 `qr_tickets` 表 + `/v1/qr/tickets` + `/v1/qr/redeem`（login kind），
    前端「临时登录」对话框 + QR 生成/倒计时；两个浏览器互扫验证。
-3. **P2** 服务页 `扫码访问`（仅 HTTP/WebDAV）+ `/proxy` 服务 cookie 分支；
-   TCP 服务只出 App 深链。
-4. **P3** 原生扫码入口（相机 Intent/ZXing/ML Kit 任选）与 Android 深链处理。
+3. **P2** 临时服务转发：`temp_shares` + `svc:forward` 权限 + `temp_forward_*` 审计；
+   服务页「临时分享」与管理列表；HTTP/WebDAV 走 `/proxy` 服务 cookie；扫码落地页
+   「App 优先 → 浏览器支持则 Web → 否则 App 链接」。
+4. **P3** Android 仅转发模式（`imtree://share/<ticket>`，只兑换该 ticket、只映射/打开
+   该服务、停止即销毁）与二维码生成/扫描入口。
 
 QR 编码器选型：可在前端加一个成熟的小型 qrcode 依赖，或沿用零依赖原则自写
 （容量/纠错表约 300 行）；这是实现细节，不改变上面的安全模型。
