@@ -40,7 +40,7 @@ export class SessionStore {
   /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
   devLog: (brief: string) => void = () => {};
   /** 当前打开的对话框:新建对话 / 群管理。 */
-  dialog = $state<null | "new" | "group" | "pair" | "grant">(null);
+  dialog = $state<null | "new" | "group" | "pair" | "grant" | "temp">(null);
   /** 一次性提示(解散撤销了几条授权之类),显示后手动关掉。 */
   notice = $state("");
   /** 是否运行在桌面壳里(Wails 注入了 window.go)。 */

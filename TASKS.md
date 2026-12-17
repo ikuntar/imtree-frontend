@@ -203,7 +203,7 @@
 - [ ] UI 审计后续(2026-12-15,详见 `docs/UI-AUDIT-2026-12-15.md`):移动触控目标(消息动作 26×16.5、btn 38px 等)、登录证书折叠为高级设置 + 正确单选组、离线演示是否补文件/服务样例、状态契约/矩阵、元数据「待发 1/4」与 12px 字号
 - [x] 服务页层级重做(2026-12-15):顶部发口令、页签计数、协议全称、在线/局域网状态分行;`svcs__bar` 可换行,390px 不横向溢出
 - [x] Android 系统返回黑屏(2026-12-15):WebView 启动占位页 → 壳页历史未清导致返回落回黑屏;`onPageFinished` 首屏后 `clearHistory`,CDP `Page.getNavigationHistory` 只剩 1 条
-- [ ] 扫码临时访问(设计完成,未实现):`docs/TEMP-FORWARD-DESIGN-2026-12-15.md` 为临时服务转发完整方案(`svc:forward`、temp_shares/temp_sessions、agent 凭证、/s 落地页、浏览器 cookie、Android 仅转发、审计+撤销);`docs/QR-TEMPORARY-ACCESS-2026-12-15.md` 保留登录二维码设计
+- [ ] 扫码临时访问（前端已完成：服务页「临时分享」→ 一次性 ticket/二维码/链接对话框 + 停止；「我分享的」临时分享列表按 mine/managed 隔离展示，属主可停止全部、非属主仅自己；后端第一/二阶段已完成）：`docs/TEMP-FORWARD-DESIGN-2026-12-15.md` 为完整方案；**剩余**：Android `imtree://share` 仅转发模式、真实服务端到端验收/真机扫码；`docs/QR-TEMPORARY-ACCESS-2026-12-15.md` 保留登录二维码设计
 
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)

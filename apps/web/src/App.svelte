@@ -10,6 +10,7 @@
   import AdminPane from "./lib/AdminPane.svelte";
   import PairCodeDialog from "./lib/PairCodeDialog.svelte";
   import GrantDialog from "./lib/GrantDialog.svelte";
+  import TempShareDialog from "./lib/TempShareDialog.svelte";
   import TabBar from "./lib/TabBar.svelte";
   import Login from "./lib/Login.svelte";
   import NewChat from "./lib/NewChat.svelte";
@@ -113,5 +114,7 @@
     <PairCodeDialog />
   {:else if app.dialog === "grant"}
     <GrantDialog />
+  {:else if app.dialog === "temp"}
+    <TempShareDialog />
   {/if}
 {/if}

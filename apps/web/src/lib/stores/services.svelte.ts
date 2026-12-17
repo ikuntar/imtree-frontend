@@ -3,7 +3,7 @@
  *
  * 从 state.svelte.ts 拆出;AppState 门面保持 app.services / app.loadServices() 等 API 不变。
  */
-import type { GrantRow } from "@imtree/core/browser";
+import type { GrantRow, TempShareRow, TempShareCreated } from "@imtree/core/browser";
 import type { UiConv } from "../demo.ts";
 import type { AppState } from "../state.svelte.ts";
 import { friendlyServiceError } from "./errors.ts";
@@ -54,6 +54,10 @@ export class ServicesStore {
   pair = $state<{ code: string; expiresAt: number } | null>(null);
   /** 正在给哪个服务发授权。 */
   grantFor = $state<{ serviceId: string; name: string } | null>(null);
+  /** 临时分享（QR/一次性 ticket；明文只在这条 created 里出现一次，关闭即清）。 */
+  tempFor = $state<{ serviceId: string; name: string } | null>(null);
+  tempCreated = $state<TempShareCreated | null>(null);
+  tempShares = $state<{ mine: TempShareRow[]; managed: TempShareRow[] }>({ mine: [], managed: [] });
   // ---------------------------------------------------------------- 服务控制面(M4)
 
   async loadServices(): Promise<void> {
@@ -108,6 +112,70 @@ export class ServicesStore {
     } catch (e) {
       this.app.error = friendlyServiceError(e);
     }
+  }
+
+  async loadTempShares(): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      const mine = await this.app.svc.listTempShares({ view: "mine" });
+      const owned = this.services.filter((s) => s.source === "owner");
+      const managedLists = await Promise.all(
+        owned.map((s) => this.app.svc!.listTempShares({ view: "managed", serviceId: s.serviceId })),
+      );
+      const byId = new Map<string, TempShareRow>();
+      for (const s of mine) byId.set(s.id, s);
+      for (const list of managedLists) for (const s of list) byId.set(s.id, s);
+      this.tempShares = { mine, managed: [...byId.values()] };
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  /** 是否能对该服务发起临时分享（属主或持有 svc:forward）。 */
+  canTempForward(serviceId: string): boolean {
+    if (this.services.find((s) => s.serviceId === serviceId)?.source === "owner") return true;
+    const now = Date.now() / 1000;
+    return this.grants.held.some(
+      (g) =>
+        g.resource === `svc:${serviceId}` &&
+        g.perm === "svc:forward" &&
+        !g.revoked &&
+        (g.kind === "acl" || g.exp > now),
+    );
+  }
+
+  openTempShare(serviceId: string, name: string): void {
+    this.tempFor = { serviceId, name };
+    this.tempCreated = null;
+    this.app.dialog = "temp";
+  }
+
+  async createTempShare(ttlSeconds: number): Promise<void> {
+    const s = this.tempFor;
+    if (!s || !this.app.svc) return;
+    try {
+      this.tempCreated = await this.app.svc.createTempShare(s.serviceId, ttlSeconds);
+      await this.loadTempShares();
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  async revokeTempShare(id: string): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      const ok = await this.app.svc.revokeTempShare(id);
+      await this.loadTempShares();
+      if (!ok) this.app.error = "这条临时分享已经失效或被撤销。";
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    }
+  }
+
+  /** 关闭临时分享对话框：清掉内存里的 ticket/链接。 */
+  clearTempShare(): void {
+    this.tempCreated = null;
+    this.tempFor = null;
   }
 
   /** 服务控制面的一次性刷新(挂载/解绑后调):服务清单 + 目录 + 授权。 */

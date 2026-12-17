@@ -26,6 +26,25 @@
 
   /** 三段:能用什么(服务)/ 我给出去的(授权)/ 本机数据面(引擎)。 */
   let confirmRevoke = $state<string | null>(null);
+  let confirmTempRevoke = $state<string | null>(null);
+
+  const tempList = $derived(app.tempShares.managed.length > 0 ? app.tempShares.managed : app.tempShares.mine);
+  function isOwnerService(serviceId: string): boolean {
+    return app.services.some((s) => s.serviceId === serviceId && s.source === "owner");
+  }
+  function tempActive(t: { revoked: boolean; expires_at: number; used_count: number; max_uses: number }): boolean {
+    return !t.revoked && t.expires_at > Date.now() / 1000 && t.used_count < t.max_uses;
+  }
+  function tempTarget(t: { service_id: string }): string {
+    const s = app.services.find((x) => x.serviceId === t.service_id);
+    return s?.name ?? t.service_id;
+  }
+  function tempIssuer(t: { issuer_user_id: string }): string {
+    return t.issuer_user_id === app.meId ? "我" : app.displayName(t.issuer_user_id);
+  }
+  function canRevokeTemp(t: { service_id: string; issuer_user_id: string }): boolean {
+    return isOwnerService(t.service_id) || t.issuer_user_id === app.meId;
+  }
 
   function grantTarget(g: { principal: string }): string {
     const [kind, id] = g.principal.split(":");
@@ -48,10 +67,20 @@
 
   const onlineCount = $derived(app.services.filter((s) => s.nodeOnline).length);
 
-  // 每次进入「我的分享」都重取授权(撤销/新增可能发生在别处,不能只认第一次)
+  // 服务页需要 held grants 判断 svc:forward（非属主也能发起临时分享）。
+  $effect(() => {
+    if (app.demo || app.screen !== "services") return;
+    void app.loadGrants();
+  });
+
+  // 每次进入「我的分享」都重取授权与临时分享(撤销/新增可能发生在别处,不能只认第一次)
   $effect(() => {
     if (app.demo || app.screen !== "services" || app.servicesTab !== "grants") return;
-    void app.loadGrants();
+    void (async () => {
+      await app.loadGrants();
+      await app.loadServices();
+      await app.loadTempShares();
+    })();
   });
 
   function share(s: { serviceId: string; name: string }): void {
@@ -123,7 +152,10 @@
           <div class="frow__act">
             {#if s.source === "owner"}
               <button class="link" type="button" onclick={() => share(s)}>分享</button>
-            {:else if !s.nodeOnline}
+            {/if}
+            {#if app.canTempForward(s.serviceId)}
+              <button class="link" type="button" onclick={() => app.openTempShare(s.serviceId, s.name)}>临时分享</button>
+            {:else if s.source !== "owner" && !s.nodeOnline}
               <span class="frow__sub">等待节点</span>
             {/if}
           </div>
@@ -133,11 +165,43 @@
   {/if}
   {:else if app.servicesTab === "grants"}
     <p class="svcs__hint">你签发出去的服务授权；个人授权 2 小时内有效，群授权长期有效，撤销后立即失效。</p>
+    <div class="svcs__subhead">临时分享</div>
+    <p class="svcs__hint">扫码/链接分享，一次性 ticket；关闭或到期即失效。属主能看到该服务全部临时分享。</p>
+    {#if tempList.length === 0}
+      <p class="frow__sub svcs__meta">还没有临时分享。</p>
+    {:else}
+      <ul class="flist">
+        {#each tempList as t (t.id)}
+          <li class="frow" class:frow--dim={!tempActive(t)}>
+            <div class="frow__ic" aria-hidden="true">临</div>
+            <div class="frow__meta">
+              <span class="frow__name">{tempTarget(t)} <span class="badge">临时转发</span></span>
+              <span class="frow__sub">
+                {t.mode === "both" ? "App / 浏览器" : t.mode === "browser" ? "浏览器" : "App"}
+                · {tempActive(t) ? `到期 ${new Date(t.expires_at * 1000).toLocaleTimeString()}` : "已失效"}
+                · 签发者 {tempIssuer(t)}
+                {#if t.revoked_reason} · {t.revoked_reason}{/if}
+              </span>
+            </div>
+            <div class="frow__act">
+              {#if !tempActive(t)}
+                <span class="frow__sub">已结束</span>
+              {:else if canRevokeTemp(t)}
+                {#if confirmTempRevoke === t.id}
+                  <button class="link link--danger" type="button" onclick={() => { confirmTempRevoke = null; void app.revokeTempShare(t.id); }}>确认停止</button>
+                  <button class="link" type="button" onclick={() => (confirmTempRevoke = null)}>取消</button>
+                {:else}
+                  <button class="link link--danger" type="button" onclick={() => (confirmTempRevoke = t.id)}>停止</button>
+                {/if}
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <div class="svcs__subhead">连接授权</div>
     {#if app.grants.issued.length === 0}
-      <div class="empty">
-        <h2>还没有分享出去的东西</h2>
-        <p>在「可用服务」里点某个服务右侧的「分享」,可以给某个人或某个群。</p>
-      </div>
+      <p class="frow__sub svcs__meta">没有普通连接授权。</p>
     {:else}
       <ul class="flist">
         {#each app.grants.issued as g (g.id)}

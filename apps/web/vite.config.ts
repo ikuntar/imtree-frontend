@@ -66,6 +66,8 @@ export default defineConfig({
     proxy: {
       "/v1": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
       "/files": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
+      "/s": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
+      "/proxy": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
       "/ws": { target: BACKEND, ws: true, changeOrigin: false, secure: false, ...stripOrigin },
     },
   },

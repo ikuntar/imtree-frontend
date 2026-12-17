@@ -534,6 +534,23 @@ export class ChatService {
     return Boolean(r.revoked);
   }
 
+  /** 临时分享列表(mine=自己发出的;managed=属主看服务全部)。 */
+  async listTempShares(params: { view?: "mine" | "managed"; serviceId?: string } = {}) {
+    const r = await this.http.tempShares(params);
+    return r.shares ?? [];
+  }
+
+  /** 生成一次性临时分享(二维码/ticket 只在响应中出现一次)。 */
+  createTempShare(serviceId: string, ttlSecs = 600) {
+    return this.http.createTempShare(serviceId, ttlSecs);
+  }
+
+  /** 撤销临时分享(属主/签发者);返回是否本次真正撤销。 */
+  async revokeTempShare(id: string): Promise<boolean> {
+    const r = await this.http.revokeTempShare(id);
+    return Boolean(r.revoked);
+  }
+
   /** 可挂载共享目录(只做发现;挂载属桌面端 M6)。 */
   async listShares() {
     const r = await this.http.shares();

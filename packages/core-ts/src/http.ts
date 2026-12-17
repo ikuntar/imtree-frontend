@@ -71,6 +71,34 @@ export interface GrantRow {
 }
 
 
+export interface TempShareRow {
+  id: string;
+  issuer_user_id: string;
+  service_owner_user_id: string;
+  service_id: string;
+  mode: "browser" | "app" | "both";
+  forward_grant_id?: string;
+  expires_at: number;
+  max_uses: number;
+  used_count: number;
+  revoked: boolean;
+  revoked_by?: string;
+  revoked_reason?: string;
+  created_at: number;
+  last_used_at?: number;
+}
+
+export interface TempShareCreated {
+  id: string;
+  ticket: string;
+  url: string;
+  expires_at: number;
+  mode: "browser" | "app" | "both";
+  service_id: string;
+  service_name?: string;
+  server?: string;
+}
+
 /** GET /v1/convs/{id}/files 的一行(附件索引;`msg_ts` 为 epoch 毫秒)。 */
 export interface ConvFileItem {
   file_id: string;
@@ -470,6 +498,28 @@ export class ImtreeHttp {
   /** DELETE /v1/grants/{id} —— 撤销(幂等:不存在/非签发者回 `revoked:false`)。 */
   revokeGrant(id: string): Promise<{ id: string; revoked: boolean }> {
     return this.del(`/v1/grants/${encodeURIComponent(id)}`);
+  }
+
+  /** GET /v1/temp-shares —— mine=自己发出的;managed=服务属主看该服务全部。 */
+  tempShares(params: { view?: "mine" | "managed"; serviceId?: string } = {}): Promise<{
+    shares: TempShareRow[];
+    view?: string;
+  }> {
+    const qs = new URLSearchParams();
+    if (params.view) qs.set("view", params.view);
+    if (params.serviceId) qs.set("service_id", params.serviceId);
+    const q = qs.toString();
+    return this.get(`/v1/temp-shares${q ? `?${q}` : ""}`);
+  }
+
+  /** POST /v1/temp-shares —— 生成一次性临时分享链接/二维码(属主或有 svc:forward)。 */
+  createTempShare(serviceId: string, ttlSecs = 600): Promise<TempShareCreated> {
+    return this.post("/v1/temp-shares", { service_id: serviceId, ttl_secs: ttlSecs }, { noRetry: true });
+  }
+
+  /** DELETE /v1/temp-shares/{id} —— 撤销(属主或签发者)。 */
+  revokeTempShare(id: string): Promise<{ id: string; revoked: boolean }> {
+    return this.del(`/v1/temp-shares/${encodeURIComponent(id)}`);
   }
 
   /** GET /v1/shares —— 可挂载共享目录(只做发现,挂载动作属桌面端)。 */

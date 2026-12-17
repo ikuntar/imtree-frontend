@@ -31,6 +31,8 @@ export type {
   FetchLike,
   HttpOptions,
   GrantRow,
+  TempShareRow,
+  TempShareCreated,
   AdminUserRow,
   AdminUserDetail,
   AdminInviteRow,

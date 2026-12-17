@@ -143,6 +143,18 @@ export class AppState {
   set pair(v) { this.servicesStore.pair = v; }
   get grantFor() { return this.servicesStore.grantFor; }
   set grantFor(v) { this.servicesStore.grantFor = v; }
+  get tempFor() { return this.servicesStore.tempFor; }
+  set tempFor(v) { this.servicesStore.tempFor = v; }
+  get tempCreated() { return this.servicesStore.tempCreated; }
+  set tempCreated(v) { this.servicesStore.tempCreated = v; }
+  get tempShares() { return this.servicesStore.tempShares; }
+  set tempShares(v) { this.servicesStore.tempShares = v; }
+  openTempShare(serviceId: string, name: string) : void { return this.servicesStore.openTempShare(serviceId, name); }
+  createTempShare(ttlSeconds: number) : Promise<void> { return this.servicesStore.createTempShare(ttlSeconds); }
+  loadTempShares() : Promise<void> { return this.servicesStore.loadTempShares(); }
+  revokeTempShare(id: string) : Promise<void> { return this.servicesStore.revokeTempShare(id); }
+  clearTempShare() : void { return this.servicesStore.clearTempShare(); }
+  canTempForward(serviceId: string) : boolean { return this.servicesStore.canTempForward(serviceId); }
   loadServices() : Promise<void> { return this.servicesStore.loadServices(); }
   issueCode(ttlSeconds: number) : Promise<void> { return this.servicesStore.issueCode(ttlSeconds); }
   clearPairCode() : void { return this.servicesStore.clearPairCode(); }
