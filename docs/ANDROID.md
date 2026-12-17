@@ -145,3 +145,17 @@ Playwright 的 `connectOverCDP` 在 Android WebView 上会因 `Browser.setDownlo
 - 映射端口默认监听 `127.0.0.1`；显式打开局域网开关后监听 `0.0.0.0`，同网段任何设备都能连（服务自身鉴权负责访问控制，界面必须提示风险）。Android 没有「按 App 隔离回环」——回环映射期间同机任何 App 也能连（对策=随机端口/用完即关）。
 - 内置开发 CA 只应出现在 debug 包；发布包不要带。
 - 尚未做：SAF DocumentsProvider（把共享目录暴露给系统文件选择器）、开机自启、通知栏快捷操作、正式签名与分发。
+
+## 2026-12-17 仅转发模式（`imtree://share`，临时分享）
+
+- **入口**：Manifest 给 `MainActivity` 增加 `ACTION_VIEW` + `DEFAULT` + `BROWSABLE` 的 `imtree://share` intent-filter，`launchMode=singleTask`；`onCreate/onNewIntent` 解析 `server` 与 `ticket`（空/超 512 字节拒绝，不打印 ticket）。正常桌面图标启动不受影响，退出深链后再从图标启动会回到普通登录/聊天入口。
+- **兑换与引擎**：Kotlin 调本机壳 `POST /__shell/ForwardRedeem {server,ticket}`（带壳能力令牌/同源头）。Go 壳先用系统根证书请求 `POST /v1/temp-shares/redeem {ticket, client:"app"}`；仅当证书信任失败且安装包带开发根 CA（Debug 构建）时用内置根重试。成功后停掉旧引擎，以 `AgentToken`（`method=agent_token`，无 refresh/设备密钥持久化）+ `OnlyService` + `StatePath=""` 启动单服务引擎；`pkg/imtreeclient` 在 `MapBind/startMapping` 双重拒绝映射非目标 service；所有临时转发只存在于内存，不覆盖 `engine.json`、不写聊天库。
+- **界面**：WebView 载入 `/?forward=1`，`App.svelte` 直接渲染 `ForwardOnly.svelte`（不 boot 聊天/登录，不加载会话/文件/管理台）。显示服务名、协议、状态、本地回环地址、剩余时间；`proto=http` 显示「在浏览器打开」（复用 `imtree-open://mapping` 由系统浏览器打开本机端口），其它协议显示地址复制。`/__shell/ForwardStatus` 不下发 token；`/__shell/ForwardStop` 关闭引擎并调用 `POST /v1/temp-shares/{id}/stop`（Bearer 临时 agent token，撤销即 `CloseByShare`）。
+- **生命周期**：引擎定时器到 `expires_at` 自动停止；停止/到期/Activity 正常退出（`onDestroy + isFinishing`）都会清本地映射、清内存 token 并尽量撤销远端 share；新深链先停旧转发再兑换新 ticket，失败页面不会留下后台转发。agent token 过期被服务端拒绝时 `authRejected` 使 `Run` 直接结束，不退避死循环。
+- **Vite 代理坑**：开发期 `vite.config.ts` 的 `/s` 落地页代理必须用正则锚定 `^/s(?:\?|$)`；字符串 key 会前缀匹配 `/src/main.ts`，导致 Vite 开发页面 404 空白。
+- **真机验收（LG G8 LM-G820，Android 10，arm64 debug 包）**：
+  - 网页 alice 生成临时分享（`node:webdav`，默认 app 模式），`imtree://share?server=https%3A%2F%2F127.0.0.1%3A8443&ticket=…` 经 `adb shell am start -a android.intent.action.VIEW` 注入（注意 `adb shell` 外层要再包一层引号，否则 `&ticket` 被设备 shell 当后台符截断）。
+  - WebView CDP 确认进入 `/?forward=1`，显示「已就绪 / node:webdav / TCP / 127.0.0.1:42839 / 剩余 09:52」；`adb forward tcp:41581 tcp:42839` 后 `curl PROPFIND` 得 **207 Multi-Status**（真实 WebDAV 数据）。
+  - 点「停止转发」→ 界面显示「已停止」，本地端口拒绝连接；`temp_shares.revoked_by=recipient, revoked_reason=recipient_stop`，审计 `temp_forward_revoke` actor 为临时 agent 主体；再用同一 ticket 深链打开显示「兑换临时分享失败: 分享不存在或已失效」。
+  - 正常图标启动 → `http://127.0.0.1:47821/` 登录页，确认退出仅转发模式后不残留 `forwardMode`/转发界面。
+  - 未做按键实测：LG 当时熄屏，`input keyevent 4` 不会真正回放，返回键 `finish()` → `onDestroy` 清理路径未按物理按键验收（UI 停止按钮与代码路径已验证）；真机相机扫二维码也未测（本次用 adb 注入相同深链），`proto=http` 的「在浏览器打开」按钮未在 dev 网关（`node:webdav` 注册为 TCP）上出现，需真实 HTTP 服务补测。

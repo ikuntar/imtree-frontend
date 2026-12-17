@@ -203,7 +203,8 @@
 - [ ] UI 审计后续(2026-12-15,详见 `docs/UI-AUDIT-2026-12-15.md`):移动触控目标(消息动作 26×16.5、btn 38px 等)、登录证书折叠为高级设置 + 正确单选组、离线演示是否补文件/服务样例、状态契约/矩阵、元数据「待发 1/4」与 12px 字号
 - [x] 服务页层级重做(2026-12-15):顶部发口令、页签计数、协议全称、在线/局域网状态分行;`svcs__bar` 可换行,390px 不横向溢出
 - [x] Android 系统返回黑屏(2026-12-15):WebView 启动占位页 → 壳页历史未清导致返回落回黑屏;`onPageFinished` 首屏后 `clearHistory`,CDP `Page.getNavigationHistory` 只剩 1 条
-- [ ] 扫码临时访问（前端已完成：服务页「临时分享」→ 一次性 ticket/二维码/链接对话框 + 停止；「我分享的」临时分享列表按 mine/managed 隔离展示，属主可停止全部、非属主仅自己；后端第一/二阶段已完成）：`docs/TEMP-FORWARD-DESIGN-2026-12-15.md` 为完整方案；**剩余**：Android `imtree://share` 仅转发模式、真实服务端到端验收/真机扫码；`docs/QR-TEMPORARY-ACCESS-2026-12-15.md` 保留登录二维码设计
+- [x] 扫码临时访问（2026-12-17 全部落地）：后端 v13 `svc:forward`/v14 `temp_shares`+`temp_sessions`、`POST/GET/DELETE /v1/temp-shares`、接收方 `POST /v1/temp-shares/{id}/stop`、`inspect`/`redeem`、agent token、`/s` 落地页、`/proxy` 唯一 cookie+严格路径+授权缓存+`CloseByShare`、grant/停用用户/群解散级联撤销与审计；前端服务页临时分享对话框（`qrcode-generator` 二维码、链接复制、倒计时、停止）与 mine/managed 隔离列表；Android `imtree://share` 仅转发模式（`AgentToken` + `OnlyService` 单服务映射、ForwardOnly 视图、停止/过期/退出撤销，不碰聊天库/engine.json）。**真机**：LG G8 深链进入 → `node:webdav` 本地回环映射 PROPFIND 207 → 停止按钮撤销（DB `recipient_stop`）→ 撤销后 ticket 拒绝；正常启动回登录页。方案见 `docs/TEMP-FORWARD-DESIGN-2026-12-15.md`（实现状态已更新），登录二维码见 `docs/QR-TEMPORARY-ACCESS-2026-12-15.md`
+- [ ] 临时转发真机残余验收：用手机相机实扫二维码（非 adb 注入深链）；用真实 `proto=http` 服务验证 ForwardOnly「在浏览器打开」（当前 dev 网关的 `node:webdav` 注册为 TCP，仅验证了深链/映射/停止）；LG 熄屏时 `input keyevent 4` 不被系统回放，返回键退出清理路径未做按键实测（UI「停止转发」与代码路径已覆盖）
 
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)

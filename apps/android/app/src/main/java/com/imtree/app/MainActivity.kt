@@ -22,9 +22,13 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -44,10 +48,13 @@ class MainActivity : Activity() {
     @Volatile private var shellHistoryCleared = false
     /** 网页上传:WebView 把系统选择器的结果回填到这里(同一时刻只有一个在等)。 */
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    /** 仅转发模式:由 imtree://share 深链进入;不加载聊天/文件/管理台。 */
+    @Volatile private var forwardMode = false
+    @Volatile private var bridgeAdded = false
 
-    private class ShellBridge(private val ctx: Context, private val tok: String) {
+    private class ShellBridge(private val ctx: Context) {
         @JavascriptInterface
-        fun token(): String = tok
+        fun token(): String = ShellProcess.currentToken()
 
         // ---- WebView 下载落盘桥 -------------------------------------------------
         // 网页下载是 Blob URL(<a download>),WebView 没有 DownloadListener 时不会落盘。
@@ -144,6 +151,8 @@ class MainActivity : Activity() {
         }
 
         // 先起前台服务(它负责拉起本机壳),再拿地址载入界面。
+        val initialShare = parseShareIntent(intent)
+        forwardMode = initialShare != null
         startForegroundService(Intent(this, EngineService::class.java))
 
         web = WebView(this).apply {
@@ -239,39 +248,128 @@ class MainActivity : Activity() {
             }
             loadData(
                 "<html><body style='margin:0;background:#141414;color:#8a8a8a;" +
-                    "font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh'>正在启动本机壳…</body></html>",
+                    "font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh'>" +
+                    (if (forwardMode) "正在准备临时转发…" else "正在启动本机壳…") + "</body></html>",
                 "text/html", "utf-8",
             )
         }
         setContentView(web)
 
-        Thread {
-            try {
-                val url = ShellProcess.ensureStarted(this)
-                val tok = ShellProcess.currentToken()
-                shellUri = Uri.parse(url)
-                Log.i("imtree-shell", "界面地址: $url")
+        Thread { startShell(initialShare) }.apply { isDaemon = true }.start()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val share = parseShareIntent(intent) ?: return
+        forwardMode = true
+        runOnUiThread {
+            shellHistoryCleared = false
+            web.loadData(
+                "<html><body style='margin:0;background:#141414;color:#8a8a8a;" +
+                    "font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh'>正在准备临时转发…</body></html>",
+                "text/html", "utf-8",
+            )
+        }
+        Thread { startShell(share) }.apply { isDaemon = true }.start()
+    }
+
+    /** 深链只接受 imtree://share?server=&ticket=（ticket 只在 fragment/query，不进日志）。 */
+    private fun parseShareIntent(intent: Intent?): Pair<String, String>? {
+        val data = intent?.data ?: return null
+        if (!"imtree".equals(data.scheme, ignoreCase = true) || !"share".equals(data.host, ignoreCase = true)) {
+            return null
+        }
+        val server = data.getQueryParameter("server")?.trim().orEmpty()
+        val ticket = data.getQueryParameter("ticket")?.trim().orEmpty()
+        if (server.isEmpty() || ticket.isEmpty() || ticket.length > 512) return null
+        return server to ticket
+    }
+
+    /** 起壳（或复用已有进程）并载入：有临时分享则先 ForwardRedeem，再进 ?forward=1。 */
+    private fun startShell(share: Pair<String, String>?) {
+        try {
+            val url = ShellProcess.ensureStarted(this)
+            val tok = ShellProcess.currentToken()
+            shellUri = Uri.parse(url)
+            Log.i("imtree-shell", "界面地址: $url")
+            if (share == null) {
+                shellHistoryCleared = false
                 runOnUiThread {
-                    web.addJavascriptInterface(ShellBridge(applicationContext, tok), "__imtreeBridge")
+                    installBridge()
                     web.loadUrl(url)
                 }
+                return
+            }
+            val body = JSONObject().put("server", share.first).put("ticket", share.second).toString()
+            val err = try {
+                shellPost(url, tok, "/__shell/ForwardRedeem", body)
+                null
             } catch (e: Exception) {
-                Log.e("imtree-shell", "启动失败: ${e.message}")
-                val safeMsg = TextUtils.htmlEncode(e.message ?: "未知错误")
-                runOnUiThread {
-                    Toast.makeText(this, e.message ?: "本机壳启动失败", Toast.LENGTH_LONG).show()
-                    web.loadData(
-                        "<html><body style='margin:24px;background:#141414;color:#e88;" +
-                            "font-family:sans-serif'>本机壳启动失败<br><br>$safeMsg</body></html>",
-                        "text/html", "utf-8",
-                    )
+                e.message ?: "兑换临时分享失败"
+            }
+            runOnUiThread {
+                installBridge()
+                shellHistoryCleared = false
+                if (err == null) {
+                    web.loadUrl("$url/?forward=1")
+                } else {
+                    Log.w("imtree-shell", "临时兑换失败: $err")
+                    web.loadUrl("$url/?forward=1&error=" + URLEncoder.encode(err, "UTF-8"))
                 }
             }
-        }.apply { isDaemon = true }.start()
+        } catch (e: Exception) {
+            Log.e("imtree-shell", "启动失败: ${e.message}")
+            val safeMsg = TextUtils.htmlEncode(e.message ?: "未知错误")
+            runOnUiThread {
+                Toast.makeText(this, e.message ?: "本机壳启动失败", Toast.LENGTH_LONG).show()
+                web.loadData(
+                    "<html><body style='margin:24px;background:#141414;color:#e88;" +
+                        "font-family:sans-serif'>本机壳启动失败<br><br>$safeMsg</body></html>",
+                    "text/html", "utf-8",
+                )
+            }
+        }
+    }
+
+    private fun installBridge() {
+        if (bridgeAdded) return
+        web.addJavascriptInterface(ShellBridge(applicationContext), "__imtreeBridge")
+        bridgeAdded = true
+    }
+
+    /** 调本机壳控制面（localhost，带 X-Imtree-Shell / token；错误抛出 JSON error）。 */
+    private fun shellPost(base: String, token: String, path: String, body: String): String {
+        val conn = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 5000
+            conn.readTimeout = 20000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("X-Imtree-Shell", "1")
+            conn.setRequestProperty("X-Imtree-Shell-Token", token)
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw RuntimeException("本机壳 HTTP $code")
+            val obj = JSONObject(text)
+            if (!obj.optBoolean("ok", false)) {
+                throw RuntimeException(obj.optString("error", "本机壳调用失败"))
+            }
+            return text
+        } finally {
+            conn.disconnect()
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (forwardMode) {
+            finish()
+            return
+        }
         if (this::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 
@@ -303,6 +401,20 @@ class MainActivity : Activity() {
         // 活动销毁时还挂着回调会让网页卡死(后续上传再也不弹)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        // 仅转发模式退出：撤销临时分享并停止本机壳/前台服务，不能在后台留下静默转发。
+        if (forwardMode && isFinishing) {
+            val appCtx = applicationContext
+            Thread {
+                try {
+                    val url = ShellProcess.ensureStarted(appCtx)
+                    val tok = ShellProcess.currentToken()
+                    if (tok.isNotEmpty()) shellPost(url, tok, "/__shell/ForwardStop", "{}")
+                } catch (_: Exception) {
+                }
+                ShellProcess.stop()
+                stopService(Intent(appCtx, EngineService::class.java))
+            }.apply { isDaemon = true }.start()
+        }
         super.onDestroy()
     }
 

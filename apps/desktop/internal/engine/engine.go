@@ -49,13 +49,16 @@ func cloneStatus(st Status) Status {
 
 // Config 是启动参数。
 type Config struct {
-	Cloud      string            // 云端 host:port(节点隧道口,默认 8445)
-	CAPEM      []byte            // 根 CA PEM(公网证书路线可用内置 ISRG Root X1)
-	L1         string            // 网页"发配对口令"拿到的一次性码
-	DeviceID   string            // 稳定设备号(宿主持久化)
-	DeviceName string            // 可读设备名
-	Mappings   map[string]string // service_id → 本地端口
-	StatePath  string            // 引擎状态文件(FileStore);空=仅内存
+	Cloud          string            // 云端 host:port(节点隧道口,默认 8445)
+	CAPEM          []byte            // 根 CA PEM(公网证书路线可用 UseSystemRoots)
+	L1             string            // 网页"发配对口令"拿到的一次性码
+	AgentToken     string            // 临时转发 agent 凭证（forward-only；不落盘不续期）
+	OnlyService    string            // forward-only：只允许映射该 service_id
+	UseSystemRoots bool              // true=系统根证书（公网证书路线）
+	DeviceID       string            // 稳定设备号(宿主持久化)
+	DeviceName     string            // 可读设备名
+	Mappings       map[string]string // service_id → 本地端口
+	StatePath      string            // 引擎状态文件(FileStore);空=仅内存
 }
 
 // Event 是转发给宿主的结构化事件(字段与 imtreeclient.Event 同名,便于直接映射)。
@@ -97,12 +100,15 @@ func New(onEvent func(Event)) *Manager {
 	m := &Manager{onEvent: onEvent}
 	m.newRunner = func(cfg Config, emit func(Event)) runner {
 		c := &imtreeclient.Client{
-			CloudAddr:  cfg.Cloud,
-			CAPEM:      cfg.CAPEM,
-			L1Code:     cfg.L1,
-			DeviceID:   cfg.DeviceID,
-			DeviceName: cfg.DeviceName,
-			Mappings:   cfg.Mappings,
+			CloudAddr:      cfg.Cloud,
+			CAPEM:          cfg.CAPEM,
+			L1Code:         cfg.L1,
+			AgentToken:     cfg.AgentToken,
+			OnlyService:    cfg.OnlyService,
+			UseSystemRoots: cfg.UseSystemRoots,
+			DeviceID:       cfg.DeviceID,
+			DeviceName:     cfg.DeviceName,
+			Mappings:       cfg.Mappings,
 			OnEvent: func(ev imtreeclient.Event) {
 				emit(Event{
 					Kind:      ev.Kind,
@@ -114,7 +120,7 @@ func New(onEvent func(Event)) *Manager {
 				})
 			},
 		}
-		if cfg.StatePath != "" {
+		if cfg.StatePath != "" && cfg.AgentToken == "" {
 			c.Store = imtreeclient.FileStore{Path: cfg.StatePath}
 		}
 		return c
@@ -127,7 +133,7 @@ func (m *Manager) Start(cfg Config) (Status, error) {
 	if cfg.Cloud == "" {
 		return Status{}, errors.New("云端地址不能为空")
 	}
-	if cfg.L1 == "" && cfg.DeviceID == "" {
+	if cfg.AgentToken == "" && cfg.L1 == "" && cfg.DeviceID == "" {
 		// 重启不需要新 L1:状态文件里有 refresh/access_token/device_id 时
 		// 引擎自己会续期(见 imtreeclient.session 的恢复路径)。
 		persisted := false

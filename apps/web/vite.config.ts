@@ -66,7 +66,8 @@ export default defineConfig({
     proxy: {
       "/v1": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
       "/files": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
-      "/s": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
+      // 必须用正则锚定：字符串 key 是前缀匹配，"/s" 会把 "/src/main.ts" 也代理到后端。
+      "^/s(?:\\?|$)": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
       "/proxy": { target: BACKEND, changeOrigin: false, secure: false, ...stripOrigin },
       "/ws": { target: BACKEND, ws: true, changeOrigin: false, secure: false, ...stripOrigin },
     },

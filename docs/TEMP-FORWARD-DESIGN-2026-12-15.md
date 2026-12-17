@@ -289,4 +289,14 @@ App 的临时 agent token 由 `auth.IssueAgentToken` 签发，TTL 取
 6. **撤销收口**：活跃流登记/`CloseByShare`、撤销 `svc:forward` 的 grant→share 级联、
    服务/群/用户停用级联、stop 端点、过期 GC、审计过滤、管理员查询。
 
-当前状态：设计已确认，**尚未实现**；先按 1→6 逐阶段验证 + commit，不跳过权限/撤销。
+当前状态（2026-12-17）：**阶段 1–6 + Android 仅转发模式均已落地**；后端/前端/Android 均提交并通过验证。
+Android 实现与上文设计一致：`imtree://share?server=&ticket=` → `MainActivity` 调本机壳
+`/__shell/ForwardRedeem`（按系统根/内置开发根 CA 重试 redeem，client=app）→ 以内存态
+`AgentToken` 启动单服务引擎（`OnlyService` 纵深校验，`StatePath` 为空，不碰聊天/engine.json）
+→ WebView 载入 `/?forward=1` 的 ForwardOnly 视图（只显示服务/协议/本地地址/倒计时/停止）。
+本地映射统一走回环 TCP 端口；`proto=http` 额外给「在浏览器打开」（经 `imtree-open://mapping`），
+其余协议显示地址供调用方使用。停止/到期/返回退出均关闭本地引擎并调用
+`POST /v1/temp-shares/{id}/stop`（接收方 agent token）；`ForwardStatus` 不下发 token。
+已用 LG G8（Android 10，arm64 debug 包）实测：深链进入仅转发、`node:webdav` 本地映射
+PROPFIND 207、停止后数据库 `temp_forward_revoke` + `recipient_stop` 且分享不可再用；
+撤销/已用 ticket 返回「分享不存在或已失效」。

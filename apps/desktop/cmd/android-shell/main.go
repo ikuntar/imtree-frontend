@@ -111,6 +111,9 @@ type control struct {
 	deviceName string
 	token      string
 	mu         sync.Mutex // 串行化引擎启停(HTTP 并发进来时不要交错)
+	fwdMu      sync.Mutex // 仅转发状态/定时器保护
+	fwd        *forwardSession
+	fwdTimer   *time.Timer
 }
 
 type reply struct {
@@ -286,6 +289,30 @@ func (c *control) register(mux *http.ServeMux) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		return nil, c.mgr.Unmap(a.ServiceID)
+	}))
+
+	// ---- 仅转发模式（imtree://share 临时分享） ----
+	mux.HandleFunc("/__shell/ForwardRedeem", wrap(func(r *http.Request) (any, error) {
+		var a struct {
+			Server string `json:"server"`
+			Ticket string `json:"ticket"`
+		}
+		if err := decode(r, &a); err != nil {
+			return nil, err
+		}
+		return c.forwardRedeem(r.Context(), a.Server, a.Ticket)
+	}))
+	mux.HandleFunc("/__shell/ForwardStatus", wrap(func(r *http.Request) (any, error) {
+		if err := decode(r, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return c.forwardStatus(), nil
+	}))
+	mux.HandleFunc("/__shell/ForwardStop", wrap(func(r *http.Request) (any, error) {
+		if err := decode(r, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return c.forwardStop()
 	}))
 }
 

@@ -69,6 +69,9 @@
         MapService: (serviceId, port, lan) => call("MapService", { serviceId, port, lan: !!lan }),
         UnmapService: (serviceId) => call("UnmapService", { serviceId }),
         StopEngine: () => call("StopEngine", {}),
+        // 仅转发模式（imtree://share 深链）：状态/停止由本机壳的临时转发控制面提供。
+        ForwardStatus: () => call("ForwardStatus", {}),
+        ForwardStop: () => call("ForwardStop", {}),
         // 映射端口在本机回环:交给 Kotlin 用系统浏览器打开(自定义 scheme 在 WebViewClient 里拦截)。
         OpenLocalMapping: (port) => {
           window.location.href = "imtree-open://mapping?port=" + encodeURIComponent(String(port));

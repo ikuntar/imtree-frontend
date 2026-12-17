@@ -15,15 +15,20 @@
   import Login from "./lib/Login.svelte";
   import NewChat from "./lib/NewChat.svelte";
   import GroupManage from "./lib/GroupManage.svelte";
+  import ForwardOnly from "./lib/ForwardOnly.svelte";
+
+  const forwardMode = new URLSearchParams(location.search).get("forward") === "1";
 
   onMount(() => {
-    void app.boot();
+    if (!forwardMode) void app.boot();
   });
 
   const view = $derived(app.activeId ? "chat" : "list");
 </script>
 
-{#if app.leaderBlocked}
+{#if forwardMode}
+  <ForwardOnly />
+{:else if app.leaderBlocked}
   <div class="login">
     <div class="login__card">
       <div class="login__brand">已在另一个标签页打开</div>
