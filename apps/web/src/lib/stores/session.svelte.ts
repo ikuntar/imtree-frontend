@@ -30,6 +30,8 @@ export class SessionStore {
   error = $state<string | null>(null);
   /** 真实模式下的服务门面。 */
   svc: ChatService | null = null;
+  /** 是否已完成真实登录(在线或已认证掉线重连中);未登录时界面必须停在 Login。 */
+  authed = $state(false);
   /** 当前门面占用的 IndexedDB 句柄与库名(切账号/登出要关掉并删库)。 */
   private activeKv: IdbKv | null = null;
   private activeDbName = "";
@@ -108,6 +110,7 @@ export class SessionStore {
 
   /** 进入离线演示:不连后端、不写真实账号库;壳里也允许。 */
   enterDemo(): void {
+    this.authed = false;
     this.demo = true;
     this.screen = "chats";
     this.connection = "offline";
@@ -119,6 +122,7 @@ export class SessionStore {
 
   /** 从离线演示返回登录页(壳里可重新填服务器)。 */
   leaveDemo(): void {
+    this.authed = false;
     this.demo = false;
     this.connection = "relogin";
     this.offlineAt = null;
@@ -186,10 +190,12 @@ export class SessionStore {
       this.svc!.ensureReconnect();
       this.meName = this.svc?.self?.name ?? username;
       this.demo = false;
+      this.authed = true;
+      this.connection = "online";
       await this.svc!.refreshConvs();
       await this.app.admin.loadRole();
     } catch (e) {
-      this.connection = "offline";
+      this.connection = "relogin";
       this.error = e instanceof Error ? e.message : String(e);
       throw e;
     }
@@ -297,7 +303,9 @@ export class SessionStore {
   }
 
   get needLogin(): boolean {
-    return this.connection === "relogin";
+    // 曾经只用 connection==="relogin"：登录中/连接失败时 connection 是 connecting/offline，
+    // App 会提前渲染聊天壳，看起来像"没连上就跳转了页面"。以 authed 为准：未认证必须停在 Login。
+    return !this.demo && (!this.authed || this.connection === "relogin");
   }
 
   private onServiceEvent(ev: ServiceEvent): void {
@@ -306,6 +314,11 @@ export class SessionStore {
       this.connection =
         ev.state === "online" ? "online" : ev.state === "auth_failed" ? "relogin" : ev.state === "connecting" ? "connecting" : "offline";
       this.markOffline(this.connection === "offline");
+      if (ev.state === "online") {
+        this.authed = true;
+      } else if (ev.state === "auth_failed") {
+        this.authed = false;
+      }
       // 冷启动(缓存凭证直接续上)不会走 login(),角色要在这里补取一次,
       // 否则管理员刷新页面后"管理"入口凭空消失(实测踩到)。
       if (ev.state === "online" && this.svc) {
@@ -351,10 +364,12 @@ export class SessionStore {
       this.svc!.ensureReconnect();
       this.meName = this.svc!.self?.name ?? username;
       this.demo = false;
+      this.authed = true;
+      this.connection = "online";
       await this.svc!.refreshConvs();
       await this.app.admin.loadRole();
     } catch (e) {
-      this.connection = "offline";
+      this.connection = "relogin";
       this.error = e instanceof Error ? e.message : String(e);
       throw e;
     }
@@ -420,6 +435,7 @@ export class SessionStore {
     this.app.servicesTab = "services";
     this.app.download = null;
     this.app.uploading = null;
+    this.authed = false;
     this.connection = "relogin";
   }
 

@@ -59,6 +59,15 @@
     return msg;
   }
 
+  /** 把输入的服务器地址归一化：dev 保持；缺协议补 https://；去掉末尾斜杠。
+   * 裸 "IP:端口" 若不补协议会被浏览器当相对路径（变成当前站点的 /IP:端口/ws）。 */
+  function normalizeServer(raw: string): string {
+    const s = raw.trim();
+    if (s === "" || s === "dev") return s;
+    const withScheme = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+    return withScheme.replace(/\/+$/, "");
+  }
+
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     app.error = null;
@@ -70,7 +79,8 @@
     if (mode === "register" && !invite) return;
     busy = true;
     try {
-      let target = server.replace(/\/+$/, "");
+      server = normalizeServer(server);
+      let target = server;
       // 逻辑服务器 = 用户填的真实后端地址(壳里 target 会被换成 127.0.0.1:<随机端口> 反代,
       // 按它分段本地库会导致每次启动都换库)
       const rawServer = target;
