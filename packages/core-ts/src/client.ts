@@ -10,6 +10,7 @@
  */
 
 import { FrameError, FrameReader, Type, decodeJson, encodeJson } from "./frame.ts";
+import { sha256Hex } from "./sha256.ts";
 import { policyFor } from "./errors.ts";
 import { MemoryStore } from "./store.ts";
 import { MemoryCredentials } from "./credentials.ts";
@@ -325,8 +326,7 @@ export class ImtreeClient {
       token = stored.refreshToken;
       this.credentials = { ...this.credentials, ...stored };
     }
-    if (this.spentRefresh.has(token)) throw new RefreshReplayedError();
-    this.spentRefresh.add(token);
+    if (!(await this.claimRefresh(token))) throw new RefreshReplayedError();
     return this.authWith({ proto_version: 1, method: "access_token", token, device_id: this.opts.deviceId });
   }
 
@@ -735,10 +735,23 @@ export class ImtreeClient {
   /**
    * 声明"这个 refresh 值我要提交了":同一值只允许提交一次(结果未知也不许重放)。
    * 返回 false = 这个值已经提交过,调用方必须放弃并要求重新登录。
+   * 同时持久化已提交摘要(spentRefreshHash)到凭证库，防止 F5 刷新后重放触发全端吊销。
    */
-  claimRefresh(token: string): boolean {
-    if (this.spentRefresh.has(token)) return false;
-    this.spentRefresh.add(token);
+  async claimRefresh(token: string): Promise<boolean> {
+    const h = sha256Hex(new TextEncoder().encode(token));
+    if (this.spentRefresh.has(h)) return false;
+    const stored = await this.creds.load();
+    if (stored?.spentRefreshHash === h) {
+      this.spentRefresh.add(h);
+      return false;
+    }
+    this.spentRefresh.add(h);
+    await this.creds.save({
+      ...stored,
+      deviceId: stored?.deviceId ?? this.opts.deviceId,
+      refreshToken: stored?.refreshToken ?? token,
+      spentRefreshHash: h,
+    });
     return true;
   }
 

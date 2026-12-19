@@ -26,7 +26,8 @@ export type { ErrAction, ErrPolicy } from "./errors.ts";
 export { MemoryStore } from "./store.ts";
 export type { ConvMeta, ConvState, Store, StoredMessage } from "./store.ts";
 
-export { ImtreeHttp, HttpError } from "./http.ts";
+export { ImtreeHttp, HttpError, secToMs, toEpochMs } from "./http.ts";
+export { Sha256, sha256Hex, sha256Blob } from "./sha256.ts";
 export type {
   FetchLike,
   HttpOptions,

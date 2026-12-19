@@ -16,6 +16,8 @@ export interface CredentialState {
   refreshToken?: string;
   /** RFC3339 字符串(AUTH_OK.expires_at)。 */
   expiresAt?: string;
+  /** 已提交给服务端但尚未收到轮换响应的 refresh 摘要(SHA-256 hex)，跨刷新防重放。 */
+  spentRefreshHash?: string;
 }
 export interface CredentialStore {
   load(): Promise<CredentialState | undefined>;

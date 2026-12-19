@@ -15,7 +15,7 @@
 
 import { ImtreeClient, NoCredentialsError, RefreshReplayedError } from "./client.ts";
 import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
-import { HttpError, ImtreeHttp } from "./http.ts";
+import { HttpError, ImtreeHttp, secToMs, toEpochMs } from "./http.ts";
 import { FileUploader } from "./files.ts";
 import type { UploadProgress, UploadResult, UploadSource } from "./files.ts";
 import type { ConvFilesParams, FetchLike, GrantRow } from "./http.ts";
@@ -53,6 +53,8 @@ export interface ChatServiceOptions {
   transport: () => Promise<Transport>;
   /** HTTP 基址,如 `https://127.0.0.1:8443`。 */
   httpBaseUrl: string;
+  /** 逻辑服务器地址（桌面壳本地反代端口每次随机时，用于稳定判定 account_owner，避免重启清缓存）。 */
+  logicalServer?: string;
   deviceId: string;
   /** 持久化后端(Web=IdbKv;Node/测试=MemoryKv)。 */
   kv: KvBackend;
@@ -246,7 +248,7 @@ export class ChatService {
         deviceId: me.device_id,
       };
       // 同一后端/同一本地库上若换了账号(如未登出直接重登),清掉上一个人的会话/消息/待发缓存
-      const ownerKey = `${this.opts.httpBaseUrl}|${this.self.userId}`;
+      const ownerKey = `${(this.opts.logicalServer || this.opts.httpBaseUrl).replace(/\/+$/, "")}|${this.self.userId}`;
       const prev = await this.opts.kv.get("kv", "account_owner");
       if (typeof prev === "string" && prev !== "" && prev !== ownerKey) {
         await this.store.clearAll();
@@ -363,8 +365,8 @@ export class ChatService {
 
   // ---------------------------------------------------------------- 命令
 
-  sendText(convId: string, body: string): Promise<SendResult> {
-    return this.client.sendText(convId, body);
+  sendText(convId: string, body: string, opts?: { clientMsgId?: string }): Promise<SendResult> {
+    return this.client.sendText(convId, body, "text", opts);
   }
 
   async markRead(convId: string, seq: number): Promise<void> {
@@ -486,7 +488,11 @@ export class ChatService {
 
   async adminAudit(params: { sinceDays?: number; limit?: number; action?: string } = {}) {
     const since_ts = params.sinceDays === undefined ? undefined : Math.floor(Date.now() / 1000) - params.sinceDays * 86400;
-    return this.http.adminAudit({ since_ts, limit: params.limit ?? 100, action: params.action || undefined });
+    const r = await this.http.adminAudit({ since_ts, limit: params.limit ?? 100, action: params.action || undefined });
+    return {
+      ...r,
+      entries: (r.entries ?? []).map((e) => ({ ...e, ts: secToMs(e.ts) })),
+    };
   }
 
   // ---------------------------------------------------------------- 服务控制面(M4)
@@ -497,16 +503,21 @@ export class ChatService {
     return r.services ?? [];
   }
 
-  /** 发一次性配对口令;明文只在返回值里出现一次,调用方显示后要抹掉。 */
+  /** 发一次性配对口令;明文只在返回值里出现一次,调用方显示后要抹掉。expiresAt 统一为毫秒。 */
   async issuePairCode(ttlSeconds: number): Promise<{ code: string; expiresAt: number }> {
     const r = await this.http.issueL1({ ttl_secs: ttlSeconds });
-    return { code: r.code, expiresAt: Math.floor(Date.parse(r.expires_at) / 1000) };
+    return { code: r.code, expiresAt: toEpochMs(r.expires_at) };
   }
 
-  /** 我持有的 / 我签发的授权。 */
+  /** 我持有的 / 我签发的授权（exp/created_at 统一为毫秒）。 */
   async listGrants(): Promise<{ held: GrantRow[]; issued: GrantRow[] }> {
     const r = await this.http.grants();
-    return { held: r.grants ?? [], issued: r.issued ?? [] };
+    const norm = (g: GrantRow): GrantRow => ({
+      ...g,
+      exp: g.exp ? secToMs(g.exp) : 0,
+      created_at: g.created_at ? secToMs(g.created_at) : undefined,
+    });
+    return { held: (r.grants ?? []).map(norm), issued: (r.issued ?? []).map(norm) };
   }
 
   /**
@@ -525,7 +536,7 @@ export class ChatService {
       perm: "svc:connect",
       exp_seconds: opts.expSeconds ?? 0,
     });
-    return { id: r.id, exp: r.exp, principal: r.principal };
+    return { id: r.id, exp: r.exp ? secToMs(r.exp) : 0, principal: r.principal };
   }
 
   /** 撤销授权(幂等:`revoked=false` 表示本来就不存在/已撤销/不是你的)。 */
@@ -534,15 +545,21 @@ export class ChatService {
     return Boolean(r.revoked);
   }
 
-  /** 临时分享列表(mine=自己发出的;managed=属主看服务全部)。 */
+  /** 临时分享列表(mine=自己发出的;managed=属主看服务全部;时间统一为毫秒)。 */
   async listTempShares(params: { view?: "mine" | "managed"; serviceId?: string } = {}) {
     const r = await this.http.tempShares(params);
-    return r.shares ?? [];
+    return (r.shares ?? []).map((s) => ({
+      ...s,
+      expires_at: toEpochMs(s.expires_at),
+      created_at: toEpochMs(s.created_at),
+      last_used_at: s.last_used_at ? toEpochMs(s.last_used_at) : undefined,
+    }));
   }
 
-  /** 生成一次性临时分享(二维码/ticket 只在响应中出现一次)。 */
-  createTempShare(serviceId: string, ttlSecs = 600) {
-    return this.http.createTempShare(serviceId, ttlSecs);
+  /** 生成一次性临时分享(二维码/ticket 只在响应中出现一次;expires_at 统一为毫秒)。 */
+  async createTempShare(serviceId: string, ttlSecs = 600) {
+    const r = await this.http.createTempShare(serviceId, ttlSecs);
+    return { ...r, expires_at: toEpochMs(r.expires_at) };
   }
 
   /** 撤销临时分享(属主/签发者);返回是否本次真正撤销。 */
@@ -585,7 +602,11 @@ export class ChatService {
 
   async listDevices() {
     const r = await this.http.devices();
-    return r.devices ?? [];
+    return (r.devices ?? []).map((d) => ({
+      ...d,
+      last_seen: secToMs(d.last_seen),
+      created_at: d.created_at ? secToMs(d.created_at) : undefined,
+    }));
   }
 
   async revokeDevice(deviceId: string): Promise<void> {
@@ -623,9 +644,9 @@ export class ChatService {
     return this.uploader;
   }
 
-  /** 只上传、不发消息(云盘页用)。 */
+  /** 只上传、不发消息(云盘页用;默认 expectMessage=false)。 */
   uploadFile(src: UploadSource, onProgress?: (p: UploadProgress) => void): Promise<UploadResult> {
-    return this.fileUploader().upload(src, onProgress);
+    return this.fileUploader().upload({ ...src, expectMessage: src.expectMessage ?? false }, onProgress);
   }
 
   /**
@@ -642,7 +663,7 @@ export class ChatService {
       meta?: Record<string, number | string>;
     } = {},
   ): Promise<{ file: UploadResult; send: SendResult }> {
-    const file = await this.uploadFile(src, opts.onProgress);
+    const file = await this.uploadFile({ ...src, expectMessage: true }, opts.onProgress);
     const kind = file.mime.startsWith("image/") ? "image" : "file";
     const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
       head: {
@@ -779,7 +800,7 @@ export class ChatService {
       const token = stored?.refreshToken ?? this.client.auth?.refresh_token;
       if (!token) throw new NoCredentialsError();
       // 同一个 refresh 值绝不提交第二次(结果未知也不重放,否则触发全端吊销)
-      if (!this.client.claimRefresh(token)) throw new RefreshReplayedError();
+      if (!(await this.client.claimRefresh(token))) throw new RefreshReplayedError();
 
       const fresh = await this.http.refreshAccess(token, this.opts.deviceId);
       // 先落盘、后使用:落盘失败就当本轮续期失败,绝不带着未持久化的值继续

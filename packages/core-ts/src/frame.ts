@@ -132,20 +132,36 @@ export function decodeJson(frame: Frame): Record<string, unknown> {
  */
 export class FrameReader {
   private buf: Uint8Array = new Uint8Array(0);
+  private head = 0;
+  private tail = 0;
 
   push(chunk: Uint8Array): Frame[] {
-    if (this.buf.length === 0) {
-      this.buf = chunk.slice();
-    } else {
-      const next = new Uint8Array(this.buf.length + chunk.length);
-      next.set(this.buf, 0);
-      next.set(chunk, this.buf.length);
-      this.buf = next;
+    if (chunk.length > 0) {
+      const unread = this.tail - this.head;
+      if (this.buf.length - this.tail >= chunk.length) {
+        this.buf.set(chunk, this.tail);
+        this.tail += chunk.length;
+      } else if (this.buf.length >= unread + chunk.length) {
+        if (unread > 0) this.buf.copyWithin(0, this.head, this.tail);
+        this.head = 0;
+        this.buf.set(chunk, unread);
+        this.tail = unread + chunk.length;
+      } else {
+        const needed = unread + chunk.length;
+        const cap = Math.max(4096, this.buf.length * 2, needed);
+        const next = new Uint8Array(cap);
+        if (unread > 0) next.set(this.buf.subarray(this.head, this.tail), 0);
+        next.set(chunk, unread);
+        this.buf = next;
+        this.head = 0;
+        this.tail = needed;
+      }
     }
     const frames: Frame[] = [];
     for (;;) {
-      if (this.buf.length < 4) break;
-      const dv = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
+      const avail = this.tail - this.head;
+      if (avail < 4) break;
+      const dv = new DataView(this.buf.buffer, this.buf.byteOffset + this.head, avail);
       const total = dv.getUint32(0, false);
       if (total > MAX_FRAME_BYTES) {
         throw new FrameError("FRAME_TOO_LARGE", `长度前缀声明 ${total} 超上限`);
@@ -153,20 +169,25 @@ export class FrameReader {
       if (total < HEADER_BYTES) {
         throw new FrameError("BAD_FRAME", `长度前缀声明 ${total} 小于帧头 ${HEADER_BYTES}`);
       }
-      if (this.buf.length < 4 + total) break;
-      const ver = this.buf[4];
+      if (avail < 4 + total) break;
+      const ver = this.buf[this.head + 4]!;
       if (ver !== FRAME_VERSION) {
         throw new FrameError("VERSION_MISMATCH", `帧头 ver=${ver},期望 ${FRAME_VERSION}`);
       }
       const header: FrameHeader = {
         ver,
-        type: this.buf[5],
+        type: this.buf[this.head + 5]!,
         flags: dv.getUint16(6, false),
         rid: dv.getUint32(8, false),
       };
-      const payload = this.buf.slice(4 + HEADER_BYTES, 4 + total);
+      const payload = this.buf.slice(this.head + 4 + HEADER_BYTES, this.head + 4 + total);
       frames.push({ header, payload });
-      this.buf = this.buf.slice(4 + total);
+      this.head += 4 + total;
+    }
+    if (this.head === this.tail) {
+      this.head = 0;
+      this.tail = 0;
+      if (this.buf.length > 65536) this.buf = new Uint8Array(0);
     }
     return frames;
   }

@@ -79,6 +79,8 @@ export interface UploadSource {
   size: number;
   mime?: string;
   blob: Blob;
+  /** 是否作为聊天附件发出（纯云盘上传传 false；默认 true 兼容旧调用方）。 */
+  expectMessage?: boolean;
 }
 
 export interface UploadResult {
@@ -201,7 +203,7 @@ export class FileUploader {
       sha256,
       chunk_size: this.chunkSize,
       mime,
-      expect_message: true,
+      expect_message: src.expectMessage ?? true,
     });
     const chunkSize = Number(res.chunk_size ?? this.chunkSize);
     const chunkTotal = Number(res.chunk_total ?? planChunks(src.size, chunkSize).length);

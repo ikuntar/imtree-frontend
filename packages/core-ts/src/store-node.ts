@@ -6,7 +6,8 @@
  * 崩溃时最多丢最后一次未落盘的变更,不会写坏文件(与后端 state.json 同一手法)。
  */
 
-import { readFileSync, writeFileSync, renameSync, mkdirSync, fsyncSync, openSync, closeSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { constants, readFileSync, writeFileSync, renameSync, mkdirSync, fsyncSync, openSync, closeSync, writeSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { MemoryStore } from "./store.ts";
@@ -87,10 +88,11 @@ export class FileBackedStore implements Store {
   flush(): void {
     if (this.closed) return;
     const data = JSON.stringify(this.inner.snapshot());
+    let tmp = "";
     try {
       mkdirSync(dirname(this.path), { recursive: true });
-      const tmp = `${this.path}.tmp`;
-      const fd = openSync(tmp, "w", 0o600);
+      tmp = `${this.path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+      const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
       try {
         writeSync(fd, data);
         fsyncSync(fd);
@@ -98,8 +100,16 @@ export class FileBackedStore implements Store {
         closeSync(fd);
       }
       renameSync(tmp, this.path);
+      tmp = "";
       this.lastError = null;
     } catch (e) {
+      if (tmp) {
+        try {
+          unlinkSync(tmp);
+        } catch {
+          /* ignore */
+        }
+      }
       this.lastError = e instanceof Error ? e : new Error(String(e));
     }
   }

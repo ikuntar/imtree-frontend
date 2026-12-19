@@ -17,6 +17,22 @@
 import { HTTP_ERRORS, policyFor } from "./errors.ts";
 import type { ErrPolicy } from "./errors.ts";
 
+/** 将秒或毫秒数值统一归一为 epoch 毫秒（0/非法返回 0）。 */
+export function secToMs(v: number | undefined): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return 0;
+  return v < 1e12 ? Math.round(v * 1000) : Math.round(v);
+}
+
+/** 将秒/毫秒/RFC3339 时间统一归一为 epoch 毫秒（非法返回 0）。 */
+export function toEpochMs(v: number | string | undefined): number {
+  if (typeof v === "number") return secToMs(v);
+  if (typeof v === "string" && v.trim()) {
+    const parsed = Date.parse(v);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
 export interface HttpErrorInit {
   code: string;
   message: string;

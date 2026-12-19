@@ -25,10 +25,12 @@ export interface Transport {
 export interface TcpTransportOptions {
   host: string;
   port: number;
-  /** 根 CA(PEM 字节)。给了就严格校验链;不给只用于本地调试(不安全)。 */
+  /** 根 CA(PEM 字节)。给了就按自签根校验链;不给时默认走系统根证书池严格校验。 */
   caPem?: Uint8Array;
   /** false = 明文 TCP(仅测试用)。 */
   tls?: boolean;
+  /** 显式跳过 TLS 校验(默认 false，仅本地调试用)。 */
+  insecureSkipVerify?: boolean;
 }
 
 export class NodeTcpTransport implements Transport {
@@ -57,16 +59,22 @@ export class NodeTcpTransport implements Transport {
     let sock: any;
     if (useTls) {
       const tls = await import("node:tls");
+      const net = await import("node:net");
       const ca = this.opts.caPem ? Buffer.from(this.opts.caPem) : undefined;
-      sock = tls.connect({
+      const tlsOpts: Record<string, unknown> = {
         host: this.opts.host,
         port: this.opts.port,
-        ca,
-        servername: this.opts.host,
-        rejectUnauthorized: Boolean(ca),
-        // 信任来自根 CA(配对时 TOFU 拿到),不依赖 DNS/IP SAN 主机名
-        checkServerIdentity: () => undefined,
-      });
+        rejectUnauthorized: this.opts.insecureSkipVerify === true ? false : true,
+      };
+      if (net.isIP(this.opts.host) === 0) {
+        tlsOpts.servername = this.opts.host;
+      }
+      if (ca) {
+        tlsOpts.ca = ca;
+        // 显式自签 CA 模式:信任来自配对根 CA(证书可能只带 IP SAN)
+        tlsOpts.checkServerIdentity = () => undefined;
+      }
+      sock = tls.connect(tlsOpts);
     } else {
       const net = await import("node:net");
       sock = net.connect({ host: this.opts.host, port: this.opts.port });
