@@ -12,7 +12,7 @@ workspace/s3-backend/
 workspace/*.log
 workspace/dev-data/
 workspace/dev-gateway.*
-workspace/commit-msg.txt
+workspace/commit-msg*.txt
 
 # 开发节点证书(私钥绝不能入库)
 workspace/dev-data/
@@ -38,3 +38,11 @@ workspace/android-probe/
 workspace/upstream/
 workspace/*.sh
 apps/desktop/frontend/wailsjs/
+
+# 禁止私钥文件入库
+*.key
+workspace/wintest-pki/
+
+# 构建/运行产物
+apps/desktop/android-shell
+scripts/dev/__pycache__/
