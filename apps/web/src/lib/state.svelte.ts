@@ -186,7 +186,7 @@ export class AppState {
   loadFiles() : Promise<void> { return this.files.loadFiles(); }
   uploadToCloud(file: File) : Promise<void> { return this.files.uploadToCloud(file); }
   removeFile(fileId: string) : Promise<void> { return this.files.removeFile(fileId); }
-  saveAttachment(fileId: string, name: string) : Promise<void> { return this.files.saveAttachment(fileId, name); }
+  saveAttachment(fileId: string, name: string, expectedSha256?: string) : Promise<void> { return this.files.saveAttachment(fileId, name, expectedSha256); }
 
   // ---- 管理台门面(向后兼容:组件继续用 app.adminUsers / app.loadAdminUsers()) ----
   get adminTab() { return this.admin.adminTab; }

@@ -245,7 +245,7 @@
           </div>
         {:else}
           {#if row.m.attachments?.length}
-            <Attachments items={row.m.attachments} onsave={(id, name) => app.saveAttachment(id, name)} />
+            <Attachments items={row.m.attachments} onsave={(id, name, sha256) => app.saveAttachment(id, name, sha256)} />
           {/if}
           {#if row.m.body}
             <div class="msg__body">{row.m.body}</div>

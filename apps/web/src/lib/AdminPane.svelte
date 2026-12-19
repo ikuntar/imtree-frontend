@@ -326,7 +326,7 @@
                 #{e.seq} {e.action}
                 {#if e.is_security_event}<span class="badge badge--warn">安全事件</span>{/if}
               </span>
-              <span class="frow__sub">{clockTime(e.ts * 1000)} · {e.actor.replace(/^user:/, "")} → {e.target || "—"}</span>
+              <span class="frow__sub">{clockTime(e.ts)} · {e.actor.replace(/^user:/, "")} → {e.target || "—"}</span>
             </div>
           </li>
         {/each}

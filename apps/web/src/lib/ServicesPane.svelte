@@ -33,7 +33,7 @@
     return app.services.some((s) => s.serviceId === serviceId && s.source === "owner");
   }
   function tempActive(t: { revoked: boolean; expires_at: number; used_count: number; max_uses: number }): boolean {
-    return !t.revoked && t.expires_at > Date.now() / 1000 && t.used_count < t.max_uses;
+    return !t.revoked && t.expires_at > Date.now() && t.used_count < t.max_uses;
   }
   function tempTarget(t: { service_id: string }): string {
     const s = app.services.find((x) => x.serviceId === t.service_id);
@@ -115,11 +115,8 @@
   {#if app.demo}
     <div class="empty">
       <h2>演示模式没有真实服务</h2>
-      {#if app.shellMode}
-        <p>这是离线演示，不会连接节点；返回登录并连接服务器后才有服务。</p>
-      {:else}
-        <p>用 <code>?server=dev</code> 连上本机后端后,这里会列出你能用的服务。</p>
-      {/if}
+      <p>这是离线演示，不会连接节点；退出离线演示并登录服务器后可查看服务。</p>
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
     </div>
   {:else if app.servicesLoading && app.services.length === 0}
     <div class="empty"><h2>正在取服务清单…</h2></div>
@@ -178,7 +175,7 @@
               <span class="frow__name">{tempTarget(t)} <span class="badge">临时转发</span></span>
               <span class="frow__sub">
                 {t.mode === "both" ? "App / 浏览器" : t.mode === "browser" ? "浏览器" : "App"}
-                · {tempActive(t) ? `到期 ${new Date(t.expires_at * 1000).toLocaleTimeString()}` : "已失效"}
+                · {tempActive(t) ? `到期 ${new Date(t.expires_at).toLocaleTimeString()}` : "已失效"}
                 · 签发者 {tempIssuer(t)}
                 {#if t.revoked_reason} · {t.revoked_reason}{/if}
               </span>
@@ -211,7 +208,7 @@
               <span class="frow__name">{g.resource}</span>
               <span class="frow__sub">
                 → {grantTarget(g)}
-                {#if g.kind === "acl"}· 长期策略(不自动过期){:else}· 凭证 · 到期 {new Date(g.exp * 1000).toLocaleString()}{/if}
+                {#if g.kind === "acl"}· 长期策略(不自动过期){:else}· 凭证 · 到期 {new Date(g.exp).toLocaleString()}{/if}
                 {#if g.revoked_reason}· 已失效:{g.revoked_reason}{/if}
               </span>
             </div>

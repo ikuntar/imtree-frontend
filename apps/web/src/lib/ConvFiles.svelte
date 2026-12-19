@@ -25,6 +25,7 @@
     name?: string;
     mime?: string;
     size?: number;
+    sha256?: string;
     w?: number;
     h?: number;
   };
@@ -299,7 +300,7 @@
             {#if app.deletedFiles[r.att.file_id]}
               <span class="att__gone">文件已删除</span>
             {:else}
-              <button class="link" type="button" onclick={() => app.saveAttachment(r.att.file_id, r.att.name ?? "file")}>下载</button>
+              <button class="link" type="button" onclick={() => app.saveAttachment(r.att.file_id, r.att.name ?? "file", r.att.sha256)}>下载</button>
             {/if}
           </li>
         {/each}

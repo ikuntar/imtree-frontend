@@ -7,10 +7,19 @@
    * 数据来自壳的 `GET /__list`(代理 PROPFIND);写操作直接打到聚合根,由它转发给上游 WebDAV。
    */
   import { fileSize } from "./format.ts";
-  import { saveBlobAndroid } from "./android-save.ts";
+  import { androidSaver, saveStreamAndroid } from "./android-save.ts";
   import { app } from "./state.svelte.ts";
 
   let { root, onclose }: { root: string; onclose: () => void } = $props();
+
+  let mountTokenPromise: Promise<string> | null = null;
+  async function mountHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+    const fn = (globalThis as unknown as { go?: { main?: { App?: { MountToken?: () => Promise<string> } } } }).go?.main?.App?.MountToken;
+    if (typeof fn !== "function") return extra;
+    if (!mountTokenPromise) mountTokenPromise = fn().catch(() => "");
+    const tok = await mountTokenPromise;
+    return tok ? { ...extra, "X-Imtree-Mount-Token": tok } : extra;
+  }
 
   type Entry = { name: string; dir: boolean; size: number; href: string; mtime?: string };
 
@@ -66,7 +75,7 @@
     anchor = null;
     confirmDelete = false;
     try {
-      const r = await fetch(`${root}/__list?p=${encodeURIComponent(p)}`);
+      const r = await fetch(`${root}/__list?p=${encodeURIComponent(p)}`, { headers: await mountHeaders() });
       if (!r.ok) throw new Error(`读取目录失败:HTTP ${r.status}`);
       const data = (await r.json()) as { entries?: Entry[] };
       if (seq !== loadSeq) return;
@@ -125,8 +134,15 @@
   /** 下载:fetch 成 Blob 再触发保存(WebView/Android 下 window.open 不可靠);大文件优先流式写盘。 */
   async function downloadEntry(en: Entry): Promise<void> {
     try {
-      const res = await fetch(full(en));
+      const res = await fetch(full(en), { headers: await mountHeaders() });
       if (!res.ok) throw new Error(`下载 ${en.name} 失败:HTTP ${res.status}`);
+      if (androidSaver()) {
+        const saved = await saveStreamAndroid(res, en.name);
+        if (saved !== null) {
+          app.notice = `已保存到 ${saved}`;
+          return;
+        }
+      }
       const total = Number(res.headers.get("content-length") ?? 0);
       const picker = (globalThis as { showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
       if (picker && total > 50 * 1024 * 1024 && res.body) {
@@ -142,12 +158,8 @@
         return;
       }
       const blob = await res.blob();
-      const saved = await saveBlobAndroid(blob, en.name);
-      if (saved !== null) {
-        app.notice = `已保存到 ${saved}`;
-        return;
-      }
-      const url = URL.createObjectURL(blob);
+      const safeBlob = new Blob([blob], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(safeBlob);
       const a = document.createElement("a");
       a.href = url;
       a.download = en.name;
@@ -190,7 +202,10 @@
   async function mkdir(name: string): Promise<void> {
     if (!name.trim() || atRoot) return;
     try {
-      const res = await fetch(`${root}${path.replace(/\/$/, "")}/${encodeURIComponent(name.trim())}/`, { method: "MKCOL" });
+      const res = await fetch(`${root}${path.replace(/\/$/, "")}/${encodeURIComponent(name.trim())}/`, {
+        method: "MKCOL",
+        headers: await mountHeaders(),
+      });
       if (!res.ok) app.error = `新建文件夹失败:HTTP ${res.status}`;
     } catch (e) {
       app.error = `新建文件夹失败:${e instanceof Error ? e.message : String(e)}`;
@@ -212,7 +227,10 @@
     try {
       const from = `${root}${path.replace(/\/$/, "")}/${encodeURIComponent(oldName)}`;
       const dest = `${root}${path.replace(/\/$/, "")}/${encodeURIComponent(to)}`;
-      const res = await fetch(from, { method: "MOVE", headers: { Destination: dest, Overwrite: "F" } });
+      const res = await fetch(from, {
+        method: "MOVE",
+        headers: await mountHeaders({ Destination: dest, Overwrite: "F" }),
+      });
       if (!res.ok) app.error = `重命名失败:HTTP ${res.status}`;
     } catch (e) {
       app.error = `重命名失败:${e instanceof Error ? e.message : String(e)}`;
@@ -227,7 +245,10 @@
     if (names.length === 0) return;
     for (const n of names) {
       try {
-        const res = await fetch(`${root}${path.replace(/\/$/, "")}/${encodeURIComponent(n)}`, { method: "DELETE" });
+        const res = await fetch(`${root}${path.replace(/\/$/, "")}/${encodeURIComponent(n)}`, {
+          method: "DELETE",
+          headers: await mountHeaders(),
+        });
         if (!res.ok) app.error = `删除 ${n} 失败:HTTP ${res.status}`;
       } catch (e) {
         app.error = `删除 ${n} 失败:${e instanceof Error ? e.message : String(e)}`;
@@ -247,7 +268,7 @@
         uploading = { name: f.name, pct: 0 };
         try {
           const url = `${root}${path.replace(/\/$/, "")}/${encodeURIComponent(f.name)}`;
-          const res = await fetch(url, { method: "PUT", body: f });
+          const res = await fetch(url, { method: "PUT", body: f, headers: await mountHeaders() });
           if (!res.ok) app.error = `上传 ${f.name} 失败:HTTP ${res.status}`;
         } catch (e) {
           app.error = `上传 ${f.name} 失败:${e instanceof Error ? e.message : String(e)}`;

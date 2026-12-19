@@ -31,7 +31,7 @@
     if (el && !el.open) el.showModal();
   });
 
-  const left = $derived(app.pair ? Math.max(0, Math.floor((app.pair.expiresAt * 1000 - now) / 1000)) : 0);
+  const left = $derived(app.pair ? Math.max(0, Math.floor((app.pair.expiresAt - now) / 1000)) : 0);
   const expired = $derived(Boolean(app.pair) && left <= 0);
   const mmss = $derived(`${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`);
 

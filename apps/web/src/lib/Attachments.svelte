@@ -24,7 +24,7 @@
     h?: number;
   }
 
-  let { items, onsave }: { items: Att[]; onsave: (id: string, name: string) => void } = $props();
+  let { items, onsave }: { items: Att[]; onsave: (id: string, name: string, sha256?: string) => void } = $props();
 
   let destroyed = false;
   onDestroy(() => (destroyed = true));
@@ -129,7 +129,7 @@
         {#if deleted(a)}
           <span class="att__gone">文件已删除</span>
         {:else}
-          <button class="link" type="button" onclick={() => onsave(a.file_id, a.name ?? "file")}>下载</button>
+          <button class="link" type="button" onclick={() => onsave(a.file_id, a.name ?? "file", a.sha256)}>下载</button>
         {/if}
       </figcaption>
     </figure>
@@ -143,7 +143,7 @@
       {#if deleted(a)}
         <span class="att__gone">文件已删除</span>
       {:else}
-        <button class="link" type="button" onclick={() => onsave(a.file_id, a.name ?? "file")}>下载</button>
+        <button class="link" type="button" onclick={() => onsave(a.file_id, a.name ?? "file", a.sha256)}>下载</button>
       {/if}
     </div>
   {/if}
@@ -160,7 +160,7 @@
       <div class="lightbox__bar">
         <span>{preview.name}</span>
         <span class="att__size">{preview.size ? fileSize(preview.size) : ""}</span>
-        <button class="btn btn--quiet btn--sm" type="button" onclick={() => onsave(preview!.file_id, preview!.name ?? "file")}>下载</button>
+        <button class="btn btn--quiet btn--sm" type="button" onclick={() => onsave(preview!.file_id, preview!.name ?? "file", preview!.sha256)}>下载</button>
         <button class="btn btn--quiet btn--sm" type="button" onclick={close}>关闭</button>
       </div>
     </div>

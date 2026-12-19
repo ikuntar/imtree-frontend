@@ -134,7 +134,7 @@ export class ServicesStore {
   /** 是否能对该服务发起临时分享（属主或持有 svc:forward）。 */
   canTempForward(serviceId: string): boolean {
     if (this.services.find((s) => s.serviceId === serviceId)?.source === "owner") return true;
-    const now = Date.now() / 1000;
+    const now = Date.now();
     return this.grants.held.some(
       (g) =>
         g.resource === `svc:${serviceId}` &&

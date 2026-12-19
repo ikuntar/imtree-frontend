@@ -40,6 +40,9 @@
         <button class="btn" type="button" onclick={() => app.forceTakeOver()}>在这里接管</button>
         <button class="btn btn--text" type="button" onclick={() => location.reload()}>重新检查</button>
       </div>
+      {#if app.error}
+        <p class="login__err">{app.error}</p>
+      {/if}
     </div>
   </div>
 {:else if app.needLogin}

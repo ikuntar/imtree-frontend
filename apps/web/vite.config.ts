@@ -40,7 +40,8 @@ const CSP = [
   "manifest-src 'self'",
   "base-uri 'none'",
   "form-action 'self'",
-  "frame-ancestors 'none'",
+  // 注意: 浏览器按规范忽略 <meta> 中的 frame-ancestors，防点击劫持(frame-ancestors 'none' + X-Frame-Options: DENY)
+  // 由 proxy.go 及生产反代通过 HTTP 响应头下发。
   "object-src 'none'",
 ].join("; ");
 

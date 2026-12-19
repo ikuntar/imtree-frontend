@@ -61,7 +61,76 @@ export function kvDbName(logicalServer: string, accountHint?: string): string {
 export type ShellApi = {
   StartProxy: (backend: string, caMode: string, caPath: string) => Promise<string>;
   PickCAFile?: () => Promise<string>;
+  LogoutCleanup?: () => Promise<unknown>;
+  StopEngine?: () => Promise<void>;
+  StopMount?: () => Promise<void>;
+  UnmountDrive?: (drive: string) => Promise<void>;
+  MountToken?: () => Promise<string>;
+  EngineStatus?: () => Promise<{ running: boolean }>;
+  StartEngine?: (
+    cloud: string,
+    caMode: string,
+    caPath: string,
+    code: string,
+    mappings: Record<string, string>,
+  ) => Promise<unknown>;
 };
+
+/** 从服务器 URL 推导默认云端帧地址(支持 IPv4/域名/IPv6 字面量)。 */
+export function deriveCloudAddr(server: string, framePort = "8444"): string {
+  const s = server.trim();
+  if (!s || s === "dev") return "";
+  try {
+    const u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    const host = u.hostname;
+    if (!host) return "";
+    const formatted = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    return `${formatted}:${framePort}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * 组装聚合挂载 specs: 同名共享目录在不同节点下自动加节点前缀去重，
+ * 并去重同一节点 WebDAV 的 MapService 调用。
+ */
+export async function buildMountSpecs(
+  shares: Array<{ nodeId: string; name: string }>,
+  services: Array<{ serviceId: string }>,
+  mapFn: (serviceId: string) => Promise<string>,
+): Promise<{ specs: Array<{ prefix: string; upstream: string }>; missing: string[]; mappedServiceIds: string[] }> {
+  const nameCounts = new Map<string, number>();
+  for (const sh of shares) {
+    nameCounts.set(sh.name, (nameCounts.get(sh.name) ?? 0) + 1);
+  }
+  const addrBySvc = new Map<string, string>();
+  const usedPrefix = new Set<string>();
+  const specs: Array<{ prefix: string; upstream: string }> = [];
+  const missing: string[] = [];
+
+  for (const sh of shares) {
+    const svc = services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
+    if (!svc) {
+      missing.push(sh.name);
+      continue;
+    }
+    let addr = addrBySvc.get(svc.serviceId);
+    if (!addr) {
+      addr = await mapFn(svc.serviceId);
+      addrBySvc.set(svc.serviceId, addr);
+    }
+    const cleanName = sh.name.replace(/\//g, "_").trim() || "share";
+    const base = (nameCounts.get(sh.name) ?? 0) > 1 ? `${sh.nodeId.replace(/\//g, "_")}-${cleanName}` : cleanName;
+    let prefix = base;
+    for (let i = 2; usedPrefix.has(prefix); i++) {
+      prefix = `${base}-${i}`;
+    }
+    usedPrefix.add(prefix);
+    specs.push({ prefix, upstream: addr });
+  }
+  return { specs, missing, mappedServiceIds: [...addrBySvc.keys()] };
+}
 
 /** 读取并校验 `window.go.main.App`:壳注入的对象,运行时类型不可信。 */
 export function shellApp(): ShellApi | undefined {

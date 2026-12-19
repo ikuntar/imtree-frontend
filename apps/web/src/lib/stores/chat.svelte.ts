@@ -10,6 +10,24 @@ import type { AppState } from "../state.svelte.ts";
 import { friendlyGroupError } from "./errors.ts";
 import { toUiMessage } from "./mappers.ts";
 
+function sortMessages(list: UiMessage[]): UiMessage[] {
+  return list.sort((a, b) => {
+    const aConf = a.seq > 0;
+    const bConf = b.seq > 0;
+    if (aConf && bConf) return a.seq - b.seq;
+    if (aConf !== bConf) return aConf ? -1 : 1;
+    return a.ts - b.ts;
+  });
+}
+
+function mergeConfirmedWithPending(confirmed: UiMessage[], existing: UiMessage[]): UiMessage[] {
+  const confirmedCids = new Set(confirmed.map((m) => m.clientMsgId).filter(Boolean));
+  const pending = existing.filter(
+    (m) => (m.state === "queued" || m.state === "failed") && (!m.clientMsgId || !confirmedCids.has(m.clientMsgId)),
+  );
+  return sortMessages([...confirmed, ...pending]);
+}
+
 export class ChatStore {
   private app: AppState;
 
@@ -59,7 +77,7 @@ export class ChatStore {
     }
     const conv = this.convs.find((c) => c.id === id);
     if (!conv) return;
-    const last = conv.messages[conv.messages.length - 1];
+    const last = [...conv.messages].reverse().find((m) => m.seq > 0);
     if (last && last.seq > conv.readSeq) conv.readSeq = last.seq;
     if (this.app.svc && last) void this.app.svc.markRead(id, last.seq).catch(() => {});
     if (this.app.svc) {
@@ -68,7 +86,10 @@ export class ChatStore {
         .then((msgs) => {
           // 期间列表可能已刷新(conv 对象被换掉):重新按 id 取,别改到旧对象上
           const cur = this.convs.find((c) => c.id === id);
-          if (cur) cur.messages = msgs.map((m) => toUiMessage(m, this.app.svc?.self?.userId ?? ""));
+          if (cur) {
+            const confirmed = msgs.map((m) => toUiMessage(m, this.app.svc?.self?.userId ?? ""));
+            cur.messages = mergeConfirmedWithPending(confirmed, cur.messages);
+          }
         })
         .catch((e: unknown) => {
           this.app.error = e instanceof Error ? e.message : String(e);
@@ -81,9 +102,9 @@ export class ChatStore {
     const text = body.trim();
     if (!conv || !text) return;
     const ts = Date.now();
-    const seq = (conv.messages[conv.messages.length - 1]?.seq ?? 0) + 1;
 
     if (!this.app.svc) {
+      const seq = (conv.messages[conv.messages.length - 1]?.seq ?? 0) + 1;
       const mine: UiMessage = {
         id: `local-${ts}`,
         seq,
@@ -99,10 +120,12 @@ export class ChatStore {
       return;
     }
 
-    const localId = `local-${ts}-${Math.round(Math.random() * 1e6)}`;
+    const clientMsgId = crypto.randomUUID();
+    const localId = `local-${clientMsgId}`;
     const local: UiMessage = {
       id: localId,
-      seq,
+      seq: 0,
+      clientMsgId,
       senderId: this.app.svc.self?.userId ?? "me",
       mine: true,
       body: text,
@@ -110,13 +133,20 @@ export class ChatStore {
       state: "queued",
       attempts: 0,
     };
-    conv.messages = [...conv.messages, local];
+    conv.messages = sortMessages([...conv.messages, local]);
     try {
-      const out = await this.app.svc.sendText(conv.id, text);
-      // 用服务端给的 seq/时间覆盖同一条(按住 id,不产生第二条)
-      conv.messages = conv.messages.map((m) =>
-        m.id === localId ? { ...m, seq: out.seq, ts: out.msgTs, state: "sent" as const } : m,
-      );
+      const out = await this.app.svc.sendText(conv.id, text, { clientMsgId });
+      // 若实时推送已写入同 seq，则移除本地占位；否则原地更新为服务端 seq/时间
+      const dupExists = conv.messages.some((m) => m.id !== localId && m.seq === out.seq);
+      if (dupExists) {
+        conv.messages = conv.messages.filter((m) => m.id !== localId);
+      } else {
+        conv.messages = sortMessages(
+          conv.messages.map((m) =>
+            m.id === localId ? { ...m, id: `${conv.id}-${out.seq}`, seq: out.seq, ts: out.msgTs, state: "sent" as const } : m,
+          ),
+        );
+      }
     } catch (e) {
       conv.messages = conv.messages.map((m) => (m.id === localId ? { ...m, state: "failed" as const } : m));
       this.app.error = e instanceof Error ? e.message : String(e);
@@ -131,7 +161,8 @@ export class ChatStore {
       const msgs = await this.app.svc.openConv(id);
       const conv = this.convs.find((c) => c.id === id);
       if (!conv) return;
-      conv.messages = msgs.map((m) => toUiMessage(m, this.app.svc?.self?.userId ?? ""));
+      const confirmed = msgs.map((m) => toUiMessage(m, this.app.svc?.self?.userId ?? ""));
+      conv.messages = mergeConfirmedWithPending(confirmed, conv.messages);
     } catch (e) {
       this.app.error = e instanceof Error ? e.message : String(e);
     }
@@ -308,12 +339,21 @@ export class ChatStore {
   async retryFailed(m: UiMessage): Promise<void> {
     const conv = this.active;
     if (!conv) return;
+    if (!m.clientMsgId) m.clientMsgId = crypto.randomUUID();
     m.state = "queued";
     if (this.app.svc) {
       try {
-        const out = await this.app.svc.sendText(conv.id, m.body);
-        m.seq = out.seq;
-        m.state = "sent";
+        const out = await this.app.svc.sendText(conv.id, m.body, { clientMsgId: m.clientMsgId });
+        const dupExists = conv.messages.some((x) => x !== m && x.seq === out.seq);
+        if (dupExists) {
+          conv.messages = conv.messages.filter((x) => x !== m);
+        } else {
+          m.id = `${conv.id}-${out.seq}`;
+          m.seq = out.seq;
+          m.ts = out.msgTs;
+          m.state = "sent";
+          sortMessages(conv.messages);
+        }
       } catch {
         m.state = "failed";
       }

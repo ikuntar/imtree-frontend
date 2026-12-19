@@ -1,11 +1,12 @@
 <script lang="ts">
   import { app, shellApp } from "./state.svelte.ts";
+  import { deriveCloudAddr } from "./stores/errors.ts";
   import Mark from "./Mark.svelte";
 
   const fromQuery = new URLSearchParams(location.search).get("server");
-  /** 壳里上次连过的后端(反代端口每次启动都变,存的是真实地址);坏了就当没有。 */
+  /** 上次连过的后端(壳里反代端口每次启动都变,普通浏览器裸访 `/` 也用它自动恢复);坏了就当没有。 */
   function lastServer(): { backend: string; caMode?: "public" | "self"; caPath: string } | null {
-    if (!app.shellMode || fromQuery) return null;
+    if (fromQuery) return null;
     try {
       const raw = localStorage.getItem("imtree.lastServer");
       if (!raw) return null;
@@ -21,9 +22,13 @@
     }
   }
   const stored = lastServer();
-  // 壳里没有 ?server=:预填上次的后端;没有就让用户填(本地联调一般是 https://127.0.0.1:8443)
+  const defaultWebServer = import.meta.env.DEV
+    ? "dev"
+    : location.origin.startsWith("http")
+      ? location.origin
+      : "";
   let server = $state(
-    app.shellMode ? (fromQuery ?? stored?.backend ?? "") : !fromQuery || fromQuery === "dev" ? "dev" : fromQuery,
+    app.shellMode ? (fromQuery ?? stored?.backend ?? "") : (fromQuery ?? stored?.backend ?? defaultWebServer),
   );
   let mode = $state<"login" | "register">("login");
   let username = $state("");
@@ -84,10 +89,9 @@
       // 逻辑服务器 = 用户填的真实后端地址(壳里 target 会被换成 127.0.0.1:<随机端口> 反代,
       // 按它分段本地库会导致每次启动都换库)
       const rawServer = target;
-      // 记下真实的云端主机(给桌面引擎的默认帧口用):https://host:8443 → host:8444
-      const bare = target.replace(/^https?:\/\//, "");
-      const host = bare.replace(/:\d+$/, "");
-      if (host && host !== "dev") app.engineCloud = `${host}:8444`;
+      // 记下真实的云端主机(给桌面引擎的默认帧口用):支持 IPv4/域名/IPv6
+      const cloud = deriveCloudAddr(target);
+      if (cloud) app.engineCloud = cloud;
       if (shell) {
         // 壳里:后端地址交给 Go 起本地反代,界面只连 127.0.0.1(证书由 Go 处理)
         target = await shell.StartProxy(target, caMode, caPath);
@@ -96,6 +100,9 @@
       }
       if (mode === "register") await app.register(target, invite, username, password, rawServer);
       else await app.login(target, username, password, rawServer);
+      if (!shell && rawServer) {
+        localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer }));
+      }
     } catch (err) {
       // 壳的 StartProxy 等非门面错误也要让用户看见;门面已写入的更具体错误不覆盖
       if (!app.error) app.error = err instanceof Error ? err.message : String(err);
@@ -114,7 +121,7 @@
 
     <label class="field">
       <span>服务器地址</span>
-      <input bind:value={server} placeholder="dev(本机联调)或 https://你的服务器:8443" autocomplete="url" required />
+      <input bind:value={server} placeholder={import.meta.env.DEV ? "dev(本机联调)或 https://你的服务器:8443" : "https://你的服务器:8443"} autocomplete="url" required />
     </label>
 
     {#if shell}

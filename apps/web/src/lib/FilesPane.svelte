@@ -5,6 +5,7 @@
    * 演示模式没有后端 → 明确说明,不假装有文件。
    */
   import { app } from "./state.svelte.ts";
+  import { buildMountSpecs } from "./stores/errors.ts";
   import { fileSize } from "./format.ts";
   import { blobUrls } from "./blobs.ts";
   import FileBrowser from "./FileBrowser.svelte";
@@ -40,13 +41,7 @@
     mountBusy = true;
     try {
       if (!app.demo && (app.shares.length === 0 || app.services.length === 0)) await app.loadServiceData();
-      const specs: Array<{ prefix: string; upstream: string }> = [];
-      for (const sh of app.shares) {
-        const svc = app.services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
-        if (!svc) continue;
-        const addr = await shell.MapService(svc.serviceId, 0);
-        specs.push({ prefix: sh.name, upstream: addr });
-      }
+      const { specs } = await buildMountSpecs(app.shares, app.services, (sid) => shell.MapService(sid, 0));
       if (specs.length === 0) {
         mountErr = "没有可浏览的共享目录:需要节点注册 `<node>:webdav` 服务,且目录对你有可见性。";
         return;
@@ -190,11 +185,8 @@
   {#if app.demo}
     <div class="empty">
       <h2>演示模式没有真实文件</h2>
-      {#if app.shellMode}
-        <p>这是离线演示，不会读取真实云盘；返回登录并连接服务器后才有文件。</p>
-      {:else}
-        <p>用 <code>?server=dev</code> 连上本机后端,这里会列出你云盘里的文件。</p>
-      {/if}
+      <p>这是离线演示，不会读取真实云盘；退出离线演示并登录服务器后可查看云盘文件。</p>
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
     </div>
   {:else if app.cloudLoading && app.cloud.length === 0}
     <div class="empty"><h2>正在取文件列表…</h2></div>

@@ -10,8 +10,18 @@ import type { ServiceEvent } from "@imtree/core/browser";
 import { demoConvs } from "../demo.ts";
 import { blobUrls } from "../blobs.ts";
 import type { AppState, Connection, Screen } from "../state.svelte.ts";
-import { endpoints, deviceId, deviceName, kvDbName, simpleHash, shellApp } from "./errors.ts";
+import { endpoints, deviceId, deviceName, kvDbName, simpleHash, shellApp, deriveCloudAddr } from "./errors.ts";
 import { toUiConv, toUiMessage } from "./mappers.ts";
+
+function sortUiMessages<T extends { seq: number; ts: number }>(list: T[]): T[] {
+  return list.sort((a, b) => {
+    const aConf = a.seq > 0;
+    const bConf = b.seq > 0;
+    if (aConf && bConf) return a.seq - b.seq;
+    if (aConf !== bConf) return aConf ? -1 : 1;
+    return a.ts - b.ts;
+  });
+}
 
 export class SessionStore {
   private app: AppState;
@@ -20,7 +30,7 @@ export class SessionStore {
     this.app = app;
   }
 
-  demo = $state(true);
+  demo = $state(false);
   screen = $state<Screen>("chats");
   connection = $state<Connection>("offline");
   /** 进入 offline 的时刻:短暂抖动(引擎/WS 1 秒级重连)不该被渲染成"连接已断开"。 */
@@ -55,6 +65,58 @@ export class SessionStore {
   /** 另一个标签页已持有连接(同 device_id 会互相顶号,所以这里主动让位)。 */
   leaderBlocked = $state(false);
   private releaseLeader: (() => void) | null = null;
+  private tabId =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `tab-${Math.random().toString(36).slice(2)}`;
+  private bc: BroadcastChannel | null = null;
+  private yieldWaiters = new Map<string, () => void>();
+
+  private ensureLeaderChannel(): BroadcastChannel | null {
+    if (typeof BroadcastChannel === "undefined") return null;
+    if (!this.bc) {
+      this.bc = new BroadcastChannel("imtree:leader");
+      this.bc.onmessage = (ev) => {
+        const msg = ev.data as { type?: string; from?: string; to?: string } | null;
+        if (!msg || msg.from === this.tabId) return;
+        if (msg.type === "takeover" && (this.releaseLeader || this.svc)) {
+          void this.yieldLeadership(msg.from ?? "");
+        } else if (msg.type === "yielded" && msg.to === this.tabId) {
+          const w = this.yieldWaiters.get(this.tabId);
+          if (w) {
+            this.yieldWaiters.delete(this.tabId);
+            w();
+          }
+        }
+      };
+    }
+    return this.bc;
+  }
+
+  private async yieldLeadership(requester: string): Promise<void> {
+    if (this.svc) {
+      try {
+        await this.svc.dispose();
+      } catch {
+        /* ignore */
+      }
+      this.svc = null;
+    }
+    this.activeKv?.close();
+    this.activeKv = null;
+    blobUrls.clear();
+    this.authed = false;
+    this.connection = "offline";
+    this.leaderBlocked = true;
+    const rel = this.releaseLeader;
+    this.releaseLeader = null;
+    rel?.();
+    try {
+      this.bc?.postMessage({ type: "yielded", from: this.tabId, to: requester });
+    } catch {
+      /* ignore */
+    }
+  }
 
   /** 我的裸用户 id(界面判断"这条是不是我"、授权列表里的"我自己")。 */
   get meId(): string {
@@ -87,6 +149,8 @@ export class SessionStore {
         try {
           const last = JSON.parse(raw) as { backend?: string; caMode?: string; caPath?: string };
           if (last.backend) {
+            const cloud = deriveCloudAddr(last.backend);
+            if (cloud) this.app.engineCloud = cloud;
             const proxyUrl = await api.StartProxy(last.backend, last.caMode || "public", last.caPath || "");
             if (!(await this.claimLeadership(forceLeader))) return;
             await this.connectReal(proxyUrl, last.backend);
@@ -99,11 +163,26 @@ export class SessionStore {
       this.connection = "relogin"; // needLogin → 渲染 Login(带服务器地址输入)
       return;
     }
-    this.demo = !server;
     if (!server) {
-      this.enterDemo();
+      this.demo = false;
+      // 普通浏览器裸访根路径 `/`: 默认进登录页（如有上次登录过的服务器则尝试自动续上，无凭证自然留在登录页）。
+      const raw = localStorage.getItem("imtree.lastServer");
+      if (raw) {
+        try {
+          const last = JSON.parse(raw) as { backend?: string };
+          if (last.backend) {
+            if (!(await this.claimLeadership(forceLeader))) return;
+            await this.connectReal(last.backend);
+            return;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      this.connection = "relogin";
       return;
     }
+    this.demo = false;
     if (!(await this.claimLeadership(forceLeader))) return;
     await this.connectReal(server);
   }
@@ -144,6 +223,11 @@ export class SessionStore {
    * 拿不到锁就让位,由界面提示"已在别处打开",而不是两边都连。
    */
   async claimLeadership(force = false): Promise<boolean> {
+    this.ensureLeaderChannel();
+    if (this.releaseLeader) {
+      this.leaderBlocked = false;
+      return true;
+    }
     if (force || typeof navigator === "undefined" || !navigator.locks) {
       this.leaderBlocked = false;
       return true;
@@ -167,11 +251,69 @@ export class SessionStore {
     return got;
   }
 
-  /** 用户在"已在别处打开"的提示里选择强行在此连接。 */
+  /** 用户在"已在别处打开"的提示里选择在此接管:通过 BroadcastChannel 通知旧页释放锁后再正常抢锁。 */
   async forceTakeOver(): Promise<void> {
-    this.leaderBlocked = false;
-    this.releaseLeader = null;
-    await this.boot(true);
+    this.error = null;
+    const ch = this.ensureLeaderChannel();
+    if (ch) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          this.yieldWaiters.delete(this.tabId);
+          resolve();
+        }, 1500);
+        this.yieldWaiters.set(this.tabId, () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        ch.postMessage({ type: "takeover", from: this.tabId });
+      });
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (await this.claimLeadership(false)) {
+        await this.boot(false);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    this.error = "另一个标签页未响应释放请求，请先关闭旧标签页后重试。";
+  }
+
+  /** 壳模式下上线后按配置自动启动/配对本机转发引擎(静默 best-effort，不阻断聊天)。 */
+  private async tryAutoStartEngine(opts: { allowPair: boolean }): Promise<void> {
+    if (!this.shellMode || !this.svc) return;
+    if (localStorage.getItem("imtree.autoEngine") === "0") return;
+    const api = shellApp();
+    if (!api || typeof api.EngineStatus !== "function" || typeof api.StartEngine !== "function") return;
+    try {
+      const st = await api.EngineStatus();
+      if (st?.running) return;
+      let caMode = (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public";
+      let caPath = "";
+      let cloud = localStorage.getItem("imtree.engineCloud") || this.app.engineCloud;
+      const raw = localStorage.getItem("imtree.lastServer");
+      if (raw) {
+        try {
+          const last = JSON.parse(raw) as { backend?: string; caMode?: string; caPath?: string };
+          if (last.caMode === "public" || last.caMode === "self") caMode = last.caMode;
+          if (typeof last.caPath === "string") caPath = last.caPath;
+          if (!cloud && last.backend) cloud = deriveCloudAddr(last.backend);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (!cloud) return;
+      try {
+        await api.StartEngine(cloud, caMode, caPath, "", {});
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (opts.allowPair && msg.includes("缺少配对口令")) {
+          const pair = await this.svc.issuePairCode(900);
+          await api.StartEngine(cloud, caMode, caPath, pair.code, {});
+        }
+      }
+    } catch {
+      /* 引擎自动启动失败不阻断聊天主流程 */
+    }
   }
 
   /** 注册:邀请码建号 + 立刻登录(服务端注册只建号、不发凭证)。 */
@@ -194,6 +336,7 @@ export class SessionStore {
       this.connection = "online";
       await this.svc!.refreshConvs();
       await this.app.admin.loadRole();
+      void this.tryAutoStartEngine({ allowPair: true });
     } catch (e) {
       this.connection = "relogin";
       this.error = e instanceof Error ? e.message : String(e);
@@ -238,6 +381,7 @@ export class SessionStore {
     const svc = await ChatService.open({
       transport: async () => WebSocketTransport.create({ url: ep.ws }),
       httpBaseUrl: ep.http,
+      logicalServer: targetLogical === "dev" ? ep.http : targetLogical,
       deviceId: deviceId(),
       deviceName: deviceName(),
       kv,
@@ -260,6 +404,7 @@ export class SessionStore {
     const svc = await ChatService.open({
       transport: async () => WebSocketTransport.create({ url: ep.ws }),
       httpBaseUrl: ep.http,
+      logicalServer: targetLogical === "dev" ? ep.http : targetLogical,
       deviceId: deviceId(),
       deviceName: deviceName(),
       kv,
@@ -325,6 +470,7 @@ export class SessionStore {
         const name = this.svc.self?.name;
         if (name) this.meName = name;
         void this.app.admin.loadRole();
+        void this.tryAutoStartEngine({ allowPair: false });
       }
       return;
     }
@@ -345,10 +491,13 @@ export class SessionStore {
       const conv = this.app.convs.find((c) => c.id === ev.convId);
       if (!conv) return;
       const m = toUiMessage(ev.message, this.svc?.self?.userId ?? "");
-      const i = conv.messages.findIndex((x) => x.seq === m.seq);
+      const cid = ev.message.client_msg_id;
+      const i = conv.messages.findIndex(
+        (x) => (m.seq > 0 && x.seq === m.seq) || (Boolean(cid) && x.clientMsgId === cid),
+      );
       if (i >= 0) conv.messages[i] = m;
       else conv.messages.push(m);
-      conv.messages.sort((a, b) => a.seq - b.seq);
+      sortUiMessages(conv.messages);
       return;
     }
   }
@@ -368,6 +517,7 @@ export class SessionStore {
       this.connection = "online";
       await this.svc!.refreshConvs();
       await this.app.admin.loadRole();
+      void this.tryAutoStartEngine({ allowPair: true });
     } catch (e) {
       this.connection = "relogin";
       this.error = e instanceof Error ? e.message : String(e);
@@ -378,9 +528,20 @@ export class SessionStore {
   // ---------------------------------------------------------------- 账号 / 登出
 
   async logout(): Promise<void> {
-    // 顺序不能换:先断图(在途加载作废)→ 再登出(服务门面清自己的分区)→ 再关库删库。
+    // 顺序不能换:先断图(在途加载作废)→ 清理壳侧引擎/反代/挂载与 engine.json → 再登出门面 → 关库删库。
     blobUrls.clear();
     blobUrls.use(null);
+    const api = shellApp();
+    if (api) {
+      if (typeof api.LogoutCleanup === "function") {
+        await api.LogoutCleanup().catch(() => {});
+      } else {
+        const drive = localStorage.getItem("imtree.mountDrive") || "W:";
+        await api.UnmountDrive?.(drive).catch(() => {});
+        await api.StopMount?.().catch(() => {});
+        await api.StopEngine?.().catch(() => {});
+      }
+    }
     if (this.svc) {
       await this.svc.logout();
       this.svc = null;

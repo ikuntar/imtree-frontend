@@ -40,7 +40,12 @@
     localStorage.setItem("imtree.engine.lan", v ? "1" : "0");
   }
 
-  let cloud = $state("");
+  let cloud = $state(localStorage.getItem("imtree.engineCloud") || "");
+  let autoEngine = $state(localStorage.getItem("imtree.autoEngine") !== "0");
+  function setAutoEngine(v: boolean): void {
+    autoEngine = v;
+    localStorage.setItem("imtree.autoEngine", v ? "1" : "0");
+  }
   // Android 壳:自托管服务器多为自签 CA(安装包内置开发根 CA),默认自签;桌面壳维持公网证书优先。
   let caMode = $state<"public" | "self">(
     (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public",
@@ -59,8 +64,8 @@
     const s = shell;
     if (!s) return;
     const host = location.hostname || "127.0.0.1";
-    if (app.engineCloud) cloud = app.engineCloud;
-    else void s.DefaultCloud(host).then((c) => (cloud = cloud || c));
+    if (app.engineCloud && !cloud) cloud = app.engineCloud;
+    else if (!cloud) void s.DefaultCloud(host).then((c) => (cloud = cloud || c));
     void s.EngineStatus().then((st) => (status = st));
     const timer = setInterval(() => {
       void s.EngineStatus().then((st) => {
@@ -108,6 +113,7 @@
     const mappings: Record<string, string> = {};
     busy = true;
     try {
+      localStorage.setItem("imtree.engineCloud", cloud.trim());
       status = await shell.StartEngine(cloud.trim(), caMode, caPath, code.trim(), mappings);
       code = ""; // 一次性码:交给引擎后立刻从界面抹掉
     } catch (e) {
@@ -254,6 +260,11 @@
         </div>
       {/if}
     {/if}
+
+    <label class="frow__sub" style="display:flex;gap:8px;align-items:center;margin:8px 0">
+      <input type="checkbox" checked={autoEngine} onchange={(e) => setAutoEngine(e.currentTarget.checked)} />
+      登录后自动启动本机引擎（登出时自动停止并清除本机引擎凭据）
+    </label>
 
     {#if err}<p class="acct__msg att__gone">{err}</p>{/if}
 

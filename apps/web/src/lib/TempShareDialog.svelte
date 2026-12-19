@@ -13,10 +13,10 @@
   let ttl = $state(600);
   let busy = $state(false);
   let copied = $state(false);
-  let now = $state(Math.floor(Date.now() / 1000));
+  let now = $state(Date.now());
 
   const ticker = setInterval(() => {
-    now = Math.floor(Date.now() / 1000);
+    now = Date.now();
   }, 1000);
   onDestroy(() => clearInterval(ticker));
 
@@ -24,7 +24,7 @@
     if (el && !el.open) el.showModal();
   });
 
-  const remaining = $derived(app.tempCreated ? Math.max(0, app.tempCreated.expires_at - now) : 0);
+  const remaining = $derived(app.tempCreated ? Math.max(0, Math.floor((app.tempCreated.expires_at - now) / 1000)) : 0);
   const qrDataUrl = $derived.by(() => {
     const created = app.tempCreated;
     if (!created) return "";

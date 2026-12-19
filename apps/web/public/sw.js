@@ -7,7 +7,7 @@
  *   - 导航请求 network-first,断网时回退到缓存的壳(离线也能打开,数据由 IndexedDB 供);
  *   - 带内容哈希的 /assets/* 走 cache-first(文件名变了就是新资源,永不脏)。
  */
-const VERSION = "imtree-v1";
+const VERSION = "imtree-v2";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {
@@ -32,11 +32,16 @@ self.addEventListener("activate", (event) => {
 
 /** 这些路径永远直连网络(数据面)。 */
 function isApi(url) {
+  const p = url.pathname;
   return (
-    url.pathname.startsWith("/v1") ||
-    url.pathname.startsWith("/files") ||
-    url.pathname.startsWith("/ws") ||
-    url.pathname.startsWith("/proxy")
+    p.startsWith("/v1") ||
+    p.startsWith("/files") ||
+    p.startsWith("/ws") ||
+    p.startsWith("/proxy") ||
+    p === "/s" ||
+    p.startsWith("/s/") ||
+    p.startsWith("/__shell") ||
+    p === "/healthz"
   );
 }
 
@@ -54,8 +59,12 @@ self.addEventListener("fetch", (event) => {
       (async () => {
         try {
           const fresh = await fetch(req);
-          const cache = await caches.open(VERSION);
-          cache.put("/index.html", fresh.clone());
+          const ct = (fresh.headers.get("content-type") || "").toLowerCase();
+          const isShellPath = url.pathname === "/" || url.pathname === "/index.html";
+          if (fresh.ok && fresh.status === 200 && !fresh.redirected && ct.includes("text/html") && isShellPath) {
+            const cache = await caches.open(VERSION);
+            cache.put("/index.html", fresh.clone());
+          }
           return fresh;
         } catch {
           const cache = await caches.open(VERSION);

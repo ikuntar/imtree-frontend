@@ -10,6 +10,8 @@ export type MsgState = "sent" | "read" | "queued" | "failed";
 export interface UiMessage {
   id: string;
   seq: number;
+  /** 发送幂等键(仅本地待发/失败消息保留，供重试复用)。 */
+  clientMsgId?: string;
   senderId: string;
   mine: boolean;
   body: string;

@@ -8,6 +8,7 @@
    *  - 群授权的目标显示**群名**,拿不到就显示 id 尾巴,不显示 `conv:xxx` 原串。
    */
   import { app } from "./state.svelte.ts";
+  import { buildMountSpecs } from "./stores/errors.ts";
   import { shortTime } from "./format.ts";
 
   let oldPwd = $state("");
@@ -27,7 +28,9 @@
   /** 桌面壳 API(浏览器里没有 → 挂载按钮不渲染)。 */
   type ShellApi = {
     MapService(serviceId: string, port: number): Promise<string>;
+    UnmapService?(serviceId: string): Promise<void>;
     StartMount(specs: Array<{ prefix: string; upstream: string }>): Promise<string>;
+    StopMount?(): Promise<void>;
     MountDrive(drive: string): Promise<void>;
     UnmountDrive(drive: string): Promise<void>;
     WebClientReady(): Promise<boolean>;
@@ -36,6 +39,15 @@
   /** 只有壳同时提供挂载/聚合接口时才显示盘符控件(旧壳/手机壳没有)。 */
   const canMountDrive = $derived(typeof shell?.MountDrive === "function" && typeof shell?.StartMount === "function");
   let mountBusy = $state(false);
+  const DRIVE_LETTERS = Array.from({ length: 23 }, (_, i) => `${String.fromCharCode(68 + i)}:`);
+  const savedDrive = localStorage.getItem("imtree.mountDrive") || "W:";
+  let driveLetter = $state(DRIVE_LETTERS.includes(savedDrive) ? savedDrive : "W:");
+  function setDrive(v: string): void {
+    if (!DRIVE_LETTERS.includes(v)) return;
+    driveLetter = v;
+    localStorage.setItem("imtree.mountDrive", v);
+  }
+  let mountedServiceIds: string[] = [];
   /** 选项:是否自动尝试挂盘符(默认试一次,失败不弹 UAC,直接退到内置浏览)。 */
   let autoMount = $state(localStorage.getItem("imtree.automount") !== "0");
   function setAutoMount(v: boolean): void {
@@ -54,30 +66,25 @@
     try {
       // 刚进页面时服务清单可能还没到:先补一次,否则会把"缺 WebDAV 服务"误报给用户
       if (app.services.length === 0) await app.loadServiceData();
-      const specs: Array<{ prefix: string; upstream: string }> = [];
-      const missing: string[] = [];
-      for (const sh of app.shares) {
-        const svc = app.services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
-        if (!svc) {
-          missing.push(sh.name);
-          continue;
-        }
-        const addr = await shell.MapService(svc.serviceId, 0);
-        specs.push({ prefix: sh.name, upstream: addr });
-      }
+      const { specs, missing, mappedServiceIds } = await buildMountSpecs(
+        app.shares,
+        app.services,
+        (sid) => shell.MapService(sid, 0),
+      );
+      mountedServiceIds = mappedServiceIds;
       if (specs.length === 0) {
         app.error = missing.length
           ? `这些目录所在节点没有注册 WebDAV 服务:${missing.join("、")}`
           : "没有可挂载的共享目录。";
         return;
       }
-      const root = await shell.StartMount(specs);
+      await shell.StartMount(specs);
       // 按约定:默认尝试一次挂盘符,但**绝不触发 UAC**;不行就退到应用内浏览。
       const ready = autoMount ? await shell.WebClientReady() : false;
       if (ready) {
         try {
-          await shell.MountDrive("W:");
-          app.notice = `已挂到 W:(聚合了 ${specs.length} 个目录${missing.length ? `,${missing.length} 个缺 WebDAV 服务` : ""})`;
+          await shell.MountDrive(driveLetter);
+          app.notice = `已挂到 ${driveLetter}(聚合了 ${specs.length} 个目录${missing.length ? `,${missing.length} 个缺 WebDAV 服务` : ""})`;
           return;
         } catch (e) {
           app.notice = `挂盘符失败(${e instanceof Error ? e.message : String(e)}),改用应用内浏览。`;
@@ -102,8 +109,17 @@
     if (!shell) return;
     mountBusy = true;
     try {
-      await shell.UnmountDrive("W:");
-      app.notice = "已断开 W:。";
+      await shell.UnmountDrive(driveLetter).catch(() => {});
+      await shell.StopMount?.().catch(() => {});
+      const toUnmap = new Set([
+        ...mountedServiceIds,
+        ...app.services.filter((s) => s.serviceId.endsWith(":webdav")).map((s) => s.serviceId),
+      ]);
+      for (const sid of toUnmap) {
+        await shell.UnmapService?.(sid).catch(() => {});
+      }
+      mountedServiceIds = [];
+      app.notice = `已断开 ${driveLetter} 并停止共享挂载与端口。`;
     } catch (e) {
       app.error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -136,10 +152,10 @@
     return r.replace(/^svc:/, "");
   }
 
-  /** 剩余时间(秒级 exp;到 0 就是已过期)。 */
-  function remain(exp: number): string {
-    if (!exp) return "长期";
-    const left = exp - Math.floor(Date.now() / 1000);
+  /** 剩余时间(毫秒级 exp;到 0 就是已过期)。 */
+  function remain(expMs: number): string {
+    if (!expMs) return "长期";
+    const left = Math.floor((expMs - Date.now()) / 1000);
     if (left <= 0) return "已过期";
     if (left > 86400 * 30) return `${Math.round(left / 86400 / 30)} 个月`;
     if (left > 3600) return `${Math.round(left / 3600)} 小时`;
@@ -193,7 +209,7 @@
                 {#if d.current}<span class="badge badge--own">本机</span>{/if}
               </span>
               <span class="frow__sub">
-                {d.lastSeen ? `最后活跃 ${shortTime(d.lastSeen * 1000)}` : "从未活跃"}
+                {d.lastSeen ? `最后活跃 ${shortTime(d.lastSeen)}` : "从未活跃"}
               </span>
             </div>
             <div class="frow__act">
@@ -287,11 +303,22 @@
     </p>
     {#if canMountDrive && app.shares.length > 0}
       <div class="acct__form">
+        <select
+          class="input"
+          style="width:72px"
+          aria-label="挂载盘符"
+          value={driveLetter}
+          onchange={(e) => setDrive((e.currentTarget as HTMLSelectElement).value)}
+        >
+          {#each DRIVE_LETTERS as dl (dl)}
+            <option value={dl}>{dl}</option>
+          {/each}
+        </select>
         <button class="btn btn--sm" type="button" disabled={mountBusy} onclick={mountAll}>
-          全部挂到 W:
+          全部挂到 {driveLetter}
         </button>
-        <button class="btn btn--text btn--sm" type="button" disabled={mountBusy} onclick={unmountAll}>断开 W:</button>
-        <span class="frow__sub">只占一个盘符;每个目录是 W: 下的一个文件夹</span>
+        <button class="btn btn--text btn--sm" type="button" disabled={mountBusy} onclick={unmountAll}>断开 {driveLetter}</button>
+        <span class="frow__sub">只占一个盘符;每个目录是 {driveLetter} 下的一个文件夹</span>
         <label class="frow__sub" style="display:flex;gap:6px;align-items:center">
           <input type="checkbox" checked={autoMount} onchange={(e) => setAutoMount((e.currentTarget as HTMLInputElement).checked)} />
           自动尝试挂盘符(失败不弹 UAC)

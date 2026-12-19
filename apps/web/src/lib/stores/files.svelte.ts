@@ -3,10 +3,11 @@
  *
  * 从 state.svelte.ts 拆出;AppState 门面保持 app.cloud / app.uploading / app.attachFile() 等 API 不变。
  */
+import { Sha256, sha256Blob } from "@imtree/core/browser";
 import type { AppState } from "../state.svelte.ts";
 import { friendlyFileError } from "./errors.ts";
 import { imageMeta } from "./mappers.ts";
-import { saveBlobAndroid } from "../android-save.ts";
+import { androidSaver, saveStreamAndroid } from "../android-save.ts";
 
 export class FilesStore {
   private app: AppState;
@@ -41,7 +42,7 @@ export class FilesStore {
     const conv = this.app.active;
     if (!conv) return;
     if (!this.app.svc) {
-      this.app.error = "演示模式下不能上传文件:用 ?server=dev 连本机后端再试。";
+      this.app.error = "演示模式下不能上传文件：请先退出离线演示并登录服务器。";
       return;
     }
     if (conv.frozen) {
@@ -102,7 +103,7 @@ export class FilesStore {
   /** 只上传(不进会话):云盘页的"上传到云盘"。 */
   async uploadToCloud(file: File): Promise<void> {
     if (!this.app.svc) {
-      this.app.error = "演示模式下不能上传文件:用 ?server=dev 连本机后端再试。";
+      this.app.error = "演示模式下不能上传文件：请先退出离线演示并登录服务器。";
       return;
     }
     this.uploading = { name: file.name, phase: "hash", done: 0, total: file.size };
@@ -137,7 +138,7 @@ export class FilesStore {
    * - 否则整包 Blob 交给浏览器(单文件上限 100MiB,内存扛得住)。
    * - 410(已删/已回收)→ 记下来,消息里改成"文件已删除",不再给下载。
    */
-  async saveAttachment(fileId: string, name: string): Promise<void> {
+  async saveAttachment(fileId: string, name: string, expectedSha256?: string): Promise<void> {
     if (!this.app.svc) {
       this.app.error = "演示模式下没有真实文件。";
       return;
@@ -145,34 +146,66 @@ export class FilesStore {
     try {
       const res = await this.app.svc.openFileStream(fileId);
       const total = Number(res.headers.get("content-length") ?? 0);
+      // Android 壳: 直接流式消费 Response，绝不整包缓冲 100MiB Blob
+      if (androidSaver()) {
+        this.download = { name: name || "file", done: 0, total };
+        const saved = await saveStreamAndroid(res, name || "file", {
+          expectedSha256,
+          onProgress: (done, t) => {
+            this.download = { name: name || "file", done, total: t || total };
+          },
+        });
+        this.download = null;
+        if (saved !== null) {
+          this.app.notice = `已保存到 ${saved}`;
+          return;
+        }
+      }
       const picker = (globalThis as { showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle> })
         .showSaveFilePicker;
       if (picker && total > 50 * 1024 * 1024 && res.body) {
         const handle = await picker({ suggestedName: name || "file" });
         const writable = await handle.createWritable();
         const reader = res.body.getReader();
+        const hasher = expectedSha256 ? new Sha256() : null;
         let done = 0;
         this.download = { name: name || "file", done: 0, total };
-        for (;;) {
-          const { done: end, value } = await reader.read();
-          if (end) break;
-          if (value) {
-            await writable.write(value);
-            done += value.byteLength;
-            this.download = { name: name || "file", done, total };
+        try {
+          for (;;) {
+            const { done: end, value } = await reader.read();
+            if (end) break;
+            if (value) {
+              if (hasher) hasher.update(value);
+              await writable.write(value);
+              done += value.byteLength;
+              this.download = { name: name || "file", done, total };
+            }
           }
+          if (hasher && expectedSha256 && hasher.digestHex().toLowerCase() !== expectedSha256.trim().toLowerCase()) {
+            await writable.abort();
+            throw new Error("文件完整性校验失败（SHA-256 不匹配），已中止保存。");
+          }
+          await writable.close();
+        } catch (err) {
+          try {
+            await writable.abort();
+          } catch {
+            /* ignore */
+          }
+          throw err;
         }
-        await writable.close();
         this.download = null;
         return;
       }
       const blob = await res.blob();
-      const saved = await saveBlobAndroid(blob, name || "file");
-      if (saved !== null) {
-        this.app.notice = `已保存到 ${saved}`;
-        return;
+      if (expectedSha256) {
+        const actual = await sha256Blob(blob);
+        if (actual.toLowerCase() !== expectedSha256.trim().toLowerCase()) {
+          throw new Error("文件完整性校验失败（SHA-256 不匹配），已中止下载。");
+        }
       }
-      const url = URL.createObjectURL(blob);
+      const safeBlob = new Blob([blob], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(safeBlob);
       const a = document.createElement("a");
       a.href = url;
       a.download = name || "file";
