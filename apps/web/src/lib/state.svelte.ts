@@ -55,6 +55,8 @@ export class AppState {
   set offlineAt(v) { this.session.offlineAt = v; }
   get meName() { return this.session.meName; }
   set meName(v) { this.session.meName = v; }
+  get meEmail() { return this.session.meEmail; }
+  set meEmail(v) { this.session.meEmail = v; }
   get error() { return this.session.error; }
   set error(v) { this.session.error = v; }
   get svc() { return this.session.svc; }
@@ -88,8 +90,14 @@ export class AppState {
     username: string,
     password: string,
     logicalServer?: string,
-  ) : Promise<void> { return this.session.register(server, inviteCode, username, password, logicalServer); }
+    email?: string,
+    emailCode?: string,
+  ) : Promise<void> { return this.session.register(server, inviteCode, username, password, logicalServer, email, emailCode); }
   login(server: string, username: string, password: string, logicalServer?: string) : Promise<void> { return this.session.login(server, username, password, logicalServer); }
+  loginWithEmailCode(server: string, email: string, code: string, logicalServer?: string) : Promise<void> { return this.session.loginWithEmailCode(server, email, code, logicalServer); }
+  fetchAuthCapabilities(server: string) : Promise<{ email_code_enabled: boolean }> { return this.session.fetchAuthCapabilities(server); }
+  sendLoginEmailCode(server: string, email: string) : Promise<{ status: string; cooldown_secs: number }> { return this.session.sendLoginEmailCode(server, email); }
+  sendRegisterEmailCode(server: string, email: string, inviteCode: string) : Promise<{ status: string; cooldown_secs: number }> { return this.session.sendRegisterEmailCode(server, email, inviteCode); }
   logout() : Promise<void> { return this.session.logout(); }
 
   // ---- 聊天门面 ----
@@ -165,6 +173,9 @@ export class AppState {
   loadAccount() : Promise<void> { return this.servicesStore.loadAccount(); }
   revokeDevice(id: string) : Promise<void> { return this.servicesStore.revokeDevice(id); }
   changePassword(oldPwd: string, newPwd: string) : Promise<boolean> { return this.servicesStore.changePassword(oldPwd, newPwd); }
+  sendAccountEmailCode(purpose: "change_password" | "change_email_old" | "change_email_new" | "bind_email", newEmail?: string) : Promise<number | null> { return this.servicesStore.sendAccountEmailCode(purpose, newEmail); }
+  changePasswordByEmailCode(emailCode: string, newPwd: string) : Promise<boolean> { return this.servicesStore.changePasswordByEmailCode(emailCode, newPwd); }
+  changeEmail(body: { new_email: string; new_email_code: string; password?: string; old_email_code?: string }) : Promise<{ ok: boolean; status?: "bound" | "changed"; revokedOthers?: boolean }> { return this.servicesStore.changeEmail(body); }
   loadConvResources(convId: string) : Promise<void> { return this.servicesStore.loadConvResources(convId); }
   bindShareToConv(shareId: string, convId: string) : Promise<void> { return this.servicesStore.bindShareToConv(shareId, convId); }
   unbindShare(shareId: string) : Promise<void> { return this.servicesStore.unbindShare(shareId); }
@@ -221,7 +232,7 @@ export class AppState {
   set resetPwd(v) { this.admin.resetPwd = v; }
   loadRole() : Promise<void> { return this.admin.loadRole(); }
   loadAdminUsers() : Promise<void> { return this.admin.loadAdminUsers(); }
-  adminCreateUser(name: string, password: string, role: "admin" | "member") : Promise<boolean> { return this.admin.adminCreateUser(name, password, role); }
+  adminCreateUser(name: string, password: string, role: "admin" | "member", email?: string) : Promise<boolean> { return this.admin.adminCreateUser(name, password, role, email); }
   adminToggleDisabled(u: AdminUserRow) : Promise<void> { return this.admin.adminToggleDisabled(u); }
   adminResetUserPassword(u: AdminUserRow) : Promise<void> { return this.admin.adminResetUserPassword(u); }
   clearResetPassword() : void { return this.admin.clearResetPassword(); }

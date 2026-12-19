@@ -281,6 +281,7 @@ export class ImtreeClient {
       proto_version: 1,
       method: "password",
       username,
+      identifier: username,
       password,
       device_id: this.opts.deviceId,
     });
@@ -291,18 +292,32 @@ export class ImtreeClient {
   private password: string | undefined;
 
   /** 口令登录(成功后凭证写入 creds,并由 start() 的重连循环接管)。 */
-  async authPassword(username: string, password: string): Promise<AuthOk> {
-    this.username = username;
+  async authPassword(identifier: string, password: string): Promise<AuthOk> {
+    this.username = identifier;
     this.password = password;
     const ok = await this.authWith({
       proto_version: 1,
       method: "password",
-      username,
+      username: identifier,
+      identifier,
       password,
       device_id: this.opts.deviceId,
     });
     this.password = undefined;
     return ok;
+  }
+
+  /**
+   * 邮箱验证码登录(一次性验证码:不缓存、不进入重连状态;成功后凭证写入 creds)。
+   */
+  async authEmailCode(email: string, code: string): Promise<AuthOk> {
+    return this.authWith({
+      proto_version: 1,
+      method: "email_code",
+      email: email.trim().toLowerCase(),
+      code: code.trim(),
+      device_id: this.opts.deviceId,
+    });
   }
 
   /** 手动续期(语义同 authenticate 的 refresh 分支,同样串行且不重放)。 */

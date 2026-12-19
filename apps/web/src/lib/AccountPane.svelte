@@ -7,14 +7,70 @@
    *  - 改密副作用 = 除本机外全部下线,要说清楚;
    *  - 群授权的目标显示**群名**,拿不到就显示 id 尾巴,不显示 `conv:xxx` 原串。
    */
+  import { onDestroy } from "svelte";
   import { app } from "./state.svelte.ts";
   import { buildMountSpecs } from "./stores/errors.ts";
   import { shortTime } from "./format.ts";
 
+  let pwdMethod = $state<"password" | "email_code">("password");
   let oldPwd = $state("");
+  let pwdEmailCode = $state("");
   let newPwd = $state("");
   let confirmPwd = $state("");
   let pwdMsg = $state<string | null>(null);
+  let pwdCodeBusy = $state(false);
+  let pwdCooldown = $state(0);
+
+  let emailAuthMethod = $state<"password" | "old_email_code">("password");
+  let emailPwd = $state("");
+  let oldEmailCode = $state("");
+  let newEmail = $state("");
+  let newEmailCode = $state("");
+  let emailMsg = $state<string | null>(null);
+  let emailBusy = $state(false);
+  let oldEmailCodeBusy = $state(false);
+  let newEmailCodeBusy = $state(false);
+  let oldEmailCooldown = $state(0);
+  let newEmailCooldown = $state(0);
+  let copiedId = $state(false);
+
+  const timers: Record<string, ReturnType<typeof setInterval> | null> = {
+    pwd: null,
+    oldEmail: null,
+    newEmail: null,
+  };
+  onDestroy(() => {
+    for (const k of Object.keys(timers)) {
+      if (timers[k]) clearInterval(timers[k]!);
+    }
+  });
+  function runCooldown(key: "pwd" | "oldEmail" | "newEmail", secs: number, setVal: (v: number) => void): void {
+    if (timers[key]) clearInterval(timers[key]!);
+    let left = Math.max(1, Math.floor(secs || 60));
+    setVal(left);
+    timers[key] = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        setVal(0);
+        if (timers[key]) {
+          clearInterval(timers[key]!);
+          timers[key] = null;
+        }
+      } else {
+        setVal(left);
+      }
+    }, 1000);
+  }
+  async function copyUserId(): Promise<void> {
+    if (!app.meId) return;
+    try {
+      await navigator.clipboard.writeText(app.meId);
+      copiedId = true;
+      setTimeout(() => (copiedId = false), 2000);
+    } catch {
+      app.error = "浏览器不让复制:请手动选中用户 ID。";
+    }
+  }
   let busy = $state(false);
   let confirmLogout = $state(false);
   /** 吊销设备 / 撤销授权都要点两次(误点一次不可逆)。 */
@@ -162,10 +218,27 @@
     return `${Math.max(1, Math.round(left / 60))} 分钟`;
   }
 
+  async function sendPwdCode(): Promise<void> {
+    pwdMsg = null;
+    app.error = null;
+    if (!app.meEmail) {
+      pwdMsg = "请先在下方绑定邮箱。";
+      return;
+    }
+    pwdCodeBusy = true;
+    const cd = await app.sendAccountEmailCode("change_password");
+    pwdCodeBusy = false;
+    if (cd !== null) {
+      runCooldown("pwd", cd, (v) => (pwdCooldown = v));
+      pwdMsg = "验证码已发送到当前绑定邮箱。";
+    }
+  }
+
   async function savePassword(): Promise<void> {
     pwdMsg = null;
-    if (!oldPwd || !newPwd) {
-      pwdMsg = "旧口令和新口令都要填。";
+    app.error = null;
+    if (!newPwd) {
+      pwdMsg = "新口令不能为空。";
       return;
     }
     if ([...newPwd].length < 8) {
@@ -176,12 +249,100 @@
       pwdMsg = "两次输入的新口令不一样。";
       return;
     }
+    let ok = false;
     busy = true;
-    const ok = await app.changePassword(oldPwd, newPwd);
+    if (pwdMethod === "email_code") {
+      if (!app.meEmail) {
+        pwdMsg = "请先在下方绑定邮箱。";
+        busy = false;
+        return;
+      }
+      if (!pwdEmailCode.trim()) {
+        pwdMsg = "请输入邮箱验证码。";
+        busy = false;
+        return;
+      }
+      ok = await app.changePasswordByEmailCode(pwdEmailCode.trim(), newPwd);
+    } else {
+      if (!oldPwd) {
+        pwdMsg = "旧口令不能为空。";
+        busy = false;
+        return;
+      }
+      ok = await app.changePassword(oldPwd, newPwd);
+    }
     busy = false;
     if (ok) {
-      oldPwd = newPwd = confirmPwd = "";
+      oldPwd = pwdEmailCode = newPwd = confirmPwd = "";
       pwdMsg = "已改好:其他设备都下线了,这台保持登录。";
+    }
+  }
+
+  async function sendOldEmailCode(): Promise<void> {
+    emailMsg = null;
+    app.error = null;
+    oldEmailCodeBusy = true;
+    const cd = await app.sendAccountEmailCode("change_email_old");
+    oldEmailCodeBusy = false;
+    if (cd !== null) {
+      runCooldown("oldEmail", cd, (v) => (oldEmailCooldown = v));
+      emailMsg = "验证码已发送到原邮箱。";
+    }
+  }
+
+  async function sendNewEmailCode(): Promise<void> {
+    emailMsg = null;
+    app.error = null;
+    const target = newEmail.trim().toLowerCase();
+    if (!target) {
+      emailMsg = "请先输入新邮箱地址。";
+      return;
+    }
+    const purpose = app.meEmail ? "change_email_new" : "bind_email";
+    newEmailCodeBusy = true;
+    const cd = await app.sendAccountEmailCode(purpose, target);
+    newEmailCodeBusy = false;
+    if (cd !== null) {
+      runCooldown("newEmail", cd, (v) => (newEmailCooldown = v));
+      emailMsg = "验证码已发送到新邮箱。";
+    }
+  }
+
+  async function saveEmail(): Promise<void> {
+    emailMsg = null;
+    app.error = null;
+    const target = newEmail.trim().toLowerCase();
+    if (!target || !newEmailCode.trim()) {
+      emailMsg = "请填写新邮箱和新邮箱验证码。";
+      return;
+    }
+    const isBound = Boolean(app.meEmail);
+    const body: { new_email: string; new_email_code: string; password?: string; old_email_code?: string } = {
+      new_email: target,
+      new_email_code: newEmailCode.trim(),
+    };
+    if (!isBound || emailAuthMethod === "password") {
+      if (!emailPwd) {
+        emailMsg = "请输入当前口令。";
+        return;
+      }
+      body.password = emailPwd;
+    } else {
+      if (!oldEmailCode.trim()) {
+        emailMsg = "请输入原邮箱验证码。";
+        return;
+      }
+      body.old_email_code = oldEmailCode.trim();
+    }
+    emailBusy = true;
+    const res = await app.changeEmail(body);
+    emailBusy = false;
+    if (res.ok) {
+      emailPwd = oldEmailCode = newEmail = newEmailCode = "";
+      emailAuthMethod = "password";
+      emailMsg = res.revokedOthers
+        ? "邮箱已修改:其他设备都下线了,这台保持登录。"
+        : "邮箱已绑定。";
     }
   }
 </script>
@@ -194,6 +355,35 @@
       <button class="btn btn--sm btn--text" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
     </section>
   {/if}
+  <section class="acct__block">
+    <h2>账号信息</h2>
+    <ul class="flist">
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">用户名</span>
+          <span class="frow__name">{app.meName}</span>
+        </div>
+      </li>
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">用户 ID（可用于密码登录）</span>
+          <span class="frow__name" style="font-family:var(--font-mono, monospace);font-size:13px">{app.meId || "—"}</span>
+        </div>
+        {#if app.meId}
+          <div class="frow__act">
+            <button class="link" type="button" onclick={() => void copyUserId()}>{copiedId ? "已复制" : "复制"}</button>
+          </div>
+        {/if}
+      </li>
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">绑定邮箱</span>
+          <span class="frow__name">{app.meEmail || "未绑定"}</span>
+        </div>
+      </li>
+    </ul>
+  </section>
+
   <section class="acct__block">
     <h2>设备</h2>
     {#if app.devices.length === 0}
@@ -231,13 +421,94 @@
   <section class="acct__block">
     <h2>改口令</h2>
     <p class="acct__hint">改完之后,除这台设备外的其它设备全部下线。</p>
+    <div class="seg" role="tablist" aria-label="改口令验证方式" style="margin-bottom:8px">
+      <button
+        class="seg__i"
+        class:seg__i--on={pwdMethod === "password"}
+        type="button"
+        role="tab"
+        aria-selected={pwdMethod === "password"}
+        onclick={() => { pwdMethod = "password"; pwdMsg = null; }}
+      >用旧口令</button>
+      <button
+        class="seg__i"
+        class:seg__i--on={pwdMethod === "email_code"}
+        type="button"
+        role="tab"
+        aria-selected={pwdMethod === "email_code"}
+        onclick={() => { pwdMethod = "email_code"; pwdMsg = null; }}
+      >用邮箱验证码</button>
+    </div>
     <div class="acct__form">
-      <input class="input" type="password" bind:value={oldPwd} placeholder="旧口令" aria-label="旧口令" />
+      {#if pwdMethod === "email_code"}
+        {#if !app.meEmail}
+          <p class="acct__hint">请先在下方绑定邮箱后再使用验证码改口令。</p>
+        {:else}
+          <div style="display:flex;gap:8px;align-items:center">
+            <input class="input" style="flex:1" bind:value={pwdEmailCode} placeholder="6 位邮箱验证码" inputmode="numeric" maxlength={6} aria-label="邮箱验证码" />
+            <button class="btn btn--sm btn--text" type="button" disabled={pwdCodeBusy || pwdCooldown > 0} onclick={() => void sendPwdCode()}>
+              {pwdCooldown > 0 ? `${pwdCooldown}s 后重发` : pwdCodeBusy ? "发送中…" : "发送验证码"}
+            </button>
+          </div>
+        {/if}
+      {:else}
+        <input class="input" type="password" bind:value={oldPwd} placeholder="旧口令" aria-label="旧口令" />
+      {/if}
       <input class="input" type="password" bind:value={newPwd} placeholder="新口令" aria-label="新口令" />
       <input class="input" type="password" bind:value={confirmPwd} placeholder="再输一次新口令" aria-label="确认新口令" />
-      <button class="btn btn--sm" type="button" disabled={busy} onclick={savePassword}>改口令</button>
+      <button class="btn btn--sm" type="button" disabled={busy || (pwdMethod === "email_code" && !app.meEmail)} onclick={savePassword}>改口令</button>
     </div>
     {#if pwdMsg}<p class="acct__msg">{pwdMsg}</p>{/if}
+  </section>
+
+  <section class="acct__block">
+    <h2>{app.meEmail ? "修改邮箱" : "绑定邮箱"}</h2>
+    {#if app.meEmail}
+      <p class="acct__hint">当前邮箱：{app.meEmail}。修改邮箱后，除这台设备外的其他设备都会下线。</p>
+      <div class="seg" role="tablist" aria-label="身份验证方式" style="margin-bottom:8px">
+        <button
+          class="seg__i"
+          class:seg__i--on={emailAuthMethod === "password"}
+          type="button"
+          role="tab"
+          aria-selected={emailAuthMethod === "password"}
+          onclick={() => { emailAuthMethod = "password"; emailMsg = null; }}
+        >用当前口令</button>
+        <button
+          class="seg__i"
+          class:seg__i--on={emailAuthMethod === "old_email_code"}
+          type="button"
+          role="tab"
+          aria-selected={emailAuthMethod === "old_email_code"}
+          onclick={() => { emailAuthMethod = "old_email_code"; emailMsg = null; }}
+        >用原邮箱验证码</button>
+      </div>
+    {:else}
+      <p class="acct__hint">绑定后可使用邮箱+密码或邮箱+验证码登录，也可用验证码修改口令。</p>
+    {/if}
+    <div class="acct__form">
+      {#if !app.meEmail || emailAuthMethod === "password"}
+        <input class="input" type="password" bind:value={emailPwd} placeholder="当前口令" aria-label="当前口令" />
+      {:else}
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="input" style="flex:1" bind:value={oldEmailCode} placeholder="原邮箱 6 位验证码" inputmode="numeric" maxlength={6} aria-label="原邮箱验证码" />
+          <button class="btn btn--sm btn--text" type="button" disabled={oldEmailCodeBusy || oldEmailCooldown > 0} onclick={() => void sendOldEmailCode()}>
+            {oldEmailCooldown > 0 ? `${oldEmailCooldown}s 后重发` : oldEmailCodeBusy ? "发送中…" : "发送原邮箱码"}
+          </button>
+        </div>
+      {/if}
+      <input class="input" type="email" bind:value={newEmail} placeholder="新邮箱地址" aria-label="新邮箱地址" />
+      <div style="display:flex;gap:8px;align-items:center">
+        <input class="input" style="flex:1" bind:value={newEmailCode} placeholder="新邮箱 6 位验证码" inputmode="numeric" maxlength={6} aria-label="新邮箱验证码" />
+        <button class="btn btn--sm btn--text" type="button" disabled={newEmailCodeBusy || newEmailCooldown > 0 || !newEmail.trim()} onclick={() => void sendNewEmailCode()}>
+          {newEmailCooldown > 0 ? `${newEmailCooldown}s 后重发` : newEmailCodeBusy ? "发送中…" : "发送新邮箱码"}
+        </button>
+      </div>
+      <button class="btn btn--sm" type="button" disabled={emailBusy} onclick={() => void saveEmail()}>
+        {app.meEmail ? "修改邮箱" : "绑定邮箱"}
+      </button>
+    </div>
+    {#if emailMsg}<p class="acct__msg">{emailMsg}</p>{/if}
   </section>
 
   <section class="acct__block">

@@ -82,6 +82,7 @@ export interface SelfIdentity {
   name: string;
   role: string;
   deviceId: string;
+  email: string;
 }
 
 export class ChatService {
@@ -208,8 +209,13 @@ export class ChatService {
    * 注册:用邀请码建号,然后**立刻用同一组用户名口令登录**(服务端注册只建号、不发凭证)。
    * 返回登录结果;失败时抛 HttpError(码见 API §1.1:邀请码无效/重名/限速)。
    */
-  async register(inviteCode: string, username: string, password: string): Promise<AuthOk> {
-    await this.http.redeemInvite(inviteCode, username.trim(), password);
+  async register(
+    inviteCode: string,
+    username: string,
+    password: string,
+    opts?: { email?: string; emailCode?: string },
+  ): Promise<AuthOk> {
+    await this.http.redeemInvite(inviteCode, username.trim(), password, opts);
     return this.login(username.trim(), password);
   }
 
@@ -235,6 +241,14 @@ export class ChatService {
     return ok;
   }
 
+  /** 邮箱验证码只登录一次(不挂重连循环;验证码一次性,不缓存)。 */
+  async loginWithEmailCode(email: string, code: string): Promise<AuthOk> {
+    await this.client.connect();
+    const ok = await this.client.authEmailCode(email, code);
+    await this.bootstrap();
+    return ok;
+  }
+
   /** 已登录时拉齐身份 + 会话列表(幂等)。 */
   async bootstrap(): Promise<void> {
     const auth = this.client.auth;
@@ -246,6 +260,7 @@ export class ChatService {
         name: me.name,
         role: me.role,
         deviceId: me.device_id,
+        email: me.email ?? "",
       };
       // 同一后端/同一本地库上若换了账号(如未登出直接重登),清掉上一个人的会话/消息/待发缓存
       const ownerKey = `${(this.opts.logicalServer || this.opts.httpBaseUrl).replace(/\/+$/, "")}|${this.self.userId}`;
@@ -438,8 +453,8 @@ export class ChatService {
     return this.http.adminUser(id);
   }
 
-  adminCreateUser(name: string, password: string, role: "admin" | "member" = "member") {
-    return this.http.adminCreateUser({ name, password, role });
+  adminCreateUser(name: string, password: string, role: "admin" | "member" = "member", email?: string) {
+    return this.http.adminCreateUser(email === undefined ? { name, password, role } : { name, password, role, email });
   }
 
   adminDisableUser(id: string, reason?: string) {
@@ -616,6 +631,31 @@ export class ChatService {
   /** 改密(服务端副作用:除当前设备外全部凭证吊销)。 */
   async changePassword(oldPassword: string, newPassword: string): Promise<void> {
     await this.http.changePassword(oldPassword, newPassword);
+  }
+
+  /** 发送已登录账号的邮箱验证码(改密/改邮箱/绑定邮箱)。 */
+  sendAccountEmailCode(
+    purpose: "change_password" | "change_email_old" | "change_email_new" | "bind_email",
+    newEmail?: string,
+  ): Promise<{ status: string; cooldown_secs: number }> {
+    return this.http.sendAccountEmailCode(purpose, newEmail);
+  }
+
+  /** 邮箱验证码改密(双方式之一;服务端会吊销其他设备凭证)。 */
+  async changePasswordByEmailCode(emailCode: string, newPassword: string): Promise<void> {
+    await this.http.changePasswordByEmailCode(emailCode, newPassword);
+  }
+
+  /** 修改/绑定邮箱;成功后同步本地身份里的 email。 */
+  async changeEmail(body: {
+    new_email: string;
+    new_email_code: string;
+    password?: string;
+    old_email_code?: string;
+  }): Promise<{ user_id: string; email: string; status: "bound" | "changed"; revoked_others: boolean }> {
+    const res = await this.http.changeEmail(body);
+    if (this.self) this.self.email = res.email;
+    return res;
   }
 
   /** 登出:作废当前会话(失败也继续)→ 停连接 → 清全部本地缓存与凭证,防止跨账号串库。 */

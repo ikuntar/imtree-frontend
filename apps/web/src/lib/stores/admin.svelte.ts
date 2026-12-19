@@ -51,6 +51,7 @@ export class AdminStore {
     try {
       const me = await this.app.svc.myProfile();
       this.app.role = me.role;
+      this.app.meEmail = "email" in me && typeof me.email === "string" ? me.email : (this.app.svc.self?.email ?? "");
     } catch {
       this.app.role = "member";
     }
@@ -72,10 +73,10 @@ export class AdminStore {
     }
   }
 
-  async adminCreateUser(name: string, password: string, role: "admin" | "member"): Promise<boolean> {
+  async adminCreateUser(name: string, password: string, role: "admin" | "member", email?: string): Promise<boolean> {
     if (!this.app.svc) return false;
     try {
-      await this.app.svc.adminCreateUser(name, password, role);
+      await this.app.svc.adminCreateUser(name, password, role, email);
       await this.loadAdminUsers();
       return true;
     } catch (e) {

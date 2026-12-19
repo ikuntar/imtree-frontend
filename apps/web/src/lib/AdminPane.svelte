@@ -14,6 +14,7 @@
   let tab = $state<"users" | "invites" | "convs" | "audit">("users");
   let query = $state("");
   let newName = $state("");
+  let newEmail = $state("");
   let newPwd = $state("");
   let newRole = $state<"member" | "admin">("member");
   let note = $state("");
@@ -73,15 +74,20 @@
   }
 
   async function createUser(): Promise<void> {
+    if (newName.trim().includes("@")) {
+      app.error = "用户名不能包含 @ 字符。";
+      return;
+    }
     if ([...newPwd].length < 8) {
       app.error = "初始口令至少需要 8 位字符。";
       return;
     }
     busy = true;
-    const ok = await app.adminCreateUser(newName.trim(), newPwd, newRole);
+    const ok = await app.adminCreateUser(newName.trim(), newPwd, newRole, newEmail.trim() || undefined);
     busy = false;
     if (ok) {
       newName = "";
+      newEmail = "";
       newPwd = "";
       newRole = "member";
       showCreate = false;
@@ -125,6 +131,9 @@
     { value: "user_disable", label: "停用用户" },
     { value: "user_enable", label: "恢复用户" },
     { value: "user_password_reset", label: "重置用户口令" },
+    { value: "user_password_change", label: "修改密码" },
+    { value: "user_email_change", label: "修改邮箱" },
+    { value: "email_code_send", label: "发送邮箱验证码" },
     { value: "user_role_change", label: "变更用户角色" },
     { value: "user_kick", label: "踢线" },
     { value: "conv_freeze", label: "冻结会话" },
@@ -146,7 +155,7 @@
       <input
         class="input"
         bind:value={query}
-        placeholder="按名字前缀搜索"
+        placeholder="按名字或邮箱前缀搜索"
         aria-label="搜索用户"
         oninput={onQueryInput}
       />
@@ -157,7 +166,8 @@
 
     {#if showCreate}
       <div class="admin__form">
-        <input class="input" bind:value={newName} placeholder="用户名" aria-label="新用户名" />
+        <input class="input" bind:value={newName} placeholder="用户名（不含 @）" aria-label="新用户名" />
+        <input class="input" type="email" bind:value={newEmail} placeholder="邮箱（选填）" aria-label="邮箱" />
         <input class="input" type="password" bind:value={newPwd} placeholder="初始口令" aria-label="初始口令" />
         <div class="seg">
           <button class="seg__i" class:seg__i--on={newRole === "member"} type="button" onclick={() => (newRole = "member")}>成员</button>
@@ -165,7 +175,7 @@
         </div>
         <button class="btn btn--sm" type="button" disabled={busy || !newName.trim() || !newPwd} onclick={createUser}>创建</button>
       </div>
-      <p class="admin__hint">重名会被拒绝(用户名唯一);口令至少 8 位,以 argon2id 存储。</p>
+      <p class="admin__hint">重名会被拒绝(用户名唯一且不含 @);邮箱唯一(选填);口令至少 8 位,以 argon2id 存储。</p>
     {/if}
 
     <ul class="flist">
@@ -180,7 +190,7 @@
               {#if u.id === meId}<span class="badge">我</span>{/if}
             </span>
             <span class="frow__sub">
-              {u.device_count} 台设备 · {u.last_seen ? `最后活跃 ${shortTime(u.last_seen)}` : "从未活跃"}
+              {#if u.email}{u.email} · {/if}{u.device_count} 台设备 · {u.last_seen ? `最后活跃 ${shortTime(u.last_seen)}` : "从未活跃"}
             </span>
           </div>
           <div class="frow__act">
@@ -346,6 +356,12 @@
         <div class="frow__meta">
           <span class="frow__sub">账号</span>
           <span class="frow__name">{d.name} · {d.id}</span>
+        </div>
+      </li>
+      <li class="frow">
+        <div class="frow__meta">
+          <span class="frow__sub">邮箱</span>
+          <span class="frow__name">{d.email || "未绑定"}</span>
         </div>
       </li>
       <li class="frow">

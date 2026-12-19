@@ -8,6 +8,18 @@ import type { UiConv } from "../demo.ts";
 import type { AppState } from "../state.svelte.ts";
 import { friendlyServiceError } from "./errors.ts";
 
+function friendlyAccountError(e: unknown): string {
+  const code = e !== null && typeof e === "object" && "code" in e && typeof e.code === "string" ? e.code : "";
+  const msg = e instanceof Error ? e.message : String(e);
+  if (code === "ERR_MAIL_UNAVAILABLE" || /ERR_MAIL_UNAVAILABLE|邮件服务/.test(msg))
+    return "服务器未配置邮件服务，暂不支持邮箱验证码。";
+  if (code === "ERR_CONFLICT" || /邮箱已被占用|已被占用/.test(msg))
+    return "这个邮箱已经被占用了，换一个。";
+  if (/验证码.*(无效|错误|过期)|(无效|错误|过期).*验证码/.test(msg))
+    return "验证码无效或已过期，请重新获取。";
+  return friendlyServiceError(e);
+}
+
 export class ServicesStore {
   private app: AppState;
 
@@ -274,6 +286,48 @@ export class ServicesStore {
     } catch (e) {
       this.app.error = friendlyServiceError(e);
       return false;
+    }
+  }
+
+  async sendAccountEmailCode(
+    purpose: "change_password" | "change_email_old" | "change_email_new" | "bind_email",
+    newEmail?: string,
+  ): Promise<number | null> {
+    if (!this.app.svc) return null;
+    try {
+      const r = await this.app.svc.sendAccountEmailCode(purpose, newEmail);
+      return r.cooldown_secs;
+    } catch (e) {
+      this.app.error = friendlyAccountError(e);
+      return null;
+    }
+  }
+
+  async changePasswordByEmailCode(emailCode: string, newPwd: string): Promise<boolean> {
+    if (!this.app.svc) return false;
+    try {
+      await this.app.svc.changePasswordByEmailCode(emailCode, newPwd);
+      return true;
+    } catch (e) {
+      this.app.error = friendlyAccountError(e);
+      return false;
+    }
+  }
+
+  async changeEmail(body: {
+    new_email: string;
+    new_email_code: string;
+    password?: string;
+    old_email_code?: string;
+  }): Promise<{ ok: boolean; status?: "bound" | "changed"; revokedOthers?: boolean }> {
+    if (!this.app.svc) return { ok: false };
+    try {
+      const res = await this.app.svc.changeEmail(body);
+      this.app.meEmail = res.email;
+      return { ok: true, status: res.status, revokedOthers: res.revoked_others };
+    } catch (e) {
+      this.app.error = friendlyAccountError(e);
+      return { ok: false };
     }
   }
 

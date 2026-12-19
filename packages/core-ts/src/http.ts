@@ -143,6 +143,7 @@ export interface AdminUserRow {
   id: string;
   name: string;
   role: "admin" | "member";
+  email?: string;
   disabled: boolean;
   created_at: number;
   last_seen: number;
@@ -288,7 +289,7 @@ export class ImtreeHttp {
   // ---------------------------------------------------------------- 端点便捷封装
 
   /** GET /v1/me(当前身份;device_id = access 所属设备)。 */
-  me(): Promise<{ user_id: string; name: string; role: string; device_id: string }> {
+  me(): Promise<{ user_id: string; name: string; role: string; device_id: string; email?: string }> {
     return this.get("/v1/me");
   }
 
@@ -600,6 +601,56 @@ export class ImtreeHttp {
     return this.post("/v1/password", { old_password: oldPassword, new_password: newPassword }, { noRetry: true });
   }
 
+  /** POST /v1/password —— 邮箱验证码改密(双方式之一;除当前设备外全部凭证吊销)。 */
+  changePasswordByEmailCode(emailCode: string, newPassword: string): Promise<{ user_id: string; status: string }> {
+    return this.post("/v1/password", { email_code: emailCode.trim(), new_password: newPassword }, { noRetry: true });
+  }
+
+  /** POST /v1/email —— 修改/绑定邮箱(密码或旧邮箱验证码二选一)。 */
+  changeEmail(body: {
+    new_email: string;
+    new_email_code: string;
+    password?: string;
+    old_email_code?: string;
+  }): Promise<{ user_id: string; email: string; status: "bound" | "changed"; revoked_others: boolean }> {
+    return this.post("/v1/email", body, { noRetry: true });
+  }
+
+  /** GET /v1/auth/capabilities —— 登录能力开关(只读)。 */
+  authCapabilities(): Promise<{ email_code_enabled: boolean }> {
+    return this.get("/v1/auth/capabilities");
+  }
+
+  /** POST /v1/auth/email-code —— 发送登录邮箱验证码。 */
+  sendLoginEmailCode(email: string): Promise<{ status: string; cooldown_secs: number }> {
+    return this.post(
+      "/v1/auth/email-code",
+      { email: email.trim().toLowerCase(), purpose: "login" },
+      { noRetry: true },
+    );
+  }
+
+  /** POST /v1/auth/email-code —— 发送注册邮箱验证码(需携带邀请码)。 */
+  sendRegisterEmailCode(email: string, inviteCode: string): Promise<{ status: string; cooldown_secs: number }> {
+    return this.post(
+      "/v1/auth/email-code",
+      { email: email.trim().toLowerCase(), purpose: "register", invite_code: inviteCode },
+      { noRetry: true },
+    );
+  }
+
+  /** POST /v1/account/email-code —— 已登录账号改密/改邮箱/绑定邮箱验证码。 */
+  sendAccountEmailCode(
+    purpose: "change_password" | "change_email_old" | "change_email_new" | "bind_email",
+    newEmail?: string,
+  ): Promise<{ status: string; cooldown_secs: number }> {
+    const body: Record<string, unknown> = { purpose };
+    if ((purpose === "bind_email" || purpose === "change_email_new") && newEmail !== undefined) {
+      body.new_email = newEmail;
+    }
+    return this.post("/v1/account/email-code", body, { noRetry: true });
+  }
+
   // ---------------------------------------------------------------- 管理端(M5)
 
   /** GET /v1/admin/users —— 用户列表;`meta.admin_count` 用来置灰"停用/降级最后一个管理员"。 */
@@ -619,7 +670,12 @@ export class ImtreeHttp {
   }
 
   /** 建号:重名 → 409 ERR_CONFLICT(不建出同名账号)。 */
-  adminCreateUser(body: { name: string; password: string; role?: "admin" | "member" }): Promise<{ user_id: string }> {
+  adminCreateUser(body: {
+    name: string;
+    password: string;
+    role?: "admin" | "member";
+    email?: string;
+  }): Promise<{ user_id: string }> {
     return this.post("/v1/admin/users", body, { noRetry: true });
   }
 
@@ -710,13 +766,14 @@ export class ImtreeHttp {
     inviteCode: string,
     username: string,
     password: string,
+    opts?: { email?: string; emailCode?: string },
   ): Promise<{ status: string; user_id?: string; login_hint?: string }> {
-    return this.request(
-      "POST",
-      "/v1/invites/redeem",
-      { invite_code: inviteCode, username, password },
-      { noRetry: true },
-    );
+    const body: Record<string, unknown> = { invite_code: inviteCode, username, password };
+    if (opts?.email && opts?.emailCode) {
+      body.email = opts.email;
+      body.email_code = opts.emailCode;
+    }
+    return this.request("POST", "/v1/invites/redeem", body, { noRetry: true });
   }
 
   // ---------------------------------------------------------------- 内部

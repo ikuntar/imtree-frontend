@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { app, shellApp } from "./state.svelte.ts";
   import { deriveCloudAddr } from "./stores/errors.ts";
   import Mark from "./Mark.svelte";
@@ -31,9 +32,51 @@
     app.shellMode ? (fromQuery ?? stored?.backend ?? "") : (fromQuery ?? stored?.backend ?? defaultWebServer),
   );
   let mode = $state<"login" | "register">("login");
+  let loginMethod = $state<"password" | "email_code">("password");
   let username = $state("");
   let password = $state("");
+  let email = $state("");
+  let emailCode = $state("");
   let invite = $state("");
+  let emailCodeEnabled = $state<boolean | null>(null);
+  let checkedServer = "";
+  let codeBusy = $state(false);
+  let codeCooldown = $state(0);
+  let codeHint = $state<string | null>(null);
+  let cooldownTimer: ReturnType<typeof setInterval> | null = null;
+
+  onDestroy(() => {
+    if (cooldownTimer) clearInterval(cooldownTimer);
+  });
+
+  function startCooldown(secs: number): void {
+    if (cooldownTimer) clearInterval(cooldownTimer);
+    codeCooldown = Math.max(1, Math.floor(secs || 60));
+    cooldownTimer = setInterval(() => {
+      if (codeCooldown <= 1) {
+        codeCooldown = 0;
+        if (cooldownTimer) {
+          clearInterval(cooldownTimer);
+          cooldownTimer = null;
+        }
+      } else {
+        codeCooldown -= 1;
+      }
+    }, 1000);
+  }
+
+  async function probeEmailCapability(): Promise<void> {
+    const target = normalizeServer(server);
+    if (!target || shell) return;
+    if (checkedServer === target && emailCodeEnabled !== null) return;
+    checkedServer = target;
+    try {
+      const caps = await app.fetchAuthCapabilities(target);
+      emailCodeEnabled = Boolean(caps.email_code_enabled);
+    } catch {
+      emailCodeEnabled = null;
+    }
+  }
   // 桌面壳:界面不直连后端(Windows 证书库不收自签根),而是让壳起一个本地回环反代,
   // TLS 由 Go 用 pin 的根 CA 处理 —— 用户零操作,也不需要装任何证书。
   const shell = shellApp();
@@ -48,15 +91,26 @@
 
   /** 内部错误翻成人话(界面不把技术措辞丢给用户)。 */
   function friendly(msg: string): string {
-    if (msg.includes("缺少可用凭证")) return "还没有登录。用用户名和口令登录一次,之后会自动续上。";
+    if (msg.includes("缺少可用凭证")) return "还没有登录。用用户名、用户 ID、邮箱和口令登录一次,之后会自动续上。";
     if (msg.includes("RefreshReplayedError") || msg.includes("refresh 已提交过"))
       return "登录状态需要重建(网络中断过一次)。再登录一次即可。";
-    if (msg.includes("ERR_NOT_AUTHENTICATED")) return "用户名或口令不对。";
+    if (msg.includes("ERR_MAIL_UNAVAILABLE") || /邮件服务未配置|邮件服务暂不可用/.test(msg))
+      return "服务器未配置邮件服务或暂不可用，请改用密码登录或联系管理员。";
+    if (/邮箱已被占用/.test(msg) || (msg.includes("ERR_CONFLICT") && /email|邮箱/i.test(msg)))
+      return "这个邮箱已经被其他账号使用了，换一个。";
+    if (/验证码无效|验证码.*过期|验证码错误/.test(msg))
+      return "验证码无效或已过期，请核对或重新获取。";
+    if (/@/.test(msg) && /用户名|username/i.test(msg))
+      return "用户名不能包含 @ 字符，请换一个。";
+    if (msg.includes("ERR_NOT_AUTHENTICATED"))
+      return loginMethod === "email_code" && mode === "login"
+        ? "邮箱或验证码不对，或验证码已过期。"
+        : "账号或口令不对。";
     if (msg.includes("ERR_ACCOUNT_DISABLED")) return "账号已被管理员停用,请联系管理员。";
     if (msg.includes("ERR_CONFLICT")) return "这个用户名已经有人用了,换一个。";
-    if (msg.includes("ERR_RATE_LIMITED")) return "试得太频繁了,等一分钟再试。";
+    if (msg.includes("ERR_RATE_LIMITED")) return "试得太频繁了,稍后再试。";
     if (msg.includes("ERR_BAD_REQUEST") && mode === "register")
-      return /口令|密码|password|长度|8\s*位|用户名|username/i.test(msg)
+      return /口令|密码|password|长度|8\s*位|用户名|username|邮箱|email|验证码/i.test(msg)
         ? msg
         : "邀请码无效、过期或已用完。找管理员再要一个。";
     if (msg.toLowerCase().includes("fetch") || msg.includes("ws "))
@@ -73,19 +127,81 @@
     return withScheme.replace(/\/+$/, "");
   }
 
+  async function sendCode(): Promise<void> {
+    app.error = null;
+    codeHint = null;
+    const addr = normalizeServer(server);
+    const mail = email.trim().toLowerCase();
+    if (!addr) {
+      app.error = "请先填写服务器地址。";
+      return;
+    }
+    if (!mail) {
+      app.error = "请先填写邮箱地址。";
+      return;
+    }
+    if (mode === "register" && !invite.trim()) {
+      app.error = "注册发码需先填写邀请码。";
+      return;
+    }
+    codeBusy = true;
+    try {
+      server = addr;
+      let target = addr;
+      if (shell) {
+        target = await shell.StartProxy(addr, caMode, caPath);
+        localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: addr, caMode, caPath }));
+      }
+      const res =
+        mode === "register"
+          ? await app.sendRegisterEmailCode(target, mail, invite.trim())
+          : await app.sendLoginEmailCode(target, mail);
+      startCooldown(res.cooldown_secs);
+      codeHint =
+        mode === "login"
+          ? "若该邮箱已绑定账号，验证码将在 1 分钟内送达。"
+          : "验证码已发送，请查收邮箱。";
+      emailCodeEnabled = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("ERR_MAIL_UNAVAILABLE")) emailCodeEnabled = false;
+      app.error = msg;
+    } finally {
+      codeBusy = false;
+    }
+  }
+
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     app.error = null;
-    if (mode === "register" && [...password].length < 8) {
-      app.error = "口令至少需要 8 位字符。";
-      return;
+    const addr = normalizeServer(server);
+    if (!addr) return;
+    if (mode === "register") {
+      if (username.includes("@")) {
+        app.error = "用户名不能包含 @ 字符，请换一个。";
+        return;
+      }
+      if ([...password].length < 8) {
+        app.error = "口令至少需要 8 位字符。";
+        return;
+      }
+      if (!invite.trim() || !username.trim() || !password) return;
+      if (email.trim() && !emailCode.trim()) {
+        app.error = "填写邮箱后请输入邮箱验证码，或清空邮箱稍后绑定。";
+        return;
+      }
+    } else if (loginMethod === "email_code") {
+      if (!email.trim() || !emailCode.trim()) {
+        app.error = "请填写邮箱和 6 位验证码。";
+        return;
+      }
+    } else {
+      if (!username.trim() || !password) return;
     }
-    if (!server || !username || !password) return;
-    if (mode === "register" && !invite) return;
     busy = true;
     try {
-      server = normalizeServer(server);
-      let target = server;
+      server = addr;
+      let target = addr;
       // 逻辑服务器 = 用户填的真实后端地址(壳里 target 会被换成 127.0.0.1:<随机端口> 反代,
       // 按它分段本地库会导致每次启动都换库)
       const rawServer = target;
@@ -98,8 +214,21 @@
         // 反代起来后才记:下次启动自动复用同一后端(只存非机密配置)
         localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer, caMode, caPath }));
       }
-      if (mode === "register") await app.register(target, invite, username, password, rawServer);
-      else await app.login(target, username, password, rawServer);
+      if (mode === "register") {
+        await app.register(
+          target,
+          invite.trim(),
+          username.trim(),
+          password,
+          rawServer,
+          email.trim() || undefined,
+          emailCode.trim() || undefined,
+        );
+      } else if (loginMethod === "email_code") {
+        await app.loginWithEmailCode(target, email.trim().toLowerCase(), emailCode.trim(), rawServer);
+      } else {
+        await app.login(target, username.trim(), password, rawServer);
+      }
       if (!shell && rawServer) {
         localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer }));
       }
@@ -144,27 +273,89 @@
       {/if}
     {/if}
 
+    {#if mode === "login"}
+      <div class="seg" role="tablist" aria-label="登录方式">
+        <button
+          class="seg__i"
+          class:seg__i--on={loginMethod === "password"}
+          type="button"
+          role="tab"
+          aria-selected={loginMethod === "password"}
+          onclick={() => { loginMethod = "password"; app.error = null; codeHint = null; }}
+        >密码登录</button>
+        <button
+          class="seg__i"
+          class:seg__i--on={loginMethod === "email_code"}
+          type="button"
+          role="tab"
+          aria-selected={loginMethod === "email_code"}
+          onclick={() => { loginMethod = "email_code"; app.error = null; codeHint = null; void probeEmailCapability(); }}
+        >邮箱验证码</button>
+      </div>
+    {/if}
+
     {#if mode === "register"}
       <label class="field">
         <span>邀请码</span>
         <input bind:value={invite} placeholder="管理员给你的那串" autocomplete="one-time-code" required />
       </label>
+      <label class="field">
+        <span>用户名（不含 @）</span>
+        <input bind:value={username} autocomplete="username" required />
+      </label>
+      <label class="field">
+        <span>口令</span>
+        <input type="password" bind:value={password} autocomplete="new-password" minlength={8} required />
+      </label>
+      <label class="field">
+        <span>邮箱（选填）</span>
+        <input type="email" bind:value={email} placeholder="可用于验证码登录与找回" autocomplete="email" onfocus={() => void probeEmailCapability()} />
+      </label>
+      {#if email.trim() !== ""}
+        <div class="login__row">
+          <input class="input" style="flex:1" bind:value={emailCode} placeholder="6 位邮箱验证码" inputmode="numeric" autocomplete="one-time-code" maxlength={6} />
+          <button class="btn btn--sm btn--text" type="button" disabled={codeBusy || codeCooldown > 0 || emailCodeEnabled === false} onclick={() => void sendCode()}>
+            {codeCooldown > 0 ? `${codeCooldown}s 后重发` : codeBusy ? "发送中…" : "获取验证码"}
+          </button>
+        </div>
+        {#if emailCodeEnabled === false}
+          <p class="login__lede" style="font-size:12px">服务器未配置邮件服务，暂不支持邮箱验证码；请清空邮箱先完成注册。</p>
+        {:else if codeHint}
+          <p class="login__lede" style="font-size:12px">{codeHint}</p>
+        {/if}
+      {/if}
+    {:else if loginMethod === "email_code"}
+      <label class="field">
+        <span>邮箱</span>
+        <input type="email" bind:value={email} placeholder="name@example.com" autocomplete="email" required />
+      </label>
+      <div class="login__row">
+        <input class="input" style="flex:1" bind:value={emailCode} placeholder="6 位验证码" inputmode="numeric" autocomplete="one-time-code" maxlength={6} required />
+        <button class="btn btn--sm btn--text" type="button" disabled={codeBusy || codeCooldown > 0 || emailCodeEnabled === false} onclick={() => void sendCode()}>
+          {codeCooldown > 0 ? `${codeCooldown}s 后重发` : codeBusy ? "发送中…" : "获取验证码"}
+        </button>
+      </div>
+      {#if emailCodeEnabled === false}
+        <p class="login__lede" style="font-size:12px">服务器未配置邮件服务，暂不支持邮箱验证码。</p>
+      {:else}
+        <p class="login__lede" style="font-size:12px">{codeHint ?? "若该邮箱已绑定账号，验证码将在 1 分钟内送达。"}</p>
+      {/if}
+    {:else}
+      <label class="field">
+        <span>用户名 / 用户 ID / 邮箱</span>
+        <input bind:value={username} autocomplete="username" required />
+      </label>
+      <label class="field">
+        <span>口令</span>
+        <input type="password" bind:value={password} autocomplete="current-password" required />
+      </label>
     {/if}
-
-    <label class="field">
-      <span>用户名</span>
-      <input bind:value={username} autocomplete="username" required />
-    </label>
-    <label class="field">
-      <span>口令</span>
-      <input type="password" bind:value={password} autocomplete={mode === "register" ? "new-password" : "current-password"} minlength={mode === "register" ? 8 : undefined} required />
-    </label>
 
     <div class="login__row">
       <button class="btn" type="submit" disabled={busy}>
         {busy ? (mode === "register" ? "注册中…" : "登录中…") : mode === "register" ? "注册并登录" : "登录"}
       </button>
-      <button class="btn btn--text" type="button" onclick={() => { mode = mode === "login" ? "register" : "login"; app.error = null; }}>
+      <button class="btn btn--text" type="button" onclick={() => { mode = mode === "login" ? "register" : "login"; app.error = null; codeHint = null; }}>
         {mode === "login" ? "有邀请码,先注册" : "已有账号,去登录"}
       </button>
     </div>

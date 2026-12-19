@@ -5,8 +5,8 @@
  * app.connection / app.error 等 API 不变;领域数据通过 app.chat / app.admin 等访问。
  * 登出清理顺序与拆分前逐字一致(先断图 → 登出门面 → 关库删库 → 清内存)。
  */
-import { ChatService, IdbKv, WebSocketTransport } from "@imtree/core/browser";
-import type { ServiceEvent } from "@imtree/core/browser";
+import { ChatService, IdbKv, ImtreeClient, ImtreeHttp, MemoryCredentials, WebSocketTransport } from "@imtree/core/browser";
+import type { AuthOk, ServiceEvent } from "@imtree/core/browser";
 import { demoConvs } from "../demo.ts";
 import { blobUrls } from "../blobs.ts";
 import type { AppState, Connection, Screen } from "../state.svelte.ts";
@@ -37,6 +37,7 @@ export class SessionStore {
   offlineAt = $state<number | null>(null);
   private offlineTicker: ReturnType<typeof setInterval> | null = null;
   meName = $state("我");
+  meEmail = $state("");
   error = $state<string | null>(null);
   /** 真实模式下的服务门面。 */
   svc: ChatService | null = null;
@@ -316,32 +317,105 @@ export class SessionStore {
     }
   }
 
-  /** 注册:邀请码建号 + 立刻登录(服务端注册只建号、不发凭证)。 */
+  /** 注册:邀请码建号(免鉴权 HTTP)+ 立刻按用户名口令登录(服务端注册只建号、不发凭证)。 */
   async register(
     server: string,
     inviteCode: string,
     username: string,
     password: string,
     logicalServer?: string,
+    email?: string,
+    emailCode?: string,
   ): Promise<void> {
     this.error = null;
     this.connection = "connecting";
     try {
-      await this.ensureService(server, logicalServer || server, username);
-      await this.svc!.register(inviteCode, username, password);
-      this.svc!.ensureReconnect();
-      this.meName = this.svc?.self?.name ?? username;
-      this.demo = false;
-      this.authed = true;
-      this.connection = "online";
-      await this.svc!.refreshConvs();
-      await this.app.admin.loadRole();
-      void this.tryAutoStartEngine({ allowPair: true });
+      const ep = endpoints(server);
+      const http = new ImtreeHttp({ baseUrl: ep.http, accessToken: () => undefined });
+      const uname = username.trim();
+      await http.redeemInvite(
+        inviteCode,
+        uname,
+        password,
+        email && emailCode ? { email, emailCode } : undefined,
+      );
+      await this.login(server, uname, password, logicalServer);
     } catch (e) {
       this.connection = "relogin";
-      this.error = e instanceof Error ? e.message : String(e);
+      if (!this.error) this.error = e instanceof Error ? e.message : String(e);
       throw e;
     }
+  }
+
+  /**
+   * 先在临时客户端上完成鉴权(拿到不可变 user_id + 凭证),再把凭证写入按 user_id 分段的
+   * IndexedDB,最后打开正式 ChatService 走 refresh 续上。
+   *
+   * 为什么必须两步:口令登录时用户可能填用户名/用户 ID/邮箱,注册时甚至先只有用户名;
+   * 若按输入值分库,同一个账号换种登录方式就会落到不同的库,历史消息凭空消失。
+   */
+  private async authenticateAndOpen(
+    server: string,
+    logicalServer: string | undefined,
+    authFn: (client: ImtreeClient) => Promise<AuthOk>,
+  ): Promise<void> {
+    this.error = null;
+    this.connection = "connecting";
+    const ep = endpoints(server);
+    const targetLogical = logicalServer || server;
+    const tmp = new ImtreeClient({
+      deviceId: deviceId(),
+      deviceName: deviceName(),
+      credentials: new MemoryCredentials(),
+      transport: async () => WebSocketTransport.create({ url: ep.ws }),
+    });
+    let ok: AuthOk;
+    try {
+      await tmp.connect();
+      ok = await authFn(tmp);
+    } finally {
+      // 临时连接只用来鉴权;必须在正式门面连接前关掉,避免同 device_id 互相顶号
+      tmp.close();
+    }
+    const uid = ok.user_id.replace(/^user:/, "");
+    const dbName = this.namespaceDb(targetLogical, uid);
+    // 凭证格式与 KvCredentials 对齐(kv 分区, key=credentials),但不带旧 spentRefreshHash
+    const kv = await IdbKv.open(dbName);
+    try {
+      await kv.put("kv", "credentials", {
+        deviceId: deviceId(),
+        accessToken: ok.access_token,
+        refreshToken: ok.refresh_token,
+        expiresAt: ok.expires_at,
+      });
+    } finally {
+      kv.close();
+    }
+    // 旧门面(可能是上一个账号/失败态)必须关掉并清内存缓存,防止串库
+    if (this.svc) {
+      try {
+        await this.svc.dispose();
+      } catch {
+        /* ignore */
+      }
+      this.svc = null;
+    }
+    this.activeKv?.close();
+    this.activeKv = null;
+    this.activeDbName = "";
+    this.activeEndpoint = "";
+    blobUrls.clear();
+    await this.ensureService(server, targetLogical, uid);
+    const svc = this.svc;
+    if (!svc) throw new Error("服务启动失败");
+    await svc.start();
+    this.meName = svc.self?.name ?? this.meName;
+    this.meEmail = svc.self?.email ?? "";
+    this.demo = false;
+    this.authed = true;
+    this.connection = "online";
+    await this.app.admin.loadRole();
+    void this.tryAutoStartEngine({ allowPair: true });
   }
 
   /** 本地库名:一个「逻辑服务器 + 账号」一个库,账号之间物理隔离。 */
@@ -469,6 +543,7 @@ export class SessionStore {
       if (ev.state === "online" && this.svc) {
         const name = this.svc.self?.name;
         if (name) this.meName = name;
+        this.meEmail = this.svc.self?.email ?? "";
         void this.app.admin.loadRole();
         void this.tryAutoStartEngine({ allowPair: false });
       }
@@ -504,25 +579,40 @@ export class SessionStore {
 
   // ---------------------------------------------------------------- 命令
 
-  async login(server: string, username: string, password: string, logicalServer?: string): Promise<void> {
-    this.error = null;
-    this.connection = "connecting";
+  async login(server: string, identifier: string, password: string, logicalServer?: string): Promise<void> {
     try {
-      await this.ensureService(server, logicalServer || server, username);
-      await this.svc!.login(username, password);
-      this.svc!.ensureReconnect();
-      this.meName = this.svc!.self?.name ?? username;
-      this.demo = false;
-      this.authed = true;
-      this.connection = "online";
-      await this.svc!.refreshConvs();
-      await this.app.admin.loadRole();
-      void this.tryAutoStartEngine({ allowPair: true });
+      await this.authenticateAndOpen(server, logicalServer, (c) => c.authPassword(identifier, password));
     } catch (e) {
       this.connection = "relogin";
-      this.error = e instanceof Error ? e.message : String(e);
+      if (!this.error) this.error = e instanceof Error ? e.message : String(e);
       throw e;
     }
+  }
+
+  async loginWithEmailCode(server: string, email: string, code: string, logicalServer?: string): Promise<void> {
+    try {
+      await this.authenticateAndOpen(server, logicalServer, (c) => c.authEmailCode(email, code));
+    } catch (e) {
+      this.connection = "relogin";
+      if (!this.error) this.error = e instanceof Error ? e.message : String(e);
+      throw e;
+    }
+  }
+
+  /** 免登录能力探测/发码(登录页用,不带任何 token)。 */
+  fetchAuthCapabilities(server: string): Promise<{ email_code_enabled: boolean }> {
+    const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
+    return http.authCapabilities();
+  }
+
+  sendLoginEmailCode(server: string, email: string): Promise<{ status: string; cooldown_secs: number }> {
+    const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
+    return http.sendLoginEmailCode(email);
+  }
+
+  sendRegisterEmailCode(server: string, email: string, inviteCode: string): Promise<{ status: string; cooldown_secs: number }> {
+    const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
+    return http.sendRegisterEmailCode(email, inviteCode);
   }
 
   // ---------------------------------------------------------------- 账号 / 登出
@@ -566,6 +656,7 @@ export class SessionStore {
     this.app.deletedFiles = {};
     this.app.convRes = { convId: "", services: [], shares: [], loading: false };
     this.meName = "我";
+    this.meEmail = "";
     this.error = null;
     this.notice = "";
     this.app.searchResults = [];

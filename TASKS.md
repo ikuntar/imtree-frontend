@@ -38,6 +38,7 @@
 - [x] `ChatService` 门面(状态订阅 + 命令:登录/会话列表/打开会话/发送/已读/编辑/撤回/建会话/群管理/找人)
 - [x] AUTH 带 `client_caps.device_name`(后端 #7 落地前被忽略)
 - [x] 单测 58 项 + 真链集成 26 项 × TCP/WS 双传输全过(含门面 7 项)
+- [x] 多方式登录与双方式改密/改邮箱（2026-12-19）：同步 `conformance/errors.json` 与 `errors.ts`（`ERR_MAIL_UNAVAILABLE`）；`@imtree/core` 支持 `authPassword` 传 `identifier`、`authEmailCode`、能力探测/发码/双方式改密与绑改邮箱；Web `session.svelte.ts` 改为先鉴权拿不可变 `user_id` 再分 IndexedDB 库；`Login.svelte` / `AccountPane.svelte` / `AdminPane.svelte` 全量接入；`npm test`（90/90）、`npm run typecheck`、`npm run web:build` 全过
 - [x] 浏览器真 IndexedDB 路径:`npm run e2e:web` 走的就是真 IndexedDB(登录/收发/附件/断网补发)
 
 ## 契约变更(后端 2026-10-29 审计批次,快照 c279384)

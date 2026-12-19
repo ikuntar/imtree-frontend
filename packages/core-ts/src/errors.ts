@@ -87,6 +87,7 @@ export const HTTP_ERRORS: Record<string, ErrPolicy> = {
   ERR_FILE_TOO_LARGE: { retryable: false, action: "fail_human" },
   ERR_STORAGE_FULL: { retryable: false, action: "fail_human" },
   ERR_QUOTA_EXCEEDED: { retryable: false, action: "fail_human" },
+  ERR_MAIL_UNAVAILABLE: { retryable: false, action: "fail_human" },
 };
 
 const UNKNOWN: ErrPolicy = { retryable: false, action: "fail_human" };
