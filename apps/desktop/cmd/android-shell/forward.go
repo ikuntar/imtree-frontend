@@ -26,7 +26,41 @@ import (
 	"time"
 
 	"imtreefrontend/desktop/internal/engine"
+	"imtreefrontend/desktop/internal/proxy"
 )
+
+// allowPrivateForward 在 Debug 构建(-tags devca)下允许本机回环/私网联调;Release 构建默认禁止。
+var allowPrivateForward = isDebugBuild
+
+func isPublicUnicastIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() &&
+		!ip.IsLinkLocalMulticast() && !ip.IsUnspecified() && !ip.IsMulticast()
+}
+
+func validateForwardServerURL(raw string) error {
+	if allowPrivateForward {
+		return proxy.ValidateBackendURL(raw)
+	}
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("服务器地址不合法: %q", raw)
+	}
+	if u.Scheme != "https" {
+		return errors.New("临时转发服务器必须使用 https://")
+	}
+	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
+		return errors.New("正式构建禁止临时转发指向本机或内网域名")
+	}
+	if ip := net.ParseIP(h); ip != nil && !isPublicUnicastIP(ip) {
+		return errors.New("正式构建禁止临时转发指向回环或私网 IP")
+	}
+	return nil
+}
 
 type forwardSession struct {
 	Server        string
@@ -61,19 +95,20 @@ type redeemResp struct {
 	Proto       string `json:"proto"`
 	ExpiresAt   int64  `json:"expires_at"`
 	Server      string `json:"server"`
+	FrameAddr   string `json:"frame_addr,omitempty"`
+	CloudAddr   string `json:"cloud_addr,omitempty"`
 }
 
-// forwardRedeem 兑换 ticket、停掉旧引擎并启动仅转发引擎。
+// forwardRedeem 兑换 ticket、停掉旧临时转发并启动独立仅转发引擎(绝不影响主账号引擎 c.mgr)。
 func (c *control) forwardRedeem(ctx context.Context, server, ticket string) (any, error) {
 	server = strings.TrimRight(strings.TrimSpace(server), "/")
-	if err := validateBackendURL(server); err != nil {
+	if err := validateForwardServerURL(server); err != nil {
 		return nil, err
 	}
 	if ticket == "" || len(ticket) > 512 {
 		return nil, errors.New("ticket 非法")
 	}
-	// 新深链进入仅转发模式先停掉旧转发（旧 share 撤回），避免错误链接页面
-	// 显示失败时后台还留着上一次转发。
+	// 仅停掉上一次临时转发(不动主账号引擎 c.mgr)
 	c.clearForward(true)
 	res, usedCA, err := c.redeemTicket(ctx, server, ticket)
 	if err != nil {
@@ -82,9 +117,15 @@ func (c *control) forwardRedeem(ctx context.Context, server, ticket string) (any
 	if res.Token == "" || res.ServiceID == "" || res.ExpiresAt <= time.Now().Unix() {
 		return nil, errors.New("服务器返回的临时凭证不完整")
 	}
-	cloud, err := forwardCloudAddr(server)
-	if err != nil {
-		return nil, err
+	cloud := strings.TrimSpace(res.FrameAddr)
+	if cloud == "" {
+		cloud = strings.TrimSpace(res.CloudAddr)
+	}
+	if cloud == "" {
+		cloud, err = forwardCloudAddr(server)
+		if err != nil {
+			return nil, err
+		}
 	}
 	fs := &forwardSession{
 		Server: server, ShareID: res.ShareID, Token: res.Token,
@@ -92,8 +133,7 @@ func (c *control) forwardRedeem(ctx context.Context, server, ticket string) (any
 		Proto: res.Proto, ExpiresAt: res.ExpiresAt, Cloud: cloud,
 		CAPEM: usedCA, UseSystemRoot: usedCA == nil,
 	}
-	c.mu.Lock()
-	_, err = c.mgr.Start(engine.Config{
+	_, err = c.forwardManager().Start(engine.Config{
 		Cloud:          cloud,
 		CAPEM:          usedCA,
 		UseSystemRoots: usedCA == nil,
@@ -102,7 +142,6 @@ func (c *control) forwardRedeem(ctx context.Context, server, ticket string) (any
 		DeviceName:     c.deviceName,
 		Mappings:       map[string]string{res.ServiceID: "0"},
 	})
-	c.mu.Unlock()
 	if err != nil {
 		c.revokeRemote(fs)
 		return nil, err
@@ -124,7 +163,7 @@ func (c *control) forwardStatus() forwardStatus {
 	if fs == nil {
 		return forwardStatus{}
 	}
-	st := c.mgr.Status()
+	st := c.forwardManager().Status()
 	local := ""
 	if st.Addrs != nil {
 		local = st.Addrs[fs.ServiceID]
@@ -153,9 +192,7 @@ func (c *control) clearForward(revoke bool) {
 	if timer != nil {
 		timer.Stop()
 	}
-	c.mu.Lock()
-	c.mgr.Stop()
-	c.mu.Unlock()
+	c.forwardManager().Stop()
 	if revoke && fs != nil {
 		c.revokeRemote(fs)
 	}
@@ -171,9 +208,7 @@ func (c *control) expireForward(shareID string) {
 	c.fwd = nil
 	c.fwdTimer = nil
 	c.fwdMu.Unlock()
-	c.mu.Lock()
-	c.mgr.Stop()
-	c.mu.Unlock()
+	c.forwardManager().Stop()
 }
 
 // redeemTicket 用系统根证书试一次；失败且安装包带开发根 CA 时再用内置根重试。
@@ -198,15 +233,7 @@ func isCertTrustError(err error) bool {
 		return false
 	}
 	var ua x509.UnknownAuthorityError
-	if errors.As(err, &ua) {
-		return true
-	}
-	var hi x509.HostnameError
-	if errors.As(err, &hi) {
-		return true
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "certificate") || strings.Contains(s, "x509")
+	return errors.As(err, &ua)
 }
 
 func (c *control) postRedeem(ctx context.Context, server, ticket string, caPEM []byte) (redeemResp, error) {
@@ -284,7 +311,33 @@ func forwardHTTPClient(caPEM []byte) (*http.Client, error) {
 		}
 		cfg.RootCAs = pool
 	}
-	return &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: cfg}}, nil
+	tr := &http.Transport{TLSClientConfig: cfg}
+	if !allowPrivateForward {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("解析服务器地址失败: %w", err)
+			}
+			for _, ip := range ips {
+				if !isPublicUnicastIP(ip.IP) {
+					return nil, errors.New("正式构建禁止临时转发拨号至回环或私网地址")
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		}
+	}
+	return &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
 }
 
 // forwardCloudAddr 从服务器 URL 推导帧隧道地址：同一主机 + 8444（与网页登录同口径）。

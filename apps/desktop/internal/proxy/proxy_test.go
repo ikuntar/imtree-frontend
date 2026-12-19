@@ -453,3 +453,55 @@ func TestProxyUpstreamUnreachableLogsAnd502(t *testing.T) {
 		t.Fatalf("日志泄漏了鉴权头内容:\n%s", out)
 	}
 }
+
+func TestProxyHostGuardSecurityHeadersAndClearBackend(t *testing.T) {
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+
+	p, err := Start(nil, backend.URL, testCACert(backend))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer p.Close()
+
+	// 1) DNS Rebinding: 非回环 Host 头必须返回 403
+	req, _ := http.NewRequest(http.MethodGet, p.URL+"/v1/me", nil)
+	req.Host = "evil.example:47821"
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("非回环 Host 应 403, 实际 %d", res.StatusCode)
+	}
+
+	// 2) 非回环 http:// 后端被 ValidateBackendURL 拒绝
+	if err := ValidateBackendURL("http://evil.example:8443"); err == nil {
+		t.Fatal("非回环 http:// 应被拒绝")
+	}
+	if err := ValidateBackendURL("http://127.0.0.1:8443"); err != nil {
+		t.Fatalf("回环 http:// 应允许: %v", err)
+	}
+
+	// 3) ClearBackend 后 /v1/me 应返回 502
+	p.ClearBackend()
+	res2, err := http.Get(p.URL + "/v1/me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusBadGateway {
+		t.Fatalf("ClearBackend 后应 502, 实际 %d", res2.StatusCode)
+	}
+
+	// 4) DefaultCloudAddr 兼容 IPv6
+	if got := DefaultCloudAddr("https://[::1]:8443", "8444"); got != "[::1]:8444" {
+		t.Fatalf("IPv6 DefaultCloudAddr 不对: %q", got)
+	}
+	if got := DefaultCloudAddr("example.com:8443", "8444"); got != "example.com:8444" {
+		t.Fatalf("域名 DefaultCloudAddr 不对: %q", got)
+	}
+}

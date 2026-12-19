@@ -294,3 +294,86 @@ func TestBrowseRootAndNestedDirs(t *testing.T) {
 		t.Fatalf("nested file entry = %+v", deepResp.Entries[1])
 	}
 }
+
+func TestMountHostGuardLoopbackUpstreamDedupAndToken(t *testing.T) {
+	a, b := fakeDAV("a"), fakeDAV("b")
+	defer a.Close()
+	defer b.Close()
+
+	s := New()
+	// 1) 非回环上游必须被拒绝
+	if err := s.Set([]Spec{{Prefix: "evil", Upstream: "10.0.0.1:8080"}}); err == nil {
+		t.Fatal("非回环上游应被拒绝")
+	}
+	// 2) 同名前缀自动去重(不覆盖、order 无重复)
+	if err := s.Set([]Spec{
+		{Prefix: "docs", Upstream: strings.TrimPrefix(a.URL, "http://")},
+		{Prefix: "docs", Upstream: strings.TrimPrefix(b.URL, "http://")},
+	}); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	s.SetToken("mount-secret-tok")
+	addr, err := s.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer s.Stop()
+
+	// 3) 非回环 Host → 403
+	req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/__list?p=/", nil)
+	req.Host = "evil.example:12345"
+	req.Header.Set("X-Imtree-Mount-Token", "mount-secret-tok")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("非回环 Host 应 403, 实际 %d", res.StatusCode)
+	}
+
+	// 4) 缺 token → 403
+	res2, err := http.Get("http://" + addr + "/__list?p=/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusForbidden {
+		t.Fatalf("缺 token 应 403, 实际 %d", res2.StatusCode)
+	}
+
+	// 5) 正确 token → 200 且包含去重后的 docs 和 docs-2
+	req3, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/__list?p=/", nil)
+	req3.Header.Set("X-Imtree-Mount-Token", "mount-secret-tok")
+	res3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listResp struct {
+		Entries []ListEntry `json:"entries"`
+	}
+	_ = json.NewDecoder(res3.Body).Decode(&listResp)
+	res3.Body.Close()
+	if res3.StatusCode != http.StatusOK || len(listResp.Entries) != 2 {
+		t.Fatalf("带 token 应 200 且返回 2 个去重目录, 实际 %d %+v", res3.StatusCode, listResp.Entries)
+	}
+
+	// 6) 开启 AllowUnauthDAV 后，无 Origin 的 WebDAV 路径放行，但 /__list 仍需 token
+	s.SetAllowUnauthDAV(true)
+	res4, err := http.Get("http://" + addr + "/docs/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res4.Body.Close()
+	if res4.StatusCode != http.StatusOK {
+		t.Fatalf("AllowUnauthDAV 下无 Origin 的 /docs/x 应 200, 实际 %d", res4.StatusCode)
+	}
+	res5, err := http.Get("http://" + addr + "/__list?p=/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res5.Body.Close()
+	if res5.StatusCode != http.StatusForbidden {
+		t.Fatalf("AllowUnauthDAV 下 /__list 缺 token 仍应 403, 实际 %d", res5.StatusCode)
+	}
+}

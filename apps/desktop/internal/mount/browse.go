@@ -29,6 +29,8 @@ type davMultistatus struct {
 	} `xml:"response"`
 }
 
+var browseClient = &http.Client{Timeout: 15 * time.Second}
+
 var multiHref = regexp.MustCompile(`(?s)<[^>]*href[^>]*>([^<]+)</[^>]*href>`)
 
 // serveList 用 PROPFIND 列目录(浏览器不能发 PROPFIND,所以在壳里代劳)。
@@ -69,14 +71,14 @@ func (s *Server) serveList(w http.ResponseWriter, r *http.Request) {
 	upstreamPath = path.Clean(upstreamPath)
 
 	body := `<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>`
-	preq, err := http.NewRequest("PROPFIND", "http://"+up+upstreamPath, strings.NewReader(body))
+	preq, err := http.NewRequestWithContext(r.Context(), "PROPFIND", "http://"+up+upstreamPath, strings.NewReader(body))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	preq.Header.Set("Depth", "1")
 	preq.Header.Set("content-type", "application/xml")
-	resp, err := http.DefaultClient.Do(preq)
+	resp, err := browseClient.Do(preq)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -97,5 +99,97 @@ func TestShellCapabilityTokenAndBackendGuard(t *testing.T) {
 	res.Body.Close()
 	if out.OK {
 		t.Fatalf("非回环明文 http:// 应被拒绝,实际 %+v", out)
+	}
+}
+
+func TestLogoutCleanupCheckPortMaxBytesAndForwardSecurity(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := dir + "/engine.json"
+	if err := os.WriteFile(stateFile, []byte(`{"device_id":"d1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &control{
+		mgr:       engine.New(nil),
+		fwdMgr:    engine.New(nil),
+		statePath: stateFile,
+		token:     "tok-test-1234",
+	}
+	srv, err := proxy.StartWith(nil, "https://127.0.0.1:8443", nil, c.register)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c.srv = srv
+
+	post := func(path, body string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("X-Imtree-Shell", "1")
+		req.Header.Set("X-Imtree-Shell-Token", c.token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// 1) CheckMappingPort: 未映射端口返回 allowed=false
+	res := post("/__shell/CheckMappingPort", `{"port":18080}`)
+	var out reply
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	res.Body.Close()
+	if !out.OK {
+		t.Fatalf("CheckMappingPort 失败: %+v", out)
+	}
+	if m, ok := out.Value.(map[string]any); !ok || m["allowed"] != false {
+		t.Fatalf("未映射端口应返回 allowed=false, 实际 %+v", out.Value)
+	}
+
+	// 2) MaxBytesReader: 超过 1 MiB 的请求体被拒绝
+	big := `{"host":"` + strings.Repeat("a", (1<<20)+1024) + `"}`
+	resBig := post("/__shell/DefaultCloud", big)
+	var outBig reply
+	_ = json.NewDecoder(resBig.Body).Decode(&outBig)
+	resBig.Body.Close()
+	if outBig.OK {
+		t.Fatal("超过 1MiB 的请求体应被拒绝")
+	}
+
+	// 3) DefaultCloud 支持 IPv6
+	resV6 := post("/__shell/DefaultCloud", `{"host":"https://[::1]:8443"}`)
+	var outV6 reply
+	_ = json.NewDecoder(resV6.Body).Decode(&outV6)
+	resV6.Body.Close()
+	if !outV6.OK || outV6.Value != "[::1]:8444" {
+		t.Fatalf("DefaultCloud IPv6 不对: %+v", outV6)
+	}
+
+	// 4) LogoutCleanup 清反代并删 state 文件
+	resOut := post("/__shell/LogoutCleanup", `{}`)
+	var outClean reply
+	_ = json.NewDecoder(resOut.Body).Decode(&outClean)
+	resOut.Body.Close()
+	if !outClean.OK {
+		t.Fatalf("LogoutCleanup 失败: %+v", outClean)
+	}
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Fatal("LogoutCleanup 后 state 文件应已删除")
+	}
+
+	// 5) Release 模式下 ForwardRedeem 禁止回环与私网 SSRF
+	prev := allowPrivateForward
+	allowPrivateForward = false
+	defer func() { allowPrivateForward = prev }()
+	for _, bad := range []string{"http://127.0.0.1:8443", "https://127.0.0.1:8443", "https://192.168.1.1:8443", "https://localhost:8443"} {
+		if err := validateForwardServerURL(bad); err == nil {
+			t.Fatalf("Release 模式下 %q 应被拒绝", bad)
+		}
+	}
+
+	// 6) isCertTrustError 必须拒绝 HostnameError
+	if isCertTrustError(x509.HostnameError{Host: "evil.example"}) {
+		t.Fatal("isCertTrustError 不应匹配 x509.HostnameError")
+	}
+	if !isCertTrustError(x509.UnknownAuthorityError{}) {
+		t.Fatal("isCertTrustError 应匹配 x509.UnknownAuthorityError")
 	}
 }

@@ -13,16 +13,20 @@ package mount
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var xmlHrefSlash = regexp.MustCompile(`(?i)(<[^>\s]*:?href\b[^>]*>)/`)
@@ -41,14 +45,61 @@ type Spec struct {
 	Upstream string `json:"upstream"`
 }
 
+func isLoopbackUpstream(upstream string) bool {
+	h, p, err := net.SplitHostPort(strings.TrimSpace(upstream))
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil || port < 1 || port > 65535 {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isAllowedMountHost(reqHost, boundPort string) bool {
+	if reqHost == "" {
+		return false
+	}
+	h, p, err := net.SplitHostPort(reqHost)
+	if err != nil || p != boundPort {
+		return false
+	}
+	switch strings.ToLower(h) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	return false
+}
+
 // Server 是聚合根。
 type Server struct {
-	mu      sync.RWMutex
-	specs   map[string]*httputil.ReverseProxy
-	upstreams map[string]string
-	order   []string
-	httpSrv *http.Server
-	bound   string
+	mu             sync.RWMutex
+	specs          map[string]*httputil.ReverseProxy
+	upstreams      map[string]string
+	order          []string
+	httpSrv        *http.Server
+	bound          string
+	token          string
+	allowUnauthDAV bool
+}
+
+// SetToken 设置本地挂载能力令牌(非空时强制校验 X-Imtree-Mount-Token)。
+func (s *Server) SetToken(tok string) {
+	s.mu.Lock()
+	s.token = tok
+	s.mu.Unlock()
+}
+
+// SetAllowUnauthDAV 仅在 Windows WebClient 挂盘符期间放行无 Origin 的 WebDAV 路径。
+func (s *Server) SetAllowUnauthDAV(allow bool) {
+	s.mu.Lock()
+	s.allowUnauthDAV = allow
+	s.mu.Unlock()
 }
 
 // New 创建聚合根(尚未监听)。
@@ -62,9 +113,19 @@ func (s *Server) Set(specs []Spec) error {
 	ups := map[string]string{}
 	order := make([]string, 0, len(specs))
 	for _, sp := range specs {
-		p := strings.Trim(sp.Prefix, "/")
-		if p == "" || strings.Contains(p, "/") {
+		base := strings.Trim(sp.Prefix, "/")
+		if base == "" || strings.Contains(base, "/") {
 			return fmt.Errorf("挂载前缀必须是非空单段: %q", sp.Prefix)
+		}
+		if !isLoopbackUpstream(sp.Upstream) {
+			return fmt.Errorf("上游地址必须是本机回环 host:port: %q", sp.Upstream)
+		}
+		p := base
+		for idx := 2; ; idx++ {
+			if _, exists := next[p]; !exists {
+				break
+			}
+			p = fmt.Sprintf("%s-%d", base, idx)
 		}
 		u, err := url.Parse("http://" + sp.Upstream)
 		if err != nil || u.Host == "" {
@@ -72,6 +133,11 @@ func (s *Server) Set(specs []Spec) error {
 		}
 		prefix := "/" + p
 		rp := httputil.NewSingleHostReverseProxy(u)
+		rp.Transport = &http.Transport{
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       60 * time.Second,
+		}
 		// 去掉前缀再转给上游:上游看到的是它自己的根路径。
 		rp.Director = func(req *http.Request) {
 			req.URL.Scheme = "http"
@@ -129,11 +195,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	rp := s.specs[seg]
 	order := append([]string(nil), s.order...)
+	bound := s.bound
+	tok := s.token
+	allowUnauthDAV := s.allowUnauthDAV
 	s.mu.RUnlock()
+
+	if bound != "" {
+		if _, boundPort, err := net.SplitHostPort(bound); err == nil {
+			if !isAllowedMountHost(r.Host, boundPort) {
+				http.Error(w, "forbidden host", http.StatusForbidden)
+				return
+			}
+		}
+	}
 
 	// 内置浏览 CORS 收口:仅放行桌面壳白名单 Origin(无 Origin 的原生 WebClient/Go 客户端照常放行;
 	// 未知网页 Origin 一律 403,阻止任意跨源页面读写删本地挂载的远程共享目录)。
-	if origin := r.Header.Get("Origin"); origin != "" {
+	origin := r.Header.Get("Origin")
+	if origin != "" {
 		if !isAllowedMountOrigin(origin) {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
@@ -141,12 +220,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Add("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "content-type, depth, destination, overwrite, if-match")
+		w.Header().Set("Access-Control-Allow-Headers", "content-type, depth, destination, overwrite, if-match, x-imtree-mount-token")
 		w.Header().Set("Access-Control-Expose-Headers", "content-length, etag, last-modified")
 	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	if tok != "" {
+		provided := r.Header.Get("X-Imtree-Mount-Token")
+		valid := subtle.ConstantTimeCompare([]byte(provided), []byte(tok)) == 1
+		if !valid {
+			webClientPath := allowUnauthDAV && origin == "" && seg != "__list" && seg != ""
+			if !webClientPath {
+				http.Error(w, "forbidden: missing mount token", http.StatusForbidden)
+				return
+			}
+		}
 	}
 	if seg == "__list" {
 		s.serveList(w, r)
@@ -205,7 +295,11 @@ func (s *Server) Start() (string, error) {
 	}
 	s.mu.Lock()
 	s.bound = ln.Addr().String()
-	s.httpSrv = &http.Server{Handler: s}
+	s.httpSrv = &http.Server{
+		Handler:           s,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
 	srv := s.httpSrv
 	s.mu.Unlock()
 	go func() { _ = srv.Serve(ln) }()

@@ -57,8 +57,9 @@ type Config struct {
 	UseSystemRoots bool              // true=系统根证书（公网证书路线）
 	DeviceID       string            // 稳定设备号(宿主持久化)
 	DeviceName     string            // 可读设备名
-	Mappings       map[string]string // service_id → 本地端口
-	StatePath      string            // 引擎状态文件(FileStore);空=仅内存
+	Mappings       map[string]string       // service_id → 本地端口
+	StatePath      string                  // 引擎状态文件(FileStore);空=仅内存
+	Store          imtreeclient.StateStore // 优先使用的加密状态存储(DPAPI/Keystore);空时回退 StatePath
 }
 
 // Event 是转发给宿主的结构化事件(字段与 imtreeclient.Event 同名,便于直接映射)。
@@ -120,8 +121,12 @@ func New(onEvent func(Event)) *Manager {
 				})
 			},
 		}
-		if cfg.StatePath != "" && cfg.AgentToken == "" {
-			c.Store = imtreeclient.FileStore{Path: cfg.StatePath}
+		if cfg.AgentToken == "" {
+			if cfg.Store != nil {
+				c.Store = cfg.Store
+			} else if cfg.StatePath != "" {
+				c.Store = imtreeclient.FileStore{Path: cfg.StatePath}
+			}
 		}
 		return c
 	}
@@ -137,7 +142,11 @@ func (m *Manager) Start(cfg Config) (Status, error) {
 		// 重启不需要新 L1:状态文件里有 refresh/access_token/device_id 时
 		// 引擎自己会续期(见 imtreeclient.session 的恢复路径)。
 		persisted := false
-		if cfg.StatePath != "" {
+		if cfg.Store != nil {
+			if st, err := cfg.Store.Load(); err == nil && st != nil {
+				persisted = st.Refresh != "" || st.AccessToken != "" || st.DeviceID != ""
+			}
+		} else if cfg.StatePath != "" {
 			if st, err := (imtreeclient.FileStore{Path: cfg.StatePath}).Load(); err == nil && st != nil {
 				persisted = st.Refresh != "" || st.AccessToken != "" || st.DeviceID != ""
 			}

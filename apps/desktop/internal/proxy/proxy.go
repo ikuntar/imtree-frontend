@@ -31,6 +31,92 @@ import (
 	"time"
 )
 
+const staticCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+
+// ValidateBackendURL 校验后端地址:仅允许 https://，或本机回环 http://。
+func ValidateBackendURL(raw string) error {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("后端地址不合法: %q", raw)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" {
+		h := u.Hostname()
+		if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+			return nil
+		}
+		if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+		return errors.New("非回环后端地址必须使用 https://")
+	}
+	return errors.New("后端地址必须以 https:// 或 http://(仅本机回环) 开头")
+}
+
+// DefaultCloudAddr 从服务器地址推导默认帧端口地址(支持 URL、IPv4、域名与 IPv6 字面量)。
+func DefaultCloudAddr(raw, defaultPort string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var host string
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			host = u.Hostname()
+		}
+	}
+	if host == "" {
+		if h, _, err := net.SplitHostPort(s); err == nil {
+			host = h
+		} else {
+			host = strings.Trim(s, "[]")
+		}
+	}
+	if host == "" {
+		return ""
+	}
+	return net.JoinHostPort(host, defaultPort)
+}
+
+func isAllowedLoopbackHost(reqHost, boundPort string) bool {
+	if reqHost == "" {
+		return false
+	}
+	h, p, err := net.SplitHostPort(reqHost)
+	if err != nil || p != boundPort {
+		return false
+	}
+	switch strings.ToLower(h) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	return false
+}
+
+func hostGuard(boundPort string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedLoopbackHost(r.Host, boundPort) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func setSecurityHeaders(w http.ResponseWriter, withCSP bool) {
+	h := w.Header()
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	if withCSP {
+		h.Set("Content-Security-Policy", staticCSP)
+	}
+}
+
 type ctxOriginKey struct{}
 
 func isAllowedOrigin(origin, selfURL string) bool {
@@ -88,11 +174,20 @@ func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 // Server 是一个只监听 127.0.0.1 的反代实例。
 type Server struct {
-	URL    string // 给界面用的基地址,如 http://127.0.0.1:51234
-	srv    *http.Server
-	closed atomic.Bool
+	URL           string // 给界面用的基地址,如 http://127.0.0.1:51234
+	FallbackPort  bool   // 固定端口被占用而退回随机端口时为 true
+	RequestedAddr string // 请求监听的固定地址
+	srv           *http.Server
+	closed        atomic.Bool
 	// rp 是当前生效的后端反代;nil 表示后端尚未配置(Android 上页面先起、登录时才填地址)。
 	rp atomic.Pointer[httputil.ReverseProxy]
+}
+
+// ClearBackend 清空当前后端反代(登出时调用,保留静态站点服务本身)。
+func (s *Server) ClearBackend() {
+	if s != nil {
+		s.rp.Store(nil)
+	}
 }
 
 // Start 起反代:backend 形如 https://host:8443(也接受 http://,仅测试用);
@@ -156,6 +251,7 @@ func StartWithAddr(addr string, staticFS fs.FS, backend string, caPEM []byte, ex
 		p := r.URL.Path
 		apiPath := strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/files") || p == "/ws"
 		if !apiPath && staticFS != nil {
+			setSecurityHeaders(w, true)
 			// SPA:非静态文件路径一律回 index.html
 			if _, err := fs.Stat(staticFS, strings.TrimPrefix(p, "/")); err != nil && p != "/" {
 				r2 := r.Clone(r.Context())
@@ -167,6 +263,7 @@ func StartWithAddr(addr string, staticFS fs.FS, backend string, caPEM []byte, ex
 			return
 		}
 		if !apiPath {
+			setSecurityHeaders(w, false)
 			http.NotFound(w, r)
 			return
 		}
@@ -221,13 +318,16 @@ func StartWithAddr(addr string, staticFS fs.FS, backend string, caPEM []byte, ex
 		}
 		// 固定端口被占用(旧进程残留/另一个实例):退回随机端口,壳仍可用
 		logLine("固定端口 %s 绑定失败(%v),退回随机端口", addr, err)
+		s.FallbackPort = true
+		s.RequestedAddr = addr
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return nil, fmt.Errorf("本地反代监听失败: %w", err)
 		}
 	}
 	s.URL = "http://" + ln.Addr().String()
-	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	_, boundPort, _ := net.SplitHostPort(ln.Addr().String())
+	s.srv = &http.Server{Handler: hostGuard(boundPort, mux), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		_ = s.srv.Serve(ln) // 关闭时返回 ErrServerClosed,忽略
 	}()
@@ -236,12 +336,12 @@ func StartWithAddr(addr string, staticFS fs.FS, backend string, caPEM []byte, ex
 
 // SetBackend 配置/切换后端(Android 上登录时才知道地址)。调用后立即生效。
 func (s *Server) SetBackend(backend string, caPEM []byte) error {
-	target, err := url.Parse(strings.TrimRight(backend, "/"))
+	if err := ValidateBackendURL(backend); err != nil {
+		return err
+	}
+	target, err := url.Parse(strings.TrimRight(strings.TrimSpace(backend), "/"))
 	if err != nil || target.Host == "" {
 		return fmt.Errorf("后端地址不合法: %q", backend)
-	}
-	if target.Scheme != "https" && target.Scheme != "http" {
-		return errors.New("后端地址必须以 http:// 或 https:// 开头")
 	}
 
 	rp := httputil.NewSingleHostReverseProxy(target)

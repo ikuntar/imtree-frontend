@@ -16,6 +16,7 @@ package main
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/x509"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -25,26 +26,25 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"imtree/pkg/imtreeclient"
 	"imtreefrontend/desktop/internal/engine"
 	"imtreefrontend/desktop/internal/proxy"
+	"imtreefrontend/desktop/internal/secretstore"
 )
 
 // 构建脚本会把 apps/web/dist 拷到 webdist/,并在 index.html 里注入 shell-shim.js。
 //
 //go:embed all:webdist
 var webDist embed.FS
-
-// 开发期自签根 CA(构建时从 workspace/dev-data/pki/root_ca.crt 拷入;公网证书路线用不到)。
-//
-//go:embed dev-root-ca.pem
-var devRootCA []byte
 
 func main() {
 	statePath := flag.String("state", "", "引擎状态文件(device_id/私钥/refresh)")
@@ -74,9 +74,11 @@ func main() {
 
 	c := &control{
 		mgr:        engine.New(func(engine.Event) {}), // 界面每 2s 轮询状态,事件只用于桌面壳
+		fwdMgr:     engine.New(func(engine.Event) {}), // 仅转发模式独立引擎,与主账号隔离
 		assets:     assets,
 		caDefault:  devRootCA,
 		statePath:  *statePath,
+		stateStore: secretstore.NewPlatformStore(*statePath),
 		deviceName: *deviceName,
 		token:      tok,
 	}
@@ -87,6 +89,9 @@ func main() {
 	}
 	c.srv = srv
 
+	if srv.FallbackPort {
+		fmt.Printf("PORT_CONFLICT=requested=%s actual=%s\n", srv.RequestedAddr, srv.URL)
+	}
 	// Kotlin 读这一行拿界面地址(必须独立、可解析)。
 	fmt.Printf("LISTEN=%s\n", srv.URL)
 	select {}
@@ -104,16 +109,27 @@ func watchParent(ppid int) {
 
 type control struct {
 	mgr        *engine.Manager
+	fwdMgr     *engine.Manager
 	srv        *proxy.Server
 	assets     fs.FS
 	caDefault  []byte
 	statePath  string
+	stateStore imtreeclient.StateStore
 	deviceName string
 	token      string
 	mu         sync.Mutex // 串行化引擎启停(HTTP 并发进来时不要交错)
 	fwdMu      sync.Mutex // 仅转发状态/定时器保护
 	fwd        *forwardSession
 	fwdTimer   *time.Timer
+}
+
+func (c *control) forwardManager() *engine.Manager {
+	c.fwdMu.Lock()
+	defer c.fwdMu.Unlock()
+	if c.fwdMgr == nil {
+		c.fwdMgr = engine.New(func(engine.Event) {})
+	}
+	return c.fwdMgr
 }
 
 type reply struct {
@@ -131,8 +147,9 @@ func writeJSON(w http.ResponseWriter, v any, err error) {
 	_ = json.NewEncoder(w).Encode(reply{OK: true, Value: v})
 }
 
-func decode(r *http.Request, v any) error {
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	defer r.Body.Close()
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	err := json.NewDecoder(r.Body).Decode(v)
 	if errors.Is(err, io.EOF) {
 		return nil // 无 Body 的 POST 允许
@@ -142,7 +159,7 @@ func decode(r *http.Request, v any) error {
 
 // register 注册 /__shell/* 控制端点(与静态站点同源)。
 func (c *control) register(mux *http.ServeMux) {
-	wrap := func(h func(*http.Request) (any, error)) http.HandlerFunc {
+	wrap := func(h func(http.ResponseWriter, *http.Request) (any, error)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost {
 				http.Error(w, "只接受 POST", http.StatusMethodNotAllowed)
@@ -161,7 +178,7 @@ func (c *control) register(mux *http.ServeMux) {
 				http.Error(w, "禁止跨源调用", http.StatusForbidden)
 				return
 			}
-			v, err := h(r)
+			v, err := h(w, r)
 			writeJSON(w, v, err)
 		}
 	}
@@ -171,19 +188,19 @@ func (c *control) register(mux *http.ServeMux) {
 	})
 
 	// ---- 反代 ----
-	mux.HandleFunc("/__shell/StartProxy", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/StartProxy", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var a struct {
 			Backend string `json:"backend"`
 			CaMode  string `json:"caMode"`
 			CaPath  string `json:"caPath"`
 		}
-		if err := decode(r, &a); err != nil {
+		if err := decode(w, r, &a); err != nil {
 			return nil, err
 		}
 		if strings.TrimSpace(a.Backend) == "" {
 			return nil, errors.New("服务器地址不能为空")
 		}
-		if err := validateBackendURL(a.Backend); err != nil {
+		if err := proxy.ValidateBackendURL(a.Backend); err != nil {
 			return nil, err
 		}
 		ca, err := c.resolveCA(a.CaMode, a.CaPath)
@@ -196,7 +213,7 @@ func (c *control) register(mux *http.ServeMux) {
 		return c.srv.URL, nil
 	}))
 
-	mux.HandleFunc("/__shell/PickCAFile", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/PickCAFile", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		// Android 没有文件选择框:根 CA 随安装包内置,这里只回一个说明串。
 		if len(c.caDefault) > 0 {
 			return "内置 root_ca.crt(随安装包)", nil
@@ -204,31 +221,25 @@ func (c *control) register(mux *http.ServeMux) {
 		return "", errors.New("这个安装包没有内置根 CA:请选公网证书,或把 root_ca.crt 打进包")
 	}))
 
-	mux.HandleFunc("/__shell/DefaultCloud", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/DefaultCloud", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var a struct {
 			Host string `json:"host"`
 		}
-		if err := decode(r, &a); err != nil {
+		if err := decode(w, r, &a); err != nil {
 			return nil, err
 		}
-		h := strings.TrimSpace(a.Host)
-		h = strings.TrimPrefix(h, "https://")
-		h = strings.TrimPrefix(h, "http://")
-		if i := strings.IndexByte(h, ':'); i >= 0 {
-			h = h[:i]
-		}
-		return h + ":8444", nil
+		return proxy.DefaultCloudAddr(a.Host, "8444"), nil
 	}))
 
 	// ---- 引擎 ----
-	mux.HandleFunc("/__shell/EngineStatus", wrap(func(r *http.Request) (any, error) {
-		if err := decode(r, &struct{}{}); err != nil {
+	mux.HandleFunc("/__shell/EngineStatus", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return c.mgr.Status(), nil
 	}))
 
-	mux.HandleFunc("/__shell/StartEngine", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/StartEngine", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var a struct {
 			Cloud    string            `json:"cloud"`
 			CaMode   string            `json:"caMode"`
@@ -236,7 +247,7 @@ func (c *control) register(mux *http.ServeMux) {
 			Code     string            `json:"code"`
 			Mappings map[string]string `json:"mappings"`
 		}
-		if err := decode(r, &a); err != nil {
+		if err := decode(w, r, &a); err != nil {
 			return nil, err
 		}
 		ca, err := c.resolveCA(a.CaMode, a.CaPath)
@@ -246,29 +257,76 @@ func (c *control) register(mux *http.ServeMux) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		return c.mgr.Start(engine.Config{
-			Cloud:      a.Cloud,
-			CAPEM:      ca,
-			L1:         a.Code,
-			DeviceName: c.deviceName,
-			Mappings:   a.Mappings,
-			StatePath:  c.statePath,
+			Cloud:          a.Cloud,
+			CAPEM:          ca,
+			UseSystemRoots: ca == nil,
+			L1:             a.Code,
+			DeviceName:     c.deviceName,
+			Mappings:       a.Mappings,
+			StatePath:      c.statePath,
+			Store:          c.stateStore,
 		})
 	}))
 
-	mux.HandleFunc("/__shell/StopEngine", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/StopEngine", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.mgr.Stop()
 		return nil, nil
 	}))
 
-	mux.HandleFunc("/__shell/MapService", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/LogoutCleanup", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.mgr.Stop()
+		c.mu.Unlock()
+		if c.srv != nil {
+			c.srv.ClearBackend()
+		}
+		if c.statePath != "" {
+			if err := os.Remove(c.statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+		}
+		return map[string]any{"cleaned": true}, nil
+	}))
+
+	mux.HandleFunc("/__shell/CheckMappingPort", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var a struct {
+			Port int `json:"port"`
+		}
+		if err := decode(w, r, &a); err != nil {
+			return nil, err
+		}
+		if a.Port <= 0 || a.Port > 65535 {
+			return map[string]any{"allowed": false}, nil
+		}
+		target := strconv.Itoa(a.Port)
+		allowed := false
+		checkAddrs := func(addrs map[string]string) {
+			for _, addr := range addrs {
+				if _, p, err := net.SplitHostPort(addr); err == nil && p == target {
+					allowed = true
+					return
+				}
+			}
+		}
+		checkAddrs(c.mgr.Status().Addrs)
+		if !allowed {
+			checkAddrs(c.forwardManager().Status().Addrs)
+		}
+		return map[string]any{"allowed": allowed}, nil
+	}))
+
+	mux.HandleFunc("/__shell/MapService", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var a struct {
 			ServiceID string `json:"serviceId"`
 			Port      int    `json:"port"`
 			LAN       bool   `json:"lan"`
 		}
-		if err := decode(r, &a); err != nil {
+		if err := decode(w, r, &a); err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
@@ -279,11 +337,11 @@ func (c *control) register(mux *http.ServeMux) {
 		return c.mgr.Map(a.ServiceID, a.Port)
 	}))
 
-	mux.HandleFunc("/__shell/UnmapService", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/UnmapService", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var a struct {
 			ServiceID string `json:"serviceId"`
 		}
-		if err := decode(r, &a); err != nil {
+		if err := decode(w, r, &a); err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
@@ -292,39 +350,44 @@ func (c *control) register(mux *http.ServeMux) {
 	}))
 
 	// ---- 仅转发模式（imtree://share 临时分享） ----
-	mux.HandleFunc("/__shell/ForwardRedeem", wrap(func(r *http.Request) (any, error) {
+	mux.HandleFunc("/__shell/ForwardRedeem", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var a struct {
 			Server string `json:"server"`
 			Ticket string `json:"ticket"`
 		}
-		if err := decode(r, &a); err != nil {
+		if err := decode(w, r, &a); err != nil {
 			return nil, err
 		}
 		return c.forwardRedeem(r.Context(), a.Server, a.Ticket)
 	}))
-	mux.HandleFunc("/__shell/ForwardStatus", wrap(func(r *http.Request) (any, error) {
-		if err := decode(r, &struct{}{}); err != nil {
+	mux.HandleFunc("/__shell/ForwardStatus", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return c.forwardStatus(), nil
 	}))
-	mux.HandleFunc("/__shell/ForwardStop", wrap(func(r *http.Request) (any, error) {
-		if err := decode(r, &struct{}{}); err != nil {
+	mux.HandleFunc("/__shell/ForwardStop", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return c.forwardStop()
 	}))
 }
 
-// resolveCA:public = 系统信任(公网证书);self = 指定文件,读不到就退回内置的开发根 CA。
-func (c *control) resolveCA(mode, path string) ([]byte, error) {
+// resolveCA:public = 系统信任(公网证书);self = 仅允许内置根 CA 或应用私有目录下的 root_ca.crt。
+func (c *control) resolveCA(mode, _ string) ([]byte, error) {
 	switch mode {
 	case "", "public":
 		return nil, nil
 	case "self":
-		if p := strings.TrimSpace(path); p != "" {
-			if b, err := os.ReadFile(p); err == nil {
-				return b, nil
+		if c.statePath != "" {
+			localCA := filepath.Join(filepath.Dir(c.statePath), "root_ca.crt")
+			if fi, err := os.Stat(localCA); err == nil && fi.Size() > 0 && fi.Size() <= 1<<20 {
+				if b, err := os.ReadFile(localCA); err == nil {
+					if x509.NewCertPool().AppendCertsFromPEM(b) {
+						return b, nil
+					}
+				}
 			}
 		}
 		if len(c.caDefault) > 0 {
@@ -334,22 +397,4 @@ func (c *control) resolveCA(mode, path string) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("未知证书模式: %q", mode)
 	}
-}
-
-func validateBackendURL(raw string) error {
-	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("后端地址不合法: %q", raw)
-	}
-	if u.Scheme == "https" {
-		return nil
-	}
-	if u.Scheme == "http" {
-		h := u.Hostname()
-		if h == "127.0.0.1" || h == "localhost" || h == "::1" {
-			return nil
-		}
-		return errors.New("非回环后端地址必须使用 https://")
-	}
-	return errors.New("后端地址必须以 https:// 或 http://(仅本机回环) 开头")
 }

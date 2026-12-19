@@ -69,6 +69,7 @@
         MapService: (serviceId, port, lan) => call("MapService", { serviceId, port, lan: !!lan }),
         UnmapService: (serviceId) => call("UnmapService", { serviceId }),
         StopEngine: () => call("StopEngine", {}),
+        LogoutCleanup: () => call("LogoutCleanup", {}),
         // 仅转发模式（imtree://share 深链）：状态/停止由本机壳的临时转发控制面提供。
         ForwardStatus: () => call("ForwardStatus", {}),
         ForwardStop: () => call("ForwardStop", {}),

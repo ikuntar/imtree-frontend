@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/x509"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -19,6 +23,7 @@ import (
 	"imtreefrontend/desktop/internal/engine"
 	"imtreefrontend/desktop/internal/mount"
 	"imtreefrontend/desktop/internal/proxy"
+	"imtreefrontend/desktop/internal/secretstore"
 )
 
 // 公网证书路线(ECS + Let's Encrypt IP 证书)的根:ISRG Root X1(公开根,不是秘密)。
@@ -39,7 +44,9 @@ type App struct {
 	proxyURL string
 	proxySrv *proxy.Server
 	// 聚合挂载根:多个共享目录挂在一个本地根下,Windows 只挂一个盘符(W:)
-	mountSrv *mount.Server
+	mountSrv    *mount.Server
+	mountToken  string
+	mountedDrive string
 }
 
 // EngineStatus 是给界面看的状态快照(不含凭据)。字段名与 internal/engine.Status 一致。
@@ -65,9 +72,32 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.mu.Lock()
+	mounted := a.mountedDrive
+	a.mu.Unlock()
+	if mounted != "" {
+		_ = a.UnmountDrive(mounted)
+	}
+	a.mgr.Stop()
+	a.StopMount()
+	a.StopProxy()
+}
+
+// LogoutCleanup 登出时回收本机引擎、挂载、反代与持久状态(逐步尽力而为)。
+func (a *App) LogoutCleanup() error {
+	a.mu.Lock()
+	mounted := a.mountedDrive
+	a.mu.Unlock()
+	if mounted != "" {
+		_ = a.UnmountDrive(mounted)
+	}
+	a.StopMount()
 	a.mgr.Stop()
 	a.StopProxy()
-	a.StopMount()
+	if err := os.Remove(statePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // StartProxy 起本地回环反代,返回给界面用的基地址(http://127.0.0.1:<port>)。
@@ -75,6 +105,9 @@ func (a *App) shutdown(_ context.Context) {
 // 这一步代替了"让用户把自签根装进系统证书库":壳自己持有根 CA(与引擎同一套信任),
 // 由 Go 侧完成 TLS,WebView 只走明文回环。重复调用会切换后端地址与 CA 后复用实例。
 func (a *App) StartProxy(backend, caMode, caPath string) (string, error) {
+	if err := proxy.ValidateBackendURL(backend); err != nil {
+		return "", err
+	}
 	// 公网证书路线传 nil:让 http.Transport 用操作系统根证书库(ECS 上的
 	// Let's Encrypt IP 证书由系统信任),而不是只 pin ISRG Root X1 —— 后者在
 	// 证书链换根/中间证书变化时会误报 x509 unknown authority。
@@ -131,9 +164,17 @@ func (a *App) resolveCA(caMode, caPath string) ([]byte, error) {
 		if strings.TrimSpace(path) == "" {
 			path = filepath.Join(filepath.Dir(statePath()), "root_ca.crt")
 		}
-		b, err := os.ReadFile(path)
+		f, err := os.Open(path)
 		if err != nil {
-			return nil, errors.New("读不到根 CA 文件(自签路线需要在配对时选 root_ca.crt): " + err.Error())
+			return nil, errors.New("无法加载根 CA 证书文件，请检查路径与 PEM 格式")
+		}
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		if err != nil || len(b) > 1<<20 {
+			return nil, errors.New("无法加载根 CA 证书文件，请检查路径与 PEM 格式")
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(b) {
+			return nil, errors.New("无法加载根 CA 证书文件，请检查路径与 PEM 格式")
 		}
 		return b, nil
 	default:
@@ -152,17 +193,29 @@ func (a *App) EngineStatus() EngineStatus { return a.mgr.Status() }
 // code:    网页"发配对口令"拿到的明文(一次性);
 // mappings: service_id → 本地端口("0" 或空 = 自动分配)。
 func (a *App) StartEngine(cloud, caMode, caPath, code string, mappings map[string]string) (EngineStatus, error) {
-	caPEM, err := a.resolveCA(caMode, caPath)
-	if err != nil {
-		return a.mgr.Status(), err
+	var caPEM []byte
+	useSystemRoots := false
+	switch caMode {
+	case "", "public":
+		useSystemRoots = true
+	case "self":
+		var err error
+		caPEM, err = a.resolveCA(caMode, caPath)
+		if err != nil {
+			return a.mgr.Status(), err
+		}
+	default:
+		return a.mgr.Status(), errors.New("未知的证书模式: " + caMode)
 	}
 	return a.mgr.Start(engine.Config{
-		Cloud:      cloud,
-		CAPEM:      caPEM,
-		L1:         code,
-		DeviceName: "Windows 桌面端",
-		Mappings:   mappings,
-		StatePath:  statePath(),
+		Cloud:          cloud,
+		CAPEM:          caPEM,
+		UseSystemRoots: useSystemRoots,
+		L1:             code,
+		DeviceName:     "Windows 桌面端",
+		Mappings:       mappings,
+		StatePath:      statePath(),
+		Store:          secretstore.NewPlatformStore(statePath()),
 	})
 }
 
@@ -177,6 +230,14 @@ func (a *App) StartMount(specs []mount.Spec) (string, error) {
 	if a.mountSrv == nil {
 		a.mountSrv = mount.New()
 	}
+	if a.mountToken == "" {
+		rb := make([]byte, 32)
+		if _, err := rand.Read(rb); err != nil {
+			return "", err
+		}
+		a.mountToken = hex.EncodeToString(rb)
+		a.mountSrv.SetToken(a.mountToken)
+	}
 	if err := a.mountSrv.Set(specs); err != nil {
 		return "", err
 	}
@@ -190,12 +251,21 @@ func (a *App) StartMount(specs []mount.Spec) (string, error) {
 	return "http://" + a.mountSrv.Addr(), nil
 }
 
+// MountToken 返回当前聚合根能力令牌(未启动为空串)。
+func (a *App) MountToken() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mountToken
+}
+
 // StopMount 关掉聚合根(盘符由 UnmountDrive 单独处理)。
 func (a *App) StopMount() {
 	a.mu.Lock()
 	srv := a.mountSrv
+	a.mountToken = ""
 	a.mu.Unlock()
 	if srv != nil {
+		srv.SetAllowUnauthDAV(false)
 		srv.Stop()
 	}
 }
@@ -244,23 +314,46 @@ func (a *App) MountDrive(drive string) error {
 		return err
 	}
 	_ = host // 恒为 127.0.0.1
+	a.mu.Lock()
+	srv := a.mountSrv
+	a.mu.Unlock()
+	if srv == nil {
+		return errors.New("聚合根还没起:先调用 StartMount")
+	}
+	srv.SetAllowUnauthDAV(true)
 	target := `\\127.0.0.1@` + port + `\DavWWWRoot`
 	cmd := exec.Command("net", "use", drive, target, "/persistent:no")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		srv.SetAllowUnauthDAV(false)
 		return fmt.Errorf("net use 失败: %v: %s", err, strings.TrimSpace(string(out)))
 	}
+	a.mu.Lock()
+	a.mountedDrive = drive
+	a.mu.Unlock()
 	return nil
 }
 
 // UnmountDrive 断开盘符(幂等;同样只允许 D:-Z:,防 "*" 误断所有网络盘)。
 func (a *App) UnmountDrive(drive string) error {
-	if drive == "" {
-		drive = "W:"
+	a.mu.Lock()
+	if strings.TrimSpace(drive) == "" {
+		drive = a.mountedDrive
+		if drive == "" {
+			drive = "W:"
+		}
 	}
+	srv := a.mountSrv
+	a.mu.Unlock()
 	if len(drive) != 2 || drive[1] != ':' || drive[0] < 'D' || drive[0] > 'Z' {
 		return errors.New("盘符只接受 D:-Z:")
 	}
+	if srv != nil {
+		srv.SetAllowUnauthDAV(false)
+	}
+	a.mu.Lock()
+	a.mountedDrive = ""
+	a.mu.Unlock()
 	cmd := exec.Command("net", "use", drive, "/delete", "/y")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -301,15 +394,47 @@ func (a *App) OpenLocalMapping(port int) error {
 	if port <= 0 || port > 65535 {
 		return errors.New("端口不合法")
 	}
+	allowed := false
+	for _, addr := range a.mgr.Status().Addrs {
+		if addrMatchesPort(addr, port) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed && addrMatchesPort(a.MountStatus(), port) {
+		allowed = true
+	}
+	if !allowed {
+		return errors.New("端口不是当前活动的映射端口")
+	}
 	runtime.BrowserOpenURL(a.ctx, "http://127.0.0.1:"+strconv.Itoa(port)+"/")
 	return nil
+}
+
+func addrMatchesPort(addr string, port int) bool {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return false
+	}
+	if i := strings.Index(addr, "://"); i >= 0 {
+		addr = addr[i+3:]
+	}
+	if i := strings.IndexByte(addr, '/'); i >= 0 {
+		addr = addr[:i]
+	}
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(p)
+	return err == nil && n == port
 }
 
 // DefaultCloud 给界面的默认云端地址:**云端帧地址 8444**(与网页用的 8443 同主机)。
 // 注意不是 8445 —— 8445 是节点 mTLS 隧道,只收持客户端证书的节点;引擎在这儿会被
 // "tls: certificate required" 拒掉(自动化测试踩到过)。
 func (a *App) DefaultCloud(httpsHost string) string {
-	return httpsHost + ":8444"
+	return proxy.DefaultCloudAddr(httpsHost, "8444")
 }
 
 // statePath 引擎状态文件位置(%APPDATA%\imtree\engine.json):
