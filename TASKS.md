@@ -209,3 +209,32 @@
 ### Priority 3：架构清债
 - [x] 拆分 `apps/web/src/lib/state.svelte.ts` 为领域 store(2026-12-10:1613→243 行;stores/session|chat|files|services|admin + errors/mappers,`app.*` 门面 100% 兼容,e2e-web 39/39 + e2e-browser 8/8)
 - [x] 更新 `DESIGN-FRONTEND.md` 中过时的 Android 原生/gomobile 段落(2026-12-10)
+
+## 安全与业务逻辑审计整改（2026-12-18）
+
+详单与精确代码位置见 `docs/SECURITY-LOGIC-AUDIT-2026-12-18.md`（基线 `main` `9ec192d`）。
+
+### P0（安全止血与严重功能缺陷）
+- [x] `SEC-01` 登出与桌面退出联动清理：停止本机引擎/反代/挂载、卸载盘符并删除 `engine.json`（代码与单测/交叉编译已通过，待桌面/Android 真机复测）
+- [x] `BIZ-01` 桌面端 `ChatService.bootstrap()` 改用 `logicalServer|userId` 判定 `account_owner`，修复每次重启随机端口清空本地聊天缓存/outbox/续传账本
+- [x] `SEC-02` Android `imtree://share` 深链增加用户确认与独立 `engine.Manager`（确认前不杀主引擎）、禁止回环/私网 SSRF（代码与单测/Kotlin 编译已通过，待真机复测）
+- [x] `SEC-03` `proxy`/`mount` 强制校验 `Host` 白名单、`mount.Spec.Upstream` 限回环、收敛裸 WebDAV 写面（`X-Imtree-Mount-Token`）并处理 Android 47821 端口冲突告警
+- [x] `SEC-04` 桌面/Android `engine.json` 接入系统凭据库/Keystore 加密（Windows DPAPI + Android Keystore AES-256-GCM）；移除 Git 跟踪的 `workspace/wintest-pki/*.key` 并收口脚本硬编码口令与 `trust-ca.cmd` 指纹核验（待 Windows/Android 真机复测）
+
+### P1（中危安全与核心业务缺陷）
+- [x] `BIZ-02` Web 裸访 `/` 默认进登录页（仅 `?demo=1` 或登录页按钮进演示），清理生产 UI 中的 `?server=dev` 文案
+- [x] `BIZ-03` 接入 `BroadcastChannel` 修复多标签页“在这里接管”并发冲突与全端吊销；持久化 `spentRefreshHash` 防止刷新重放
+- [x] `SEC-05` 修复 `NodeTcpTransport` 默认 TLS 校验、桌面 `StartProxy` URL scheme 校验、桌面 `StartEngine` 公网系统根与 Android `devca` build tag
+- [x] `SEC-06` Android `ShellBridge.saves` 增加大小/并发上限与超时回收；`imtree-open` 校验端口属于当前映射
+- [x] `SEC-07` 修复 `sw.js` 导航缓存投毒（排除 `/s` 与 `/__shell`，仅缓存 `res.ok` 的壳 HTML）
+- [x] `BIZ-06` 修复 `retryFailed` 复用 `client_msg_id`、消除乐观 `seq` 竞态、区分纯云盘 `expect_message` 并在 `core-ts` 边界统一时间戳为毫秒
+
+### P2（加固、体验与文档收敛）
+- [x] `SEC-08` 反代与 `proxy.go` 下发 HTTP 安全头（含 `frame-ancestors 'none'`）；`android-shell` `decode()` 加 `MaxBytesReader`；`mount` 补齐超时
+- [x] `SEC-09` 下载补齐客户端 SHA-256 校验与安全 MIME；收敛 `resolveCA` 错误；优化 `FrameReader` 缓冲与 `store-node` 临时文件
+- [x] `BIZ-04` 优化单客户端双设备登录体验（壳内登录自动启动/配对本机引擎并与登出联动）
+- [x] `BIZ-05` Android 下载改流式落盘（`saveStreamAndroid` 分片流式写入 + 让出事件循环，避免 100 MiB 整包 Blob OOM/卡顿）
+- [x] `BIZ-07` Windows 盘符可配置、断开联动停挂载/端口、同名共享目录去重、帧地址支持 IPv6/自定义端口并同步临时分享文档口径
+
+> 2026-12-18 整改验证：`npm test`（82/82）、`npm run typecheck`、`npm run web:build`、`apps/desktop` `go test ./...`、`GOOS=windows GOARCH=amd64 go build ./...`、`GOOS=android GOARCH=arm64 go build ./cmd/android-shell`、`apps/android` `./gradlew compileDebugKotlin compileReleaseKotlin`、`git ls-files | grep -E '\.key$'`（空）、`py_compile` 全部通过。
+

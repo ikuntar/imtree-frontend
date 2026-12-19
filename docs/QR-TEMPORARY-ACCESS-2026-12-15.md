@@ -1,7 +1,8 @@
 # 服务页与扫码临时访问设计（2026-12-15）
 
-状态：设计稿，后端 ticket/QR 端点尚未实现；本轮只改了服务页 UI 和 Android 返回黑屏。
-协议 v1 冻结；下面新增的 HTTP 端点属于控制面扩展，不改帧格式。
+状态：§3（临时服务分享）已于 2026-12-17 按 `docs/TEMP-FORWARD-DESIGN-2026-12-15.md` 全部落地（后端 `POST/GET/DELETE /v1/temp-shares`、`POST /v1/temp-shares/{id}/stop`、`CloseByShare` 实时断流、UI 5/10/15/30 分钟可选 TTL，以及 2026-12-18 审计加固后的 Android `imtree://share` 显式确认页与独立转发引擎隔离）；§2（扫码临时登录）仍为待实现规划。
+协议 v1 冻结；新增 HTTP 端点属于控制面扩展，不改帧格式。
+> **生产证书提示**：裸公网 IP + Let's Encrypt 6 天短期证书容错窗口极窄，生产部署建议优先绑定域名 + 标准 90 天证书并配齐续期告警。
 
 ## 0. 方向约定（先纠正）
 
@@ -174,33 +175,25 @@ request，不碰 L1/L2 协议。
 - 手动管理入口：服务页「临时转发」列表（属主）+ 「我的」页汇总；接收方 App 的
   仅转发模式页只保留「停止转发」。
 
-### HTTP / WebDAV 服务（可以扫码进浏览器）
+### HTTP / WebDAV 服务（已按 `TEMP-FORWARD-DESIGN-2026-12-15.md` 落地）
 
-1. 资源属主或有 `svc:forward` 授权的人在服务卡点「扫码访问」：
-   `POST /v1/qr/tickets {kind:"service", service_id:"node:webdav", ttl_secs:90}`
-   → `{ticket, qr_url:"https://host/s#<ticket>"}`。
-2. B 扫码打开 `/s#<ticket>`，JS POST `/v1/qr/redeem`；服务端校验**同一套**
-   `owner / grant / conv_share / share_acl` 判定（与 `STREAM_OPEN`/`/proxy` 共用，
-   不能另写一套），然后：
-   - 在 `/proxy/<service_id>/` 路径上设置一个 **HttpOnly、Secure、SameSite=Strict**
-     的短时服务 cookie（TTL 10–30 分钟，绑定 user + service + ticket 签发者）；
-   - 302 到 `/proxy/<service_id>/`；
-   - 浏览器后续请求只带这个 cookie，不再把 ticket 放进 URL。
-3. `/proxy/*` 增加“服务 cookie”分支：只对指定 service、指定短时 scope 放行；
-   不把 cookie 变成全局 L2 登录态。服务 cookie 到期/撤销即失效。
-4. 只在 WebDAV/HTTP 服务上显示「扫码访问」；其他协议不显示“网页可连”。
+1. 资源属主或有 `svc:forward` 授权的人在服务卡点「临时分享」：
+   `POST /v1/temp-shares {service_id:"node:webdav", ttl_secs:600}`（UI 可选 5/10/15/30 分钟）
+   → `{id, ticket, url:"https://host/s#<ticket>", expires_at, mode}`。
+2. B 扫码打开 `/s#<ticket>`，落地页可选择「在 imtree 中打开」（`imtree://share?server=...&ticket=...`，App 弹出显式确认框，确认后以独立转发引擎运行，不影响主账号引擎）或「在浏览器打开」（仅 `proto=http`）：
+   - 浏览器路径在 `/proxy/<service_id>/` 上设置 **HttpOnly、Secure、SameSite=Strict** 的唯一短时服务 cookie，并跳转 `/proxy/<service_id>/`；
+   - 撤销或停止转发时后端通过 `CloseByShare` 实时断开活跃流与代理会话（不再存在 10 分钟撤销滞后）。
+3. `/proxy/*` 的服务 cookie 分支只对指定 service、指定短时 scope 放行，不变成全局 L2 登录态。
 
-### TCP / SSH / 任意四层服务（不能扫码进网页）
+### TCP / SSH / 任意四层服务（已按 `imtree://share` 仅转发模式落地）
 
-- 二维码只编码 **App 深链** `imtree://service/<service_id>?ticket=...`；
-  Android App 解析后用自己的 L2 + 本机引擎执行 `STREAM_OPEN`/映射，不经过浏览器。
-- Web 端显示「需要手机 App 打开」，不提供“点开就能连”。
-- 如果用户没有安装 App，退回显示连接地址/端口与所需凭证，不把秘密塞进 QR。
+- 统一使用 `https://<host>/s#<ticket>` 落地页 → 「在 imtree 中打开」跳 `imtree://share?server=<encoded>&ticket=<ticket>`；
+  Android App 经用户确认后以独立仅转发引擎和临时 `agent_token` 建立单服务回环映射，不写主账号聊天库或 `engine.json`。
+- Web 端不承诺浏览器直连四层服务。
 
-### 安全边界（必须写进实现和 UI）
+### 安全边界（已落实）
 
-- ticket 只存 hash，一次性核销；TTL ≤ 2 分钟；按用户/IP 限速；审计
-  `qr_issue`/`qr_redeem`/`qr_denied`；
+- ticket 只存 hash，一次性核销；有效时间 5–30 分钟可选，可随时停止并通过 `CloseByShare` 实时断流；按用户/IP 限速；审计 `temp_forward_*`；
 - 二维码只放 fragment，避免 Referer/日志/截图之外的服务端日志泄露；
 - 服务 cookie 的 scope 限定 `/proxy/<service_id>/`，不能读聊天 API；
 - 二维码等同于临时 bearer：UI 显示倒计时、关掉即作废；截图警告；
