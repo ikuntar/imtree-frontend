@@ -24,10 +24,15 @@ object ShellProcess {
     @Volatile private var process: Process? = null
     @Volatile private var url: String? = null
     @Volatile private var token: String? = null
+    @Volatile var portConflict: Boolean = false
+        private set
+    @Volatile var conflictDetail: String = ""
+        private set
     private val lock = Any()
     private val rng = SecureRandom()
 
     fun currentToken(): String = token ?: ""
+    fun currentUrl(): String? = url
 
     private fun newTokenHex(): String {
         val buf = ByteArray(32)
@@ -50,6 +55,12 @@ object ShellProcess {
             check(bin.canExecute() || bin.setExecutable(true)) { "壳二进制不可执行:${bin.absolutePath}" }
 
             val shellTok = newTokenHex()
+            val stateKeyHex = try {
+                StateKeyStore.getOrCreateKeyHex(ctx.applicationContext)
+            } catch (e: Exception) {
+                Log.w(TAG, "Android Keystore 初始化失败: ${e.message}")
+                ""
+            }
             val pb = ProcessBuilder(
                 bin.absolutePath,
                 "--state", File(ctx.filesDir, "engine.json").absolutePath,
@@ -58,6 +69,9 @@ object ShellProcess {
                 "--parent-pid", android.os.Process.myPid().toString(),
             )
             pb.environment()["IMTREE_SHELL_TOKEN"] = shellTok
+            if (stateKeyHex.isNotEmpty()) {
+                pb.environment()["IMTREE_STATE_KEY"] = stateKeyHex
+            }
             pb.redirectErrorStream(true)
             val proc = pb.start()
             process = proc
@@ -69,6 +83,10 @@ object ShellProcess {
                 try {
                     proc.inputStream.bufferedReader().forEachLine { line ->
                         Log.i(TAG, line)
+                        if (line.startsWith("PORT_CONFLICT=")) {
+                            portConflict = true
+                            conflictDetail = line.removePrefix("PORT_CONFLICT=")
+                        }
                         if (line.startsWith("LISTEN=")) {
                             found.set(line.removePrefix("LISTEN="))
                             ready.countDown()
@@ -97,6 +115,8 @@ object ShellProcess {
         process = null
         url = null
         token = null
+        portConflict = false
+        conflictDetail = ""
         if (p != null) {
             p.destroy()
             try {

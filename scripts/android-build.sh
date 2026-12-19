@@ -47,14 +47,16 @@ p.write_text(s)
 print(f"    injected shell-shim.js into {p}")
 PY
 
-# 开发期自签根 CA:仅 Debug 构建带上(自签联调),Release 强制留空禁嵌开发根。
+# 开发期自签根 CA:仅 Debug 构建带上 -tags devca(自签联调),Release 强制禁嵌开发根。
+BUILD_TAGS=""
 if [ "$VARIANT" = "Debug" ] && [ -s "$ROOT/workspace/dev-data/pki/root_ca.crt" ]; then
   cp "$ROOT/workspace/dev-data/pki/root_ca.crt" "$SHELL_DIR/dev-root-ca.pem"
-  echo "    内置开发根 CA(仅 Debug): workspace/dev-data/pki/root_ca.crt"
+  BUILD_TAGS="-tags devca"
+  echo "    内置开发根 CA(仅 Debug, -tags devca): workspace/dev-data/pki/root_ca.crt"
 else
   : > "$SHELL_DIR/dev-root-ca.pem"
   if [ "$VARIANT" = "Release" ]; then
-    echo "    Release 构建: 已清空 dev-root-ca.pem(不内置开发根 CA)"
+    echo "    Release 构建: 不启用 devca tag(绝不内置开发根 CA)"
   else
     echo "    !! 没有 workspace/dev-data/pki/root_ca.crt:自签模式不可用(先起一次开发网关)"
   fi
@@ -65,7 +67,7 @@ mkdir -p "$JNI_DIR"
 cd "$ROOT/apps/desktop"
 GOPROXY="${GOPROXY:-goproxy.cn,direct}" GOTOOLCHAIN="${GOTOOLCHAIN:-auto}" \
   CGO_ENABLED=0 GOOS=android GOARCH=arm64 \
-  go build -trimpath -ldflags="-s -w" \
+  go build $BUILD_TAGS -trimpath -ldflags="-s -w" \
   -o "$JNI_DIR/libimtreeshell.so" ./cmd/android-shell
 ls -lh "$JNI_DIR/libimtreeshell.so"
 file "$JNI_DIR/libimtreeshell.so" | sed 's/^/    /'

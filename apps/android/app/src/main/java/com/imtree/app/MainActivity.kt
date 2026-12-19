@@ -2,6 +2,7 @@ package com.imtree.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -31,6 +32,9 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 
 /**
  * 唯一界面:WebView 载入本机 Go 壳提供的同一份 Web 界面(http://127.0.0.1:47821;
@@ -48,9 +52,13 @@ class MainActivity : Activity() {
     @Volatile private var shellHistoryCleared = false
     /** 网页上传:WebView 把系统选择器的结果回填到这里(同一时刻只有一个在等)。 */
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    /** 仅转发模式:由 imtree://share 深链进入;不加载聊天/文件/管理台。 */
+    /** 仅转发模式:由 imtree://share 深链经用户确认后进入;不加载聊天/文件/管理台。 */
     @Volatile private var forwardMode = false
+    @Volatile private var normalUiLoaded = false
+    @Volatile private var launchedForForwardOnly = false
+    @Volatile private var portConflictAcked = false
     @Volatile private var bridgeAdded = false
+    private var shellBridge: ShellBridge? = null
 
     private class ShellBridge(private val ctx: Context) {
         @JavascriptInterface
@@ -59,11 +67,49 @@ class MainActivity : Activity() {
         // ---- WebView 下载落盘桥 -------------------------------------------------
         // 网页下载是 Blob URL(<a download>),WebView 没有 DownloadListener 时不会落盘。
         // JS 分片传 base64,这里流式写入 MediaStore(API 29+)或应用外部 Downloads 目录。
-        private data class SaveSession(val out: OutputStream, val uri: Uri?, val file: File?, val label: String)
+        private data class SaveSession(
+            val out: OutputStream,
+            val uri: Uri?,
+            val file: File?,
+            val label: String,
+            var writtenBytes: Long = 0L,
+            @Volatile var lastActiveAt: Long = System.currentTimeMillis(),
+        )
         private val saves = ConcurrentHashMap<String, SaveSession>()
+        private val reaper: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "imtree-save-reaper").apply { isDaemon = true }
+        }.also { exec ->
+            exec.scheduleAtFixedRate({ reapStaleSaves() }, 30, 30, TimeUnit.SECONDS)
+        }
+
+        private fun reapStaleSaves() {
+            val now = System.currentTimeMillis()
+            for ((id, s) in saves.entries) {
+                if (now - s.lastActiveAt > IDLE_TIMEOUT_MS) {
+                    Log.w("imtree-shell", "回收超时下载会话: $id")
+                    saveAbort(id)
+                }
+            }
+        }
+
+        fun abortAllSaves() {
+            for (id in saves.keys.toList()) {
+                saveAbort(id)
+            }
+        }
+
+        fun shutdown() {
+            abortAllSaves()
+            reaper.shutdownNow()
+        }
 
         @JavascriptInterface
         fun saveStart(name: String, mime: String): String {
+            reapStaleSaves()
+            if (saves.size >= MAX_CONCURRENT_SAVES) {
+                Log.w("imtree-shell", "并发下载会话达到上限($MAX_CONCURRENT_SAVES)")
+                return ""
+            }
             val safe = safeName(name)
             val id = UUID.randomUUID().toString()
             return try {
@@ -97,7 +143,17 @@ class MainActivity : Activity() {
         fun saveChunk(id: String, base64: String): Boolean {
             val s = saves[id] ?: return false
             return try {
-                s.out.write(Base64.decode(base64, Base64.DEFAULT))
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                synchronized(s) {
+                    if (s.writtenBytes + bytes.size > MAX_FILE_BYTES) {
+                        Log.w("imtree-shell", "下载文件超过上限($MAX_FILE_BYTES), 中止 $id")
+                        saveAbort(id)
+                        return false
+                    }
+                    s.out.write(bytes)
+                    s.writtenBytes += bytes.size
+                    s.lastActiveAt = System.currentTimeMillis()
+                }
                 true
             } catch (e: Exception) {
                 Log.e("imtree-shell", "saveChunk 失败: ${e.message}")
@@ -109,8 +165,10 @@ class MainActivity : Activity() {
         fun saveFinish(id: String): String {
             val s = saves.remove(id) ?: return ""
             return try {
-                s.out.flush()
-                s.out.close()
+                synchronized(s) {
+                    s.out.flush()
+                    s.out.close()
+                }
                 if (s.uri != null) {
                     val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                     ctx.contentResolver.update(s.uri, values, null, null)
@@ -127,7 +185,7 @@ class MainActivity : Activity() {
         fun saveAbort(id: String) {
             val s = saves.remove(id) ?: return
             try {
-                s.out.close()
+                synchronized(s) { s.out.close() }
             } catch (_: Exception) {
             }
             if (s.uri != null) ctx.contentResolver.delete(s.uri, null, null) else s.file?.delete()
@@ -137,6 +195,12 @@ class MainActivity : Activity() {
             val base = File(name).name
             val clean = base.replace(Regex("[\\/:*?\"<>|\\x00-\\x1f]"), "_").trim()
             return if (clean.isBlank() || clean == "." || clean == "..") "file" else clean.take(120)
+        }
+
+        companion object {
+            private const val MAX_CONCURRENT_SAVES = 4
+            private const val MAX_FILE_BYTES = 100L * 1024 * 1024
+            private const val IDLE_TIMEOUT_MS = 60_000L
         }
     }
 
@@ -152,7 +216,11 @@ class MainActivity : Activity() {
 
         // 先起前台服务(它负责拉起本机壳),再拿地址载入界面。
         val initialShare = parseShareIntent(intent)
-        forwardMode = initialShare != null
+        if (initialShare != null) {
+            // 立刻清除 Intent 中的敏感 ticket，避免留在系统任务历史/dumpsys 中
+            setIntent(Intent(Intent.ACTION_MAIN))
+            launchedForForwardOnly = true
+        }
         startForegroundService(Intent(this, EngineService::class.java))
 
         web = WebView(this).apply {
@@ -214,18 +282,34 @@ class MainActivity : Activity() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val url = request.url
                     // 映射端口交给系统浏览器打开(和桌面壳「打开本地映射」一致):
-                    // 自定义 scheme 由壳的 OpenLocalMapping 触发。
-                    if (url.scheme == "imtree-open") {
+                    // 自定义 scheme 由壳的 OpenLocalMapping 触发，打开前必须校验端口属于活跃映射。
+                    if (url.scheme == "imtree-open" && url.host == "mapping") {
                         val port = url.getQueryParameter("port")?.toIntOrNull()
-                        if (port != null && port in 1..65535) {
-                            try {
-                                startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:$port/"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            } catch (e: Exception) {
-                                Toast.makeText(this@MainActivity, "没有可打开这个地址的浏览器", Toast.LENGTH_SHORT).show()
-                            }
+                        val baseUrl = shellUri?.toString()
+                        val tok = ShellProcess.currentToken()
+                        if (port != null && port in 1..65535 && !baseUrl.isNullOrEmpty() && tok.isNotEmpty()) {
+                            Thread {
+                                val allowed = try {
+                                    val resp = shellPost(baseUrl, tok, "/__shell/CheckMappingPort", "{\"port\":$port}")
+                                    JSONObject(resp).optJSONObject("value")?.optBoolean("allowed", false) == true
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                if (allowed) {
+                                    runOnUiThread {
+                                        try {
+                                            startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:$port/"))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        } catch (e: Exception) {
+                                            Toast.makeText(this@MainActivity, "没有可打开这个地址的浏览器", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    Log.w("imtree-shell", "忽略未映射端口的 imtree-open 请求: port=$port")
+                                }
+                            }.apply { isDaemon = true }.start()
                         }
                         return true
                     }
@@ -255,23 +339,63 @@ class MainActivity : Activity() {
         }
         setContentView(web)
 
-        Thread { startShell(initialShare) }.apply { isDaemon = true }.start()
+        if (initialShare != null) {
+            promptForwardShare(initialShare, coldStart = true)
+        } else {
+            Thread { startShell(null) }.apply { isDaemon = true }.start()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         val share = parseShareIntent(intent) ?: return
-        forwardMode = true
-        runOnUiThread {
-            shellHistoryCleared = false
-            web.loadData(
-                "<html><body style='margin:0;background:#141414;color:#8a8a8a;" +
-                    "font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh'>正在准备临时转发…</body></html>",
-                "text/html", "utf-8",
-            )
+        setIntent(Intent(Intent.ACTION_MAIN))
+        promptForwardShare(share, coldStart = false)
+    }
+
+    /** 收到 imtree://share 深链后先弹确认框，用户明确确认前绝不兑换 ticket 也不动主引擎。 */
+    private fun promptForwardShare(share: Pair<String, String>, coldStart: Boolean) {
+        val server = share.first
+        if (!BuildConfig.DEBUG && !server.startsWith("https://", ignoreCase = true)) {
+            Toast.makeText(this, "已拒绝非 HTTPS 临时转发链接", Toast.LENGTH_LONG).show()
+            if (coldStart && !normalUiLoaded) {
+                launchedForForwardOnly = false
+                Thread { startShell(null) }.apply { isDaemon = true }.start()
+            }
+            return
         }
-        Thread { startShell(share) }.apply { isDaemon = true }.start()
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            AlertDialog.Builder(this)
+                .setTitle("确认开启临时转发？")
+                .setMessage(
+                    "外部链接请求开启临时服务转发：\n\n服务器：$server\n\n" +
+                        "仅在你信任分享来源时允许。确认前不会影响当前账号与本机引擎。"
+                )
+                .setPositiveButton("允许转发") { _, _ ->
+                    forwardMode = true
+                    shellHistoryCleared = false
+                    web.loadData(
+                        "<html><body style='margin:0;background:#141414;color:#8a8a8a;" +
+                            "font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh'>正在准备临时转发…</body></html>",
+                        "text/html", "utf-8",
+                    )
+                    Thread { startShell(share) }.apply { isDaemon = true }.start()
+                }
+                .setNegativeButton("取消") { _, _ ->
+                    if (coldStart && !normalUiLoaded) {
+                        launchedForForwardOnly = false
+                        Thread { startShell(null) }.apply { isDaemon = true }.start()
+                    }
+                }
+                .setOnCancelListener {
+                    if (coldStart && !normalUiLoaded) {
+                        launchedForForwardOnly = false
+                        Thread { startShell(null) }.apply { isDaemon = true }.start()
+                    }
+                }
+                .show()
+        }
     }
 
     /** 深链只接受 imtree://share?server=&ticket=（ticket 只在 fragment/query，不进日志）。 */
@@ -296,8 +420,32 @@ class MainActivity : Activity() {
             if (share == null) {
                 shellHistoryCleared = false
                 runOnUiThread {
-                    installBridge()
-                    web.loadUrl(url)
+                    val loadNormal = {
+                        installBridge()
+                        normalUiLoaded = true
+                        web.loadUrl(url)
+                    }
+                    if (ShellProcess.portConflict && !portConflictAcked) {
+                        AlertDialog.Builder(this)
+                            .setTitle("本机固定端口 47821 已被占用")
+                            .setMessage(
+                                "另一个进程正在占用 127.0.0.1:47821，当前已回退到临时端口 ($url)。\n\n" +
+                                    "继续使用临时端口会导致本次 WebView 隔离在新的 origin 下，暂时看不到原有本地登录态与缓存。建议退出并关闭冲突进程后重试。"
+                            )
+                            .setCancelable(false)
+                            .setPositiveButton("仍以临时端口继续") { _, _ ->
+                                portConflictAcked = true
+                                loadNormal()
+                            }
+                            .setNegativeButton("退出重试") { _, _ ->
+                                ShellProcess.stop()
+                                stopService(Intent(applicationContext, EngineService::class.java))
+                                finish()
+                            }
+                            .show()
+                    } else {
+                        loadNormal()
+                    }
                 }
                 return
             }
@@ -334,7 +482,9 @@ class MainActivity : Activity() {
 
     private fun installBridge() {
         if (bridgeAdded) return
-        web.addJavascriptInterface(ShellBridge(applicationContext), "__imtreeBridge")
+        val b = ShellBridge(applicationContext)
+        shellBridge = b
+        web.addJavascriptInterface(b, "__imtreeBridge")
         bridgeAdded = true
     }
 
@@ -367,6 +517,22 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (forwardMode) {
+            forwardMode = false
+            val baseUrl = shellUri?.toString()
+            val tok = ShellProcess.currentToken()
+            Thread {
+                try {
+                    if (!baseUrl.isNullOrEmpty() && tok.isNotEmpty()) {
+                        shellPost(baseUrl, tok, "/__shell/ForwardStop", "{}")
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply { isDaemon = true }.start()
+            if (normalUiLoaded && !baseUrl.isNullOrEmpty()) {
+                shellHistoryCleared = false
+                web.loadUrl(baseUrl)
+                return
+            }
             finish()
             return
         }
@@ -401,18 +567,28 @@ class MainActivity : Activity() {
         // 活动销毁时还挂着回调会让网页卡死(后续上传再也不弹)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
-        // 仅转发模式退出：撤销临时分享并停止本机壳/前台服务，不能在后台留下静默转发。
-        if (forwardMode && isFinishing) {
+        shellBridge?.shutdown()
+        shellBridge = null
+        // 仅转发模式退出：撤销临时分享；仅当主引擎未运行且为纯深链冷启动时才停止本机壳/前台服务，绝不误杀主账号引擎。
+        if ((forwardMode || launchedForForwardOnly) && isFinishing) {
             val appCtx = applicationContext
+            val onlyForwardLaunch = launchedForForwardOnly && !normalUiLoaded
             Thread {
+                var mainRunning = false
                 try {
-                    val url = ShellProcess.ensureStarted(appCtx)
+                    val url = ShellProcess.currentUrl()
                     val tok = ShellProcess.currentToken()
-                    if (tok.isNotEmpty()) shellPost(url, tok, "/__shell/ForwardStop", "{}")
+                    if (!url.isNullOrEmpty() && tok.isNotEmpty()) {
+                        shellPost(url, tok, "/__shell/ForwardStop", "{}")
+                        val stResp = shellPost(url, tok, "/__shell/EngineStatus", "{}")
+                        mainRunning = JSONObject(stResp).optJSONObject("value")?.optBoolean("running", false) == true
+                    }
                 } catch (_: Exception) {
                 }
-                ShellProcess.stop()
-                stopService(Intent(appCtx, EngineService::class.java))
+                if (onlyForwardLaunch && !mainRunning) {
+                    ShellProcess.stop()
+                    stopService(Intent(appCtx, EngineService::class.java))
+                }
             }.apply { isDaemon = true }.start()
         }
         super.onDestroy()
