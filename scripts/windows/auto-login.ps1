@@ -1,4 +1,4 @@
-# auto-login.ps1:用 UI Automation 在 imtree 窗口里填登录表单(服务器/用户名/口令 + 自签 CA + 登录)。
+﻿# auto-login.ps1:用 UI Automation 在 imtree 窗口里填登录表单(服务器/用户名/口令 + 自签 CA + 登录)。
 # 用途:从 WSL 自动验证 Windows 桌面端能否真正连上后端(无需人工点按)。
 # 前置:imtree.exe 已启动并停在登录页。
 $ErrorActionPreference = "Stop"
@@ -62,7 +62,15 @@ function Set-Val($el, $text) {
   $vp.SetValue($text)
 }
 
-Set-Val $edits.Item(0) "https://127.0.0.1:8443"
+$Server = if ($env:IMTREE_TEST_SERVER) { $env:IMTREE_TEST_SERVER } else { "https://127.0.0.1:8443" }
+$User = $env:IMTREE_TEST_USER
+$Pass = $env:IMTREE_TEST_PASS
+if (-not $User -or -not $Pass) {
+  Write-Output "ERR: 请先设置环境变量 IMTREE_TEST_USER 与 IMTREE_TEST_PASS(可选 IMTREE_TEST_SERVER)"
+  exit 2
+}
+
+Set-Val $edits.Item(0) $Server
 Start-Sleep -Milliseconds 200
 
 # 选"自签 CA"(按钮名里带"自签")
@@ -79,8 +87,8 @@ Start-Sleep -Milliseconds 400
 
 # 重新取一遍(点按钮后表单可能重渲染)
 $edits = Find-All $win ([System.Windows.Automation.ControlType]::Edit)
-Set-Val $edits.Item(1) "alice"
-Set-Val $edits.Item(2) "alicepw"
+Set-Val $edits.Item(1) $User
+Set-Val $edits.Item(2) $Pass
 Start-Sleep -Milliseconds 200
 
 $buttons = Find-All $win ([System.Windows.Automation.ControlType]::Button)

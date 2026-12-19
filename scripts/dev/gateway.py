@@ -19,6 +19,7 @@ node/echo 的 pid 与日志都在 workspace/ 下,stop/status 一并管理。
 import json
 import os
 import pathlib
+import secrets
 import socket
 import ssl
 import struct
@@ -38,11 +39,50 @@ ECHO_PIDFILE = WORKSPACE / "dev-echo.pid"
 ECHO_LOG = WORKSPACE / "dev-echo.log"
 HTTP_PORT, FRAME_PORT, NODE_PORT = 8443, 8444, 8445
 
-USERS = [
-    ("u-alice", "alice", "alicepw", "member"),
-    ("u-bob", "bob", "bobpw", "member"),
-    ("u-admin", "admin", "adminpw", "admin"),
+CREDS_FILE = DATA / "dev-creds.json"
+
+USER_SPECS = [
+    ("u-alice", "alice", "IMTREE_DEV_ALICE_PASS", "member"),
+    ("u-bob", "bob", "IMTREE_DEV_BOB_PASS", "member"),
+    ("u-admin", "admin", "IMTREE_DEV_ADMIN_PASS", "admin"),
 ]
+
+
+def load_dev_creds() -> dict[str, str]:
+    """从环境变量或 DATA/dev-creds.json(0600)加载开发口令,避免源码硬编码。"""
+    creds: dict[str, str] = {}
+    if CREDS_FILE.exists():
+        try:
+            creds = json.loads(CREDS_FILE.read_text())
+        except Exception:
+            creds = {}
+    changed = False
+    for _, name, env_key, _ in USER_SPECS:
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            creds[name] = env_val
+        elif not creds.get(name):
+            creds[name] = secrets.token_urlsafe(12)
+            changed = True
+    if changed or not CREDS_FILE.exists():
+        DATA.mkdir(parents=True, exist_ok=True)
+        CREDS_FILE.write_text(json.dumps(creds, indent=2))
+        CREDS_FILE.chmod(0o600)
+    return creds
+
+
+def hash_argon2id(password: str) -> str:
+    """用后端同款 argon2id 参数派生 pass_hash(通过 stdin 传递口令,不走命令行参数)。"""
+    helper = REPO / "scripts" / "dev" / "argon2hash.go"
+    res = subprocess.run(
+        ["go", "run", str(helper)],
+        cwd=BACKEND,
+        input=password + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return res.stdout.strip()
 
 # 起 node 前清掉可能污染 -config 的进程环境变量(节点取值优先级:flag > env > 文件)。
 NODE_ENV_KEYS = (
@@ -178,21 +218,21 @@ def start_gateway(bin_path: pathlib.Path) -> None:
 
 
 def seed_users() -> None:
-    import hashlib
     import sqlite3
 
+    creds = load_dev_creds()
     db = sqlite3.connect(DATA / "imtree.db")
-    for uid, name, pw, role in USERS:
+    for uid, name, _, role in USER_SPECS:
         row = db.execute("SELECT id FROM users WHERE id=?", (uid,)).fetchone()
         if row:
             continue
         db.execute(
             "INSERT INTO users (id,name,pass_hash,role,quota_bytes,created_at) VALUES (?,?,?,?,NULL,1)",
-            (uid, name, hashlib.sha256(pw.encode()).hexdigest(), role),
+            (uid, name, hash_argon2id(creds[name]), role),
         )
     db.commit()
     db.close()
-    log("种子用户就绪(alice/alicepw、bob/bobpw)")
+    log(f"种子用户就绪(开发凭据见 {CREDS_FILE})")
 
 
 class FrameClient:
@@ -242,11 +282,12 @@ def seed_conversation() -> None:
     """种一段真对话:alice↔bob 的 p2p + 三条消息(幂等:已有会话就跳过)。"""
     import http.client
 
+    creds = load_dev_creds()
     a = FrameClient("dev-seed-a")
-    ok = a.auth("alice", "alicepw")
+    ok = a.auth("alice", creds["alice"])
     token = ok["access_token"]
     b = FrameClient("dev-seed-b")
-    b.auth("bob", "bobpw")
+    b.auth("bob", creds["bob"])
 
     ctx = ssl.create_default_context(cafile=str(DATA / "pki" / "root_ca.crt"))
     ctx.check_hostname = False
@@ -350,12 +391,13 @@ def start_echo(share_root: pathlib.Path) -> int:
 
 def write_node_config(echo_port: int, crt: pathlib.Path, key: pathlib.Path,
                       share_root: pathlib.Path) -> pathlib.Path:
+    creds = load_dev_creds()
     cfg = {
         "cloud_addr": f"127.0.0.1:{NODE_PORT}",
         "ca": str(DATA / "pki" / "root_ca.crt"),
         "node_id": "node-dev",
         "user": "alice",
-        "pass": "alicepw",
+        "pass": creds["alice"],
         "cert": str(crt),
         "key": str(key),
         "svc_map": f"node:demo-http=127.0.0.1:{echo_port}",
@@ -403,11 +445,12 @@ def wait_node_ready(timeout: float = 20.0) -> None:
     deadline = time.time() + timeout
     token = ""
     last = "尚未收到响应"
+    creds = load_dev_creds()
     while time.time() < deadline:
         try:
             if not token:
                 fc = FrameClient("dev-verify")
-                token = fc.auth("alice", "alicepw")["access_token"]
+                token = fc.auth("alice", creds["alice"])["access_token"]
             services = http_get_json("/v1/services", token).get("services", [])
             shares = http_get_json("/v1/shares", token).get("shares", [])
             webdav = [s for s in services

@@ -4,8 +4,10 @@
 用法:python3 scripts/dev/issue-invite.py [备注]
 输出:邀请码明文(只出现这一次,服务端只存哈希)。
 """
+import getpass
 import http.client
 import json
+import os
 import pathlib
 import socket
 import ssl
@@ -30,8 +32,20 @@ def main() -> None:
         body = bytes([1, typ, 0, 0]) + rid.to_bytes(4, "big") + json.dumps(payload).encode()
         s.sendall(len(body).to_bytes(4, "big") + body)
 
-    send(0x01, 1, {"proto_version": 1, "method": "password", "username": "admin",
-                   "password": "adminpw", "device_id": "dev-admin-cli"})
+    admin_user = os.environ.get("IMTREE_ADMIN_USER", "admin").strip() or "admin"
+    admin_pass = os.environ.get("IMTREE_ADMIN_PASS", "").strip()
+    if not admin_pass:
+        creds_path = DATA / "dev-creds.json"
+        if creds_path.exists():
+            try:
+                admin_pass = str(json.loads(creds_path.read_text()).get(admin_user, "")).strip()
+            except Exception:
+                admin_pass = ""
+    if not admin_pass:
+        admin_pass = getpass.getpass(f"管理员 {admin_user} 口令: ")
+
+    send(0x01, 1, {"proto_version": 1, "method": "password", "username": admin_user,
+                   "password": admin_pass, "device_id": "dev-admin-cli"})
     head = b""
     while len(head) < 4:
         head += s.recv(4 - len(head))

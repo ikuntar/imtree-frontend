@@ -1,4 +1,18 @@
-﻿param([string]$Code = "")
+﻿# 不再通过命令行参数传 L1 配对码(防进程列表与历史泄露):优先读 IMTREE_PAIR_CODE 环境变量，其次 stdin / 隐藏输入。
+$Code = ""
+if ($env:IMTREE_PAIR_CODE) {
+  $Code = $env:IMTREE_PAIR_CODE.Trim()
+  $env:IMTREE_PAIR_CODE = $null
+} elseif ([Console]::IsInputRedirected) {
+  $line = [Console]::In.ReadLine()
+  if ($line) { $Code = $line.Trim() }
+} else {
+  $sec = Read-Host -Prompt "输入一次性 L1 配对码(已有持久化凭据可直接回车跳过)" -AsSecureString
+  if ($sec -and $sec.Length -gt 0) {
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { $Code = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+  }
+}
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root=[System.Windows.Automation.AutomationElement]::RootElement

@@ -17,6 +17,21 @@ if not exist "%CA%" (
 echo 即将把下列证书装进当前用户的受信任根存储:
 echo   %CA%
 echo.
+echo === 证书文件 SHA-256 指纹 ===
+certutil -hashfile "%CA%" SHA256
+echo.
+echo === 证书主体与有效期 ===
+powershell -NoProfile -Command "try { $c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('%CA%'); Write-Host ('Subject : ' + $c.Subject); Write-Host ('Issuer  : ' + $c.Issuer); Write-Host ('NotAfter: ' + $c.NotAfter); Write-Host ('SHA256  : ' + $c.GetCertHashString('SHA256')) } catch { exit 1 }" 2>nul
+if errorlevel 1 (
+  certutil -dump "%CA%" | findstr /I "Subject: Issuer: NotAfter: Cert Hash"
+)
+echo.
+choice /C YN /M "请核对上方证书指纹，确认导入受信任根存储"
+if errorlevel 2 (
+  echo 已取消导入。
+  pause
+  exit /b 0
+)
 certutil -user -addstore Root "%CA%"
 if errorlevel 1 (
   echo.
