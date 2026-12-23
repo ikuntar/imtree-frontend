@@ -49,9 +49,9 @@
     </div>
 
     {#if res.loading && total === 0}
-      <p class="acct__hint" style="padding:0 12px">正在取本会话的资源…</p>
+      <p class="acct__hint" style="padding:12px">正在取本会话的资源…</p>
     {:else if total === 0}
-      <p class="acct__hint" style="padding:0 12px">
+      <p class="acct__hint" style="padding:12px">
         本会话还没有挂服务或目录。属主可以在「服务」页把服务分享给这个群,或在「我的 → 共享目录」里挂载。
       </p>
     {:else}
@@ -60,7 +60,14 @@
         <ul class="cfiles__list" style="flex:0 0 auto">
           {#each res.services as s (s.id)}
             <li class="cfiles__row">
-              <span class="cfiles__ic cfiles__ic--ph">S</span>
+              <span class="cfiles__ic cfiles__ic--ph" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="2.25" y="2.75" width="11.5" height="4.5" rx="1.25" stroke="currentColor" stroke-width="1.3" />
+                  <rect x="2.25" y="8.75" width="11.5" height="4.5" rx="1.25" stroke="currentColor" stroke-width="1.3" />
+                  <circle cx="4.75" cy="5" r="0.8" fill="currentColor" />
+                  <circle cx="4.75" cy="11" r="0.8" fill="currentColor" />
+                </svg>
+              </span>
               <div class="cfiles__meta">
                 <span class="cfiles__name" title={s.id}>{s.name}</span>
                 <span class="frow__sub">
@@ -80,7 +87,16 @@
         <ul class="cfiles__list" style="flex:0 0 auto">
           {#each res.shares as d (d.id)}
             <li class="cfiles__row" class:frow--dim={!d.online}>
-              <span class="cfiles__ic cfiles__ic--ph">目</span>
+              <span class="cfiles__ic cfiles__ic--ph" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M2.25 4.25c0-.55.45-1 1-1h3.1c.27 0 .53.11.72.3l1.05 1.05c.19.19.45.3.72.3h4.16c.55 0 1 .45 1 1v6.35c0 .55-.45 1-1 1H3.25c-.55 0-1-.45-1-1V4.25Z"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
               <div class="cfiles__meta">
                 <span class="cfiles__name" title={d.id}>{d.name}</span>
                 <span class="frow__sub">

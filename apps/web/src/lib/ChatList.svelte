@@ -2,9 +2,22 @@
   import { app } from "./state.svelte.ts";
   import { preview, shortTime } from "./format.ts";
   import { unreadOf } from "./demo.ts";
+  import Mark from "./Mark.svelte";
   import type { UiConv, UiMessage } from "./demo.ts";
 
   let query = $state("");
+
+  const connectionLabel = $derived(
+    app.demo
+      ? "离线演示"
+      : app.connectionShown === "online"
+        ? "在线"
+        : app.connectionShown === "connecting"
+          ? "连接中"
+          : app.connectionShown === "relogin"
+            ? "重连失败"
+            : "离线",
+  );
 
   /** 列表预览:没正文的附件显示占位;已撤回直接显示原 body(占位文案)。 */
   function previewOf(last: UiMessage | undefined): string {
@@ -36,8 +49,17 @@
 
 <div class="list-pane">
 <div class="list-pane__head">
+  <span class="list-pane__brand"><Mark size={18} /></span>
   <h2 class="list-pane__title">对话</h2>
   <span class="list-pane__count num">{app.convs.length}</span>
+  <span
+    class="status list-pane__status"
+    class:status--offline={app.demo || app.connectionShown === "offline" || app.connectionShown === "connecting"}
+    class:status--error={app.connectionShown === "relogin"}
+  >
+    <span class="status__dot"></span>
+    {connectionLabel}
+  </span>
   <button class="list-pane__new" type="button" onclick={() => (app.dialog = "new")}>新建</button>
 </div>
 
@@ -47,6 +69,9 @@
     <path d="M10.2 10.2 13 13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
   </svg>
   <input type="search" bind:value={query} placeholder="搜索对话" aria-label="搜索对话" />
+  {#if query}
+    <button class="search__clear" type="button" aria-label="清空搜索" onclick={() => (query = "")}>×</button>
+  {/if}
 </div>
 
 <div class="convs" role="listbox" aria-label="会话列表">
@@ -62,7 +87,7 @@
       onclick={() => app.select(conv.id)}
     >
       <span class="conv__name">
-        {conv.name}{#if conv.kind === "grp"}<span class="list-pane__count num"> · {conv.members}</span>{/if}
+        {conv.name}{#if conv.kind === "grp"}<span class="list-pane__count num"> · {conv.members}</span>{/if}{#if conv.frozen}<span class="badge badge--warn">已冻结</span>{/if}
       </span>
       <span class="conv__time num">{last ? shortTime(last.ts) : ""}</span>
       <span class="conv__preview">
@@ -81,10 +106,12 @@
       <div class="empty">
         <h2>还没有对话</h2>
         <p>用对方的用户名建一个。消息发不出去时会先排队,联网后自动补发。</p>
+        <button class="btn btn--sm" type="button" onclick={() => (app.dialog = "new")}>新建对话</button>
       </div>
     {:else}
       <div class="empty">
         <h2>没有匹配的对话</h2>
+        <button class="btn btn--sm btn--quiet" type="button" onclick={() => (query = "")}>清空搜索</button>
       </div>
     {/if}
   {/each}

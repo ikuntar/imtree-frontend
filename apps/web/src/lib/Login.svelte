@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { app, shellApp } from "./state.svelte.ts";
   import { deriveCloudAddr } from "./stores/errors.ts";
   import Mark from "./Mark.svelte";
@@ -35,6 +35,7 @@
   let loginMethod = $state<"password" | "email_code">("password");
   let username = $state("");
   let password = $state("");
+  let showPwd = $state(false);
   let email = $state("");
   let emailCode = $state("");
   let invite = $state("");
@@ -80,6 +81,10 @@
   // 桌面壳:界面不直连后端(Windows 证书库不收自签根),而是让壳起一个本地回环反代,
   // TLS 由 Go 用 pin 的根 CA 处理 —— 用户零操作,也不需要装任何证书。
   const shell = shellApp();
+
+  onMount(() => {
+    if (!shell && server.trim()) void probeEmailCapability();
+  });
   let caMode = $state<"public" | "self">(
     // 预填优先;否则 Android 壳:自托管服务器多为自签 CA(安装包内置了开发根 CA),默认选自签;
     // 桌面壳/浏览器维持公网证书优先。
@@ -250,31 +255,46 @@
 
     <label class="field">
       <span>服务器地址</span>
-      <input bind:value={server} placeholder={import.meta.env.DEV ? "dev(本机联调)或 https://你的服务器:8443" : "https://你的服务器:8443"} autocomplete="url" required />
+      <input bind:value={server} onblur={() => void probeEmailCapability()} placeholder={import.meta.env.DEV ? "dev(本机联调)或 https://你的服务器:8443" : "https://你的服务器:8443"} autocomplete="url" required />
     </label>
 
     {#if shell}
-      <div class="login__row">
-        <span class="frow__sub">证书</span>
-        <button class="btn btn--text" type="button" onclick={() => (caMode = "public")} aria-pressed={caMode === "public"}>
-          {caMode === "public" ? "● 公网证书" : "○ 公网证书"}
-        </button>
-        <button class="btn btn--text" type="button" onclick={() => (caMode = "self")} aria-pressed={caMode === "self"}>
-          {caMode === "self" ? "● 自签 CA" : "○ 自签 CA"}
-        </button>
+      <div class="login__cert">
+        <div class="seg seg--full" role="group" aria-label="证书">
+          <button
+            class="seg__i"
+            class:seg__i--on={caMode === "public"}
+            type="button"
+            aria-pressed={caMode === "public"}
+            onclick={() => (caMode = "public")}
+          >公网证书</button>
+          <button
+            class="seg__i"
+            class:seg__i--on={caMode === "self"}
+            type="button"
+            aria-pressed={caMode === "self"}
+            onclick={() => (caMode = "self")}
+          >自签 CA</button>
+        </div>
         {#if caMode === "self"}
-          <button class="btn btn--text" type="button" onclick={async () => { const p = await shell?.PickCAFile(); if (p) caPath = p; }}>
+          <button
+            class="btn btn--quiet btn--sm"
+            type="button"
+            onclick={async () => { const p = await shell?.PickCAFile(); if (p) caPath = p; }}
+          >
             选择 root_ca.crt
           </button>
+          {#if caPath}
+            <p class="login__lede" style="font-size:12px;margin:0">已选择：{caPath}</p>
+          {:else}
+            <p class="login__lede" style="font-size:12px;margin:0">留空则用安装包内置的 root_ca.crt(Android)或 %APPDATA%\imtree\root_ca.crt</p>
+          {/if}
         {/if}
       </div>
-      {#if caMode === "self"}
-        <p class="login__lede" style="font-size:12px">留空则用安装包内置的 root_ca.crt(Android)或 %APPDATA%\imtree\root_ca.crt</p>
-      {/if}
     {/if}
 
     {#if mode === "login"}
-      <div class="seg" role="tablist" aria-label="登录方式">
+      <div class="seg seg--full" role="tablist" aria-label="登录方式" style="margin-bottom:14px">
         <button
           class="seg__i"
           class:seg__i--on={loginMethod === "password"}
@@ -305,19 +325,44 @@
       </label>
       <label class="field">
         <span>口令</span>
-        <input type="password" bind:value={password} autocomplete="new-password" minlength={8} required />
+        <div class="input-wrap">
+          <input type={showPwd ? "text" : "password"} bind:value={password} autocomplete="new-password" minlength={8} required />
+          <button
+            type="button"
+            class="input-eye"
+            aria-label={showPwd ? "隐藏口令" : "显示口令"}
+            onclick={() => (showPwd = !showPwd)}
+          >
+            {#if showPwd}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 3l18 18" />
+                <path d="M10.6 6.2A10.7 10.7 0 0 1 12 6c6.5 0 10 6 10 6a17.6 17.6 0 0 1-3.2 4.1" />
+                <path d="M6.6 6.7A17.5 17.5 0 0 0 2 12s3.5 6 10 6a10.4 10.4 0 0 0 4.1-.8" />
+                <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+              </svg>
+            {:else}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            {/if}
+          </button>
+        </div>
       </label>
       <label class="field">
         <span>邮箱（选填）</span>
         <input type="email" bind:value={email} placeholder="可用于验证码登录与找回" autocomplete="email" onfocus={() => void probeEmailCapability()} />
       </label>
       {#if email.trim() !== ""}
-        <div class="login__row">
-          <input class="input" style="flex:1" bind:value={emailCode} placeholder="6 位邮箱验证码" inputmode="numeric" autocomplete="one-time-code" maxlength={6} />
-          <button class="btn btn--sm btn--text" type="button" disabled={codeBusy || codeCooldown > 0 || emailCodeEnabled === false} onclick={() => void sendCode()}>
-            {codeCooldown > 0 ? `${codeCooldown}s 后重发` : codeBusy ? "发送中…" : "获取验证码"}
-          </button>
-        </div>
+        <label class="field">
+          <span>邮箱验证码</span>
+          <div class="input-group">
+            <input class="input" bind:value={emailCode} placeholder="6 位邮箱验证码" inputmode="numeric" autocomplete="one-time-code" maxlength={6} />
+            <button class="btn btn--quiet btn--sm" type="button" disabled={codeBusy || codeCooldown > 0 || emailCodeEnabled === false} onclick={() => void sendCode()}>
+              {codeCooldown > 0 ? `${codeCooldown}s 后重发` : codeBusy ? "发送中…" : "获取验证码"}
+            </button>
+          </div>
+        </label>
         {#if emailCodeEnabled === false}
           <p class="login__lede" style="font-size:12px">服务器未配置邮件服务，暂不支持邮箱验证码；请清空邮箱先完成注册。</p>
         {:else if codeHint}
@@ -329,12 +374,15 @@
         <span>邮箱</span>
         <input type="email" bind:value={email} placeholder="name@example.com" autocomplete="email" required />
       </label>
-      <div class="login__row">
-        <input class="input" style="flex:1" bind:value={emailCode} placeholder="6 位验证码" inputmode="numeric" autocomplete="one-time-code" maxlength={6} required />
-        <button class="btn btn--sm btn--text" type="button" disabled={codeBusy || codeCooldown > 0 || emailCodeEnabled === false} onclick={() => void sendCode()}>
-          {codeCooldown > 0 ? `${codeCooldown}s 后重发` : codeBusy ? "发送中…" : "获取验证码"}
-        </button>
-      </div>
+      <label class="field">
+        <span>邮箱验证码</span>
+        <div class="input-group">
+          <input class="input" bind:value={emailCode} placeholder="6 位验证码" inputmode="numeric" autocomplete="one-time-code" maxlength={6} required />
+          <button class="btn btn--quiet btn--sm" type="button" disabled={codeBusy || codeCooldown > 0 || emailCodeEnabled === false} onclick={() => void sendCode()}>
+            {codeCooldown > 0 ? `${codeCooldown}s 后重发` : codeBusy ? "发送中…" : "获取验证码"}
+          </button>
+        </div>
+      </label>
       {#if emailCodeEnabled === false}
         <p class="login__lede" style="font-size:12px">服务器未配置邮件服务，暂不支持邮箱验证码。</p>
       {:else}
@@ -347,20 +395,42 @@
       </label>
       <label class="field">
         <span>口令</span>
-        <input type="password" bind:value={password} autocomplete="current-password" required />
+        <div class="input-wrap">
+          <input type={showPwd ? "text" : "password"} bind:value={password} autocomplete="current-password" required />
+          <button
+            type="button"
+            class="input-eye"
+            aria-label={showPwd ? "隐藏口令" : "显示口令"}
+            onclick={() => (showPwd = !showPwd)}
+          >
+            {#if showPwd}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 3l18 18" />
+                <path d="M10.6 6.2A10.7 10.7 0 0 1 12 6c6.5 0 10 6 10 6a17.6 17.6 0 0 1-3.2 4.1" />
+                <path d="M6.6 6.7A17.5 17.5 0 0 0 2 12s3.5 6 10 6a10.4 10.4 0 0 0 4.1-.8" />
+                <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+              </svg>
+            {:else}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            {/if}
+          </button>
+        </div>
       </label>
     {/if}
 
     <div class="login__row">
-      <button class="btn" type="submit" disabled={busy}>
+      <button class="btn btn--full" type="submit" disabled={busy}>
         {busy ? (mode === "register" ? "注册中…" : "登录中…") : mode === "register" ? "注册并登录" : "登录"}
-      </button>
-      <button class="btn btn--text" type="button" onclick={() => { mode = mode === "login" ? "register" : "login"; app.error = null; codeHint = null; }}>
-        {mode === "login" ? "有邀请码,先注册" : "已有账号,去登录"}
       </button>
     </div>
 
-    <div class="login__row">
+    <div class="login__foot">
+      <button class="btn btn--text" type="button" onclick={() => { mode = mode === "login" ? "register" : "login"; app.error = null; codeHint = null; }}>
+        {mode === "login" ? "有邀请码，先注册" : "已有账号，去登录"}
+      </button>
       <button class="btn btn--text" type="button" onclick={() => app.enterDemo()}>查看离线演示</button>
     </div>
 

@@ -19,6 +19,7 @@
   let mountRoot = $state("");
   let mountBusy = $state(false);
   let mountErr = $state<string | null>(null);
+  let dropping = $state(false);
 
   type ShellApi = {
     MapService(serviceId: string, port: number): Promise<string>;
@@ -88,6 +89,10 @@
     });
   });
   let thumbs = $state<Record<string, string | null | undefined>>({});
+  type CloudFile = (typeof app.cloud)[number];
+  let preview = $state<CloudFile | null>(null);
+  let previewUrl = $state<string | null>(null);
+  let previewEl: HTMLDialogElement | undefined = $state();
 
   $effect(() => {
     // 等连接真的上线再拉:登录刚提交时壳已经渲染,这时还没有 access token,
@@ -103,6 +108,37 @@
       }
     }
   });
+
+  $effect(() => {
+    if (!preview) {
+      previewUrl = null;
+      return;
+    }
+    const id = preview.id;
+    previewUrl = null;
+    void blobUrls.thumb(id, 1024).then((u) => {
+      if (preview?.id === id) previewUrl = u;
+    });
+  });
+
+  function openPreview(f: CloudFile): void {
+    if (!thumbs[f.id]) return;
+    preview = f;
+    previewEl?.showModal();
+  }
+
+  function closePreview(): void {
+    previewEl?.close();
+    preview = null;
+  }
+
+  async function onCloudDrop(e: DragEvent): Promise<void> {
+    if (tab !== "cloud" || app.demo) return;
+    e.preventDefault();
+    dropping = false;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) await app.uploadToCloud(file);
+  }
 
   function pick(): void {
     input?.click();
@@ -128,10 +164,36 @@
   }
 </script>
 
-<div class="files">
-  <div class="seg files__tabs" role="tablist">
-    <button class="seg__i" class:seg__i--on={tab === "cloud"} type="button" role="tab" aria-selected={tab === "cloud"} onclick={() => (app.filesTab = "cloud")}>我的云盘</button>
-    <button class="seg__i" class:seg__i--on={tab === "shared"} type="button" role="tab" aria-selected={tab === "shared"} onclick={openShared}>共享目录</button>
+<div
+  class="files"
+  role="region"
+  aria-label="云盘文件"
+  class:files--drop={dropping && tab === "cloud" && !app.demo}
+  ondragover={(e) => {
+    if (tab !== "cloud" || app.demo) return;
+    e.preventDefault();
+    dropping = true;
+  }}
+  ondragleave={() => {
+    if (tab === "cloud" && !app.demo) dropping = false;
+  }}
+  ondrop={onCloudDrop}
+>
+  <div class="files__head">
+    <div class="seg files__tabs" role="tablist">
+      <button class="seg__i" class:seg__i--on={tab === "cloud"} type="button" role="tab" aria-selected={tab === "cloud"} onclick={() => (app.filesTab = "cloud")}>我的云盘</button>
+      <button class="seg__i" class:seg__i--on={tab === "shared"} type="button" role="tab" aria-selected={tab === "shared"} onclick={openShared}>共享目录</button>
+    </div>
+    {#if tab === "cloud" && !app.demo}
+      <button class="btn btn--sm" type="button" onclick={pick}>上传文件</button>
+    {/if}
+    <input
+      bind:this={input}
+      type="file"
+      hidden
+      onchange={onPick}
+      aria-label="选择要上传到云盘的文件"
+    />
   </div>
 
   {#if tab === "shared"}
@@ -150,23 +212,20 @@
     {/if}
   {:else}
   <div class="files__bar">
-    <p class="files__hint">
-      单文件上限 100MiB;大于这个尺寸请走共享目录(浏览器不承载流式转发)。
-    </p>
-    <input class="input" bind:value={q} placeholder="搜文件名" aria-label="搜索云盘文件" style="max-width:220px" />
+    <div style="display:flex;align-items:center;gap:2px">
+      <input class="input" bind:value={q} placeholder="搜文件名" aria-label="搜索云盘文件" style="max-width:220px" />
+      {#if q}
+        <button class="search__clear" type="button" onclick={() => (q = "")} aria-label="清除搜索">×</button>
+      {/if}
+    </div>
     <div class="seg">
       {#each [["all", "全部"], ["image", "图片"], ["file", "文件"]] as [id, label] (id)}
         <button class="seg__i" class:seg__i--on={kind === id} type="button" onclick={() => (kind = id as typeof kind)}>{label}</button>
       {/each}
     </div>
-    <button class="btn btn--sm" type="button" onclick={pick}>上传文件</button>
-    <input
-      bind:this={input}
-      type="file"
-      hidden
-      onchange={onPick}
-      aria-label="选择要上传到云盘的文件"
-    />
+    <p class="files__hint">
+      单文件上限 100MiB;大于这个尺寸请走共享目录(浏览器不承载流式转发)。
+    </p>
   </div>
 
   {#if app.uploading}
@@ -207,7 +266,7 @@
       <p>换个关键词,或者把筛选切回"全部"。</p>
     </div>
   {:else}
-    <ul class="flist">
+    <ul class="flist flist--table">
       <li class="frow frow--head" aria-hidden="true">
         <span></span>
         <span>名称</span>
@@ -217,14 +276,17 @@
       </li>
       {#each shown as f (f.id)}
         <li class="frow">
-          <div class="frow__ic" aria-hidden="true">
-            {#if thumbs[f.id]}
+          {#if thumbs[f.id]}
+            <button class="frow__ic frow__ic--btn" type="button" onclick={() => openPreview(f)} aria-label={`查看大图:${f.name}`}>
               <img src={thumbs[f.id]!} alt="" loading="lazy" />
-            {:else}
-              {ext(f.name)}
-            {/if}
+            </button>
+          {:else}
+            <div class="frow__ic" aria-hidden="true">{ext(f.name)}</div>
+          {/if}
+          <div class="frow__meta">
+            <span class="frow__name" title={f.name}>{f.name}</span>
+            <span class="frow__mobile-sub">{fileSize(f.size)}{f.status === "linked" ? " · 已在会话里" : f.status === "ready" ? " · 未使用" : ""}</span>
           </div>
-          <span class="frow__name" title={f.name}>{f.name}</span>
           <span class="frow__size num">{fileSize(f.size)}</span>
           <span class="frow__state">
             {#if f.status === "linked"}已在会话里{:else if f.status === "ready"}未使用{/if}
@@ -232,10 +294,10 @@
           <div class="frow__act">
             <button class="link" type="button" onclick={() => app.saveAttachment(f.id, f.name)}>下载</button>
             {#if confirmDelId === f.id}
-              <button class="link link--danger" type="button" onclick={() => { confirmDelId = null; void app.removeFile(f.id); }}>确认删除{f.status === "linked" ? "(会话中引用将失效)" : ""}</button>
+              <button class="link link--danger" type="button" onclick={() => { confirmDelId = null; void app.removeFile(f.id); }} title={f.status === "linked" ? "会话中引用将失效" : ""}>确认删除</button>
               <button class="link" type="button" onclick={() => (confirmDelId = null)}>取消</button>
             {:else}
-              <button class="link link--danger" type="button" onclick={() => (confirmDelId = f.id)}>删除</button>
+              <button class="link link--danger" type="button" onclick={() => (confirmDelId = f.id)} title={f.status === "linked" ? "会话中引用将失效" : ""}>删除</button>
             {/if}
           </div>
         </li>
@@ -243,4 +305,22 @@
     </ul>
   {/if}
   {/if}
+
+  <dialog bind:this={previewEl} class="lightbox" aria-label="图片预览" onclose={() => (preview = null)} onclick={(e) => { if (e.target === previewEl) closePreview(); }}>
+    {#if preview}
+      <div class="lightbox__body">
+        {#if previewUrl}
+          <img src={previewUrl} alt={preview.name} />
+        {:else}
+          <div class="lightbox__wait">正在取大图…</div>
+        {/if}
+        <div class="lightbox__bar">
+          <span>{preview.name}</span>
+          <span class="att__size">{fileSize(preview.size)}</span>
+          <button class="btn btn--quiet btn--sm" type="button" onclick={() => app.saveAttachment(preview!.id, preview!.name)}>下载</button>
+          <button class="btn btn--quiet btn--sm" type="button" onclick={closePreview}>关闭</button>
+        </div>
+      </div>
+    {/if}
+  </dialog>
 </div>

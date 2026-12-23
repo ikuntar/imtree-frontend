@@ -54,8 +54,25 @@ export class SessionStore {
   devLog: (brief: string) => void = () => {};
   /** 当前打开的对话框:新建对话 / 群管理。 */
   dialog = $state<null | "new" | "group" | "pair" | "grant" | "temp">(null);
-  /** 一次性提示(解散撤销了几条授权之类),显示后手动关掉。 */
-  notice = $state("");
+  /** 一次性提示(解散撤销了几条授权之类),5 秒后自动消失。 */
+  private _notice = $state("");
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  get notice(): string {
+    return this._notice;
+  }
+  set notice(v: string) {
+    if (this.noticeTimer !== null) {
+      clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
+    this._notice = v;
+    if (v) {
+      this.noticeTimer = setTimeout(() => {
+        this._notice = "";
+        this.noticeTimer = null;
+      }, 5000);
+    }
+  }
   /** 是否运行在桌面壳里(Wails 注入了 window.go)。 */
   shellMode = $state(false);
   /** 我的角色(admin 才渲染管理台入口)。 */
@@ -212,10 +229,18 @@ export class SessionStore {
     this.screen = "chats";
   }
 
+  private isNarrow(): boolean {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 760px)").matches
+    );
+  }
+
   private form(): void {
     this.app.convs = demoConvs();
     const first = this.app.convs[0]?.id;
-    if (first) this.app.select(first);
+    if (first && !this.isNarrow()) this.app.select(first);
   }
 
   /**
@@ -558,7 +583,7 @@ export class SessionStore {
       // 首屏没有选中项时自动打开第一条;已有选中项则重拉它的消息
       // (登录/重连后 convs 会再发一次,此时旧消息可能还没拉过)
       const first = this.app.convs[0];
-      if (!this.app.activeId && first && this.screen === "chats") this.app.select(first.id);
+      if (!this.app.activeId && first && this.screen === "chats" && !this.isNarrow()) this.app.select(first.id);
       else void this.app.reloadActive();
       return;
     }
@@ -658,6 +683,10 @@ export class SessionStore {
     this.meName = "我";
     this.meEmail = "";
     this.error = null;
+    if (this.noticeTimer !== null) {
+      clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
     this.notice = "";
     this.app.searchResults = [];
     this.app.grantFor = null;

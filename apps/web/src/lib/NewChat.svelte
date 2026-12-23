@@ -7,7 +7,7 @@
   let mode = $state<"p2p" | "grp">("p2p");
   let q = $state("");
   let groupName = $state("");
-  let picked = $state<string[]>([]);
+  let picked = $state<Array<{ userId: string; name: string }>>([]);
 
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -27,8 +27,14 @@
 
   const people = $derived(app.searchResults.filter((u) => u.userId !== app.meId));
 
-  function toggle(id: string): void {
-    picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
+  function toggle(id: string, name: string): void {
+    picked = picked.some((p) => p.userId === id)
+      ? picked.filter((p) => p.userId !== id)
+      : [...picked, { userId: id, name }];
+  }
+
+  function removePicked(id: string): void {
+    picked = picked.filter((p) => p.userId !== id);
   }
 </script>
 
@@ -36,9 +42,9 @@
   {#if app.error}
     <p class="hint" style="color:var(--negative)">{app.error}</p>
   {/if}
-  <div class="seg" role="tablist" aria-label="类型">
-    <button type="button" role="tab" aria-selected={mode === "p2p"} class:on={mode === "p2p"} onclick={() => (mode = "p2p")}>单聊</button>
-    <button type="button" role="tab" aria-selected={mode === "grp"} class:on={mode === "grp"} onclick={() => (mode = "grp")}>群</button>
+  <div class="seg seg--full" role="tablist" aria-label="类型" style="margin-bottom:12px">
+    <button type="button" role="tab" aria-selected={mode === "p2p"} class="seg__i" class:seg__i--on={mode === "p2p"} onclick={() => (mode = "p2p")}>单聊</button>
+    <button type="button" role="tab" aria-selected={mode === "grp"} class="seg__i" class:seg__i--on={mode === "grp"} onclick={() => (mode = "grp")}>群</button>
   </div>
 
   {#if mode === "grp"}
@@ -46,6 +52,13 @@
       <span>群名</span>
       <input bind:value={groupName} placeholder="例如 机房值班" />
     </label>
+    {#if picked.length > 0}
+      <div class="chips">
+        {#each picked as p (p.userId)}
+          <span class="chip">{p.name}<button type="button" class="chip__x" aria-label={`移除 ${p.name}`} onclick={() => removePicked(p.userId)}>×</button></span>
+        {/each}
+      </div>
+    {/if}
   {/if}
 
   <label class="field">
@@ -61,11 +74,11 @@
     <ul class="people">
       {#each people as u (u.userId)}
         <li>
-          <button type="button" class="person" onclick={() => (mode === "p2p" ? app.startP2P(u.userId) : toggle(u.userId))}>
+          <button type="button" class="person" onclick={() => (mode === "p2p" ? app.startP2P(u.userId) : toggle(u.userId, u.name))}>
             <span class="person__name">{u.name}</span>
             <span class="person__id mono">{u.userId}</span>
             {#if mode === "grp"}
-              <span class="person__mark" aria-hidden="true">{picked.includes(u.userId) ? "✓" : ""}</span>
+              <span class="person__mark" aria-hidden="true">{picked.some((p) => p.userId === u.userId) ? "✓" : ""}</span>
             {/if}
           </button>
         </li>
@@ -76,7 +89,7 @@
   {#if mode === "grp"}
     <div class="dlg__foot">
       <span class="hint">{picked.length} 人已选</span>
-      <button class="btn" type="button" disabled={picked.length === 0} onclick={() => app.createGroup(groupName, picked)}>
+      <button class="btn" type="button" disabled={picked.length === 0} onclick={() => app.createGroup(groupName, picked.map((p) => p.userId))}>
         建群
       </button>
     </div>
@@ -84,32 +97,6 @@
 </Dialog>
 
 <style>
-  .seg {
-    display: inline-flex;
-    gap: 4px;
-    padding: 3px;
-    margin-bottom: 12px;
-    background: var(--raised);
-    border-radius: var(--radius-control);
-  }
-
-  .seg button {
-    min-width: 64px;
-    height: 28px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--muted);
-    font-size: var(--fs-small);
-  }
-
-  .seg button.on {
-    background: var(--surface);
-    color: var(--text);
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-
   .hint {
     margin: 8px 0 0;
     font-size: var(--fs-small);

@@ -158,7 +158,10 @@
         <div class="lightbox__wait">正在取大图…</div>
       {/if}
       <div class="lightbox__bar">
-        <span>{preview.name}</span>
+        <span
+          title={preview.name}
+          style="flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+        >{preview.name}</span>
         <span class="att__size">{preview.size ? fileSize(preview.size) : ""}</span>
         <button class="btn btn--quiet btn--sm" type="button" onclick={() => onsave(preview!.file_id, preview!.name ?? "file", preview!.sha256)}>下载</button>
         <button class="btn btn--quiet btn--sm" type="button" onclick={close}>关闭</button>

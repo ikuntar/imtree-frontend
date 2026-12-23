@@ -320,8 +320,8 @@
 
   <div class="fb__bar">
     <button class="btn btn--sm" type="button" disabled={atRoot} onclick={() => (newFolder = "")}>新建文件夹</button>
-    <label class="btn btn--sm" style={atRoot ? "opacity:.5;pointer-events:none" : "cursor:pointer"}>
-      上传
+    <label class="btn btn--sm" style={atRoot ? "opacity:.5;pointer-events:none;line-height:1" : "cursor:pointer;line-height:1"}>
+      <span>上传</span>
       <input type="file" multiple hidden disabled={atRoot} onchange={(e) => { void uploadFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
     </label>
     <button class="btn btn--text btn--sm" type="button" disabled={selected.size === 0} onclick={downloadSelected}>下载</button>
@@ -393,7 +393,18 @@
             }}
           >
             <span class="fb__col fb__col--name">
-              <span class="fb__icon">{en.dir ? "📁" : "📄"}</span>
+              <span class="fb__icon" aria-hidden="true">
+                {#if en.dir}
+                  <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round">
+                    <path d="M1.75 3.5c0-.41.34-.75.75-.75h3.1c.2 0 .39.08.53.22l1.04 1.03h5.33c.41 0 .75.34.75.75v6.25c0 .41-.34.75-.75.75H2.5a.75.75 0 0 1-.75-.75V3.5Z" />
+                  </svg>
+                {:else}
+                  <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3.25 1.75h5.2l3.3 3.3v8.2H3.25V1.75Z" />
+                    <path d="M8.45 1.75v3.3h3.3" />
+                  </svg>
+                {/if}
+              </span>
               {#if renaming === en.name}
                 <input
                   class="input"
@@ -412,6 +423,15 @@
             </span>
             <span class="fb__col fb__col--time frow__sub">{en.dir ? "—" : fmtTime(en.mtime)}</span>
             <span class="fb__col fb__col--size frow__sub">{en.dir ? "" : fileSize(en.size)}</span>
+            <span class="fb__act">
+              <button
+                class="link"
+                type="button"
+                onclick={(e) => { e.stopPropagation(); open(en); }}
+                ondblclick={(e) => e.stopPropagation()}
+                aria-label={en.dir ? `进入 ${en.name}` : `下载 ${en.name}`}
+              >{en.dir ? "进入" : "下载"}</button>
+            </span>
           </li>
         {/each}
       </ul>

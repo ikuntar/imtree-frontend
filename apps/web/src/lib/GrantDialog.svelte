@@ -7,18 +7,14 @@
    *  - 某个群:长期有效直到撤销,成员退群即失效(成员资格运行时判定)。
    */
   import { onDestroy } from "svelte";
+  import Dialog from "./Dialog.svelte";
   import { app } from "./state.svelte.ts";
 
   let mode = $state<"user" | "conv">("user");
   let q = $state("");
   let picked = $state<{ id: string; name: string } | null>(null);
   let busy = $state(false);
-  let el: HTMLDialogElement | undefined = $state();
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
-
-  $effect(() => {
-    if (el && !el.open) el.showModal();
-  });
 
   onDestroy(() => {
     if (searchTimer) clearTimeout(searchTimer);
@@ -52,19 +48,13 @@
   function close(): void {
     app.grantFor = null;
     app.dialog = null;
-    el?.close();
   }
 </script>
 
-<dialog bind:this={el} class="dlg" onclose={() => { app.grantFor = null; app.dialog = null; }}>
-  <div class="dlg__head">
-    <h2>分享「{app.grantFor?.name ?? ""}」</h2>
-    <button class="dlg__x" type="button" aria-label="关闭" onclick={close}>×</button>
-  </div>
-
-  <div class="seg" style="margin-bottom:12px">
-    <button class="seg__i" class:seg__i--on={mode === "user"} type="button" onclick={() => { mode = "user"; picked = null; }}>给某人</button>
-    <button class="seg__i" class:seg__i--on={mode === "conv"} type="button" onclick={() => { mode = "conv"; picked = null; }}>给某个群</button>
+<Dialog title={`分享「${app.grantFor?.name ?? ""}」`} onclose={close}>
+  <div class="seg seg--full" style="margin-bottom:12px">
+    <button class="seg__i" class:seg__i--on={mode === "user"} type="button" onclick={() => { mode = "user"; picked = null; app.error = null; }}>给某人</button>
+    <button class="seg__i" class:seg__i--on={mode === "conv"} type="button" onclick={() => { mode = "conv"; picked = null; app.error = null; }}>给某个群</button>
   </div>
 
   {#if mode === "user"}
@@ -124,4 +114,4 @@
       {busy ? "分享中…" : picked ? `分享给 ${picked.name}` : "选一个目标"}
     </button>
   </div>
-</dialog>
+</Dialog>

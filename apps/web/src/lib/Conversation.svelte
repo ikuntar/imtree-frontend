@@ -9,8 +9,23 @@
 
   let draft = $state("");
   let fileInput: HTMLInputElement | undefined = $state();
+  let composerEl: HTMLTextAreaElement | undefined = $state();
   let filesOpen = $state(false);
   let resOpen = $state(false);
+  let now = $state(Date.now());
+  let scrolledUp = $state(false);
+  let dropping = $state(false);
+  let dragDepth = 0;
+
+  function toggleFiles(): void {
+    filesOpen = !filesOpen;
+    if (filesOpen) resOpen = false;
+  }
+
+  function toggleRes(): void {
+    resOpen = !resOpen;
+    if (resOpen) filesOpen = false;
+  }
 
   function pickFile(): void {
     fileInput?.click();
@@ -40,8 +55,14 @@
       ignoreEnterUntil = performance.now() + 250;
     }
   }
-  function onPaste(): void {
+  function onPaste(e: ClipboardEvent): void {
     ignoreEnterUntil = performance.now() + 250;
+    const files = e.clipboardData?.files;
+    if (!files?.length || !conv || conv.frozen) return;
+    const img = Array.from(files).find((f) => f.type.startsWith("image/"));
+    if (!img) return;
+    e.preventDefault();
+    void app.attachFile(img);
   }
   /** 正在编辑的消息 seq(null=不在编辑)。 */
   let editing = $state<number | null>(null);
@@ -51,11 +72,26 @@
 
   const conv = $derived(app.active);
   const rows = $derived(
-    (conv?.messages ?? []).map((m, i, all) => ({
-      m,
-      dayStart: i === 0 || dayLabel(all[i - 1]!.ts) !== dayLabel(m.ts) ? dayLabel(m.ts) : null,
-    })),
+    (conv?.messages ?? []).map((m, i, all) => {
+      const prev = i > 0 ? all[i - 1] : undefined;
+      const dayStart = !prev || dayLabel(prev.ts) !== dayLabel(m.ts) ? dayLabel(m.ts) : null;
+      const grouped =
+        !dayStart &&
+        prev !== undefined &&
+        !prev.tombstone &&
+        prev.senderId === m.senderId &&
+        m.ts - prev.ts < 180_000;
+      return { m, dayStart, grouped };
+    }),
   );
+
+  // 撤回窗口(120s)倒计时:只在仍有未过期的本人消息时运行 5s 定时器。
+  $effect(() => {
+    const msgs = conv?.messages ?? [];
+    if (!msgs.some((m) => m.mine && !m.tombstone && Date.now() - m.ts < 125_000)) return;
+    const timer = setInterval(() => (now = Date.now()), 5000);
+    return () => clearInterval(timer);
+  });
 
   /** 文件数:按 file_id 去重,忽略已撤回(tombstone)的消息。 */
   const fileCount = $derived.by(() => {
@@ -78,6 +114,9 @@
     confirmRevokeSeq = null;
     filesOpen = false;
     resOpen = false;
+    scrolledUp = false;
+    dropping = false;
+    dragDepth = 0;
     void tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight }));
   });
 
@@ -92,7 +131,57 @@
     const body = draft;
     if (!body.trim()) return;
     draft = "";
+    if (composerEl) composerEl.style.height = "auto";
     void app.send(body);
+  }
+
+  function autoResize(): void {
+    const el = composerEl;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }
+
+  $effect(() => {
+    if (draft === "" && composerEl) composerEl.style.height = "auto";
+  });
+
+  function dragHasFiles(e: DragEvent): boolean {
+    return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+  }
+
+  function onDragEnter(e: DragEvent): void {
+    if (!conv || conv.frozen || !dragHasFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    dropping = true;
+  }
+
+  function onDragOver(e: DragEvent): void {
+    if (!conv || conv.frozen || !dragHasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  }
+
+  function onDragLeave(): void {
+    if (dragDepth === 0) return;
+    dragDepth -= 1;
+    if (dragDepth === 0) dropping = false;
+  }
+
+  async function onDrop(e: DragEvent): Promise<void> {
+    const files = e.dataTransfer?.files;
+    if (!files?.length && !dragHasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dropping = false;
+    if (!conv || conv.frozen || !files?.length) return;
+    for (const f of Array.from(files)) await app.attachFile(f);
+  }
+
+  function onScroll(e: Event): void {
+    const el = e.currentTarget as HTMLDivElement;
+    scrolledUp = el.scrollHeight - el.scrollTop - el.clientHeight > 280;
   }
 
   function onkeydown(e: KeyboardEvent): void {
@@ -104,11 +193,20 @@
     }
   }
 
+  function onGlobalKey(e: KeyboardEvent): void {
+    if (e.key !== "Escape") return;
+    if (document.querySelector("dialog[open]") || editing !== null) return;
+    if (!filesOpen && !resOpen) return;
+    e.preventDefault();
+    filesOpen = false;
+    resOpen = false;
+  }
+
   /** 撤回:作者 120 秒内;管理员不限作者。tombstone/待发/失败没有可撤的内容。 */
   function canRevoke(m: UiMessage): boolean {
     if (m.tombstone || m.state === "queued" || m.state === "failed") return false;
     if (app.isAdmin) return true;
-    return m.mine && Date.now() - m.ts < 120_000;
+    return m.mine && now - m.ts < 120_000;
   }
 
   async function confirmRevoke(m: UiMessage): Promise<void> {
@@ -116,7 +214,13 @@
     await app.revokeMessage(m);
   }
 
+  function focusEdit(node: HTMLTextAreaElement): void {
+    node.focus();
+    node.setSelectionRange(node.value.length, node.value.length);
+  }
+
   function startEdit(m: UiMessage): void {
+    confirmRevokeSeq = null;
     editing = m.seq;
     editText = m.body;
   }
@@ -144,6 +248,8 @@
   );
 </script>
 
+<svelte:window onkeydown={onGlobalKey} />
+
 <header class="chat__head">
   <button class="chat__back" type="button" aria-label="返回对话列表" onclick={() => (app.activeId = null)}>
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -155,10 +261,10 @@
   <div class="chat__right">
     {#if conv}
       {@const resCount = app.convRes.convId === conv.id ? app.convRes.services.length + app.convRes.shares.length : 0}
-      <button class="btn btn--quiet btn--sm" type="button" onclick={() => (resOpen = !resOpen)}>
+      <button class="btn btn--quiet btn--sm" type="button" aria-pressed={resOpen} onclick={toggleRes}>
         资源{resCount > 0 ? ` ${resCount}` : ""}
       </button>
-      <button class="btn btn--quiet btn--sm" type="button" onclick={() => (filesOpen = !filesOpen)}>
+      <button class="btn btn--quiet btn--sm" type="button" aria-pressed={filesOpen} onclick={toggleFiles}>
         文件{fileCount > 0 ? ` ${fileCount}` : ""}
       </button>
     {/if}
@@ -188,20 +294,34 @@
 {/if}
 
 {#if app.error}
-  <div class="notice">
+  <div class="notice notice--error">
     {app.error}
     <button class="btn btn--text" type="button" onclick={() => (app.error = null)}>知道了</button>
   </div>
 {/if}
 
 {#if app.notice}
-  <div class="notice">
+  <div class="notice notice--info">
     {app.notice}
     <button class="btn btn--text" type="button" onclick={() => (app.notice = "")}>知道了</button>
   </div>
 {/if}
 
-<div class="msgs" bind:this={scroller}>
+{#if dropping}
+  <div class="chat__drop">松开即可发送文件</div>
+{/if}
+
+<div
+  class="msgs"
+  role="log"
+  aria-label="消息列表"
+  bind:this={scroller}
+  onscroll={onScroll}
+  ondragenter={onDragEnter}
+  ondragover={onDragOver}
+  ondragleave={onDragLeave}
+  ondrop={(e) => void onDrop(e)}
+>
   {#if !conv}
     <div class="empty">
       <h1>没有打开的对话</h1>
@@ -220,8 +340,9 @@
         class:msg--me={row.m.mine}
         class:msg--tombstone={row.m.tombstone}
         class:msg--failed={row.m.state === "failed"}
+        class:msg--grouped={row.grouped}
       >
-        {#if !row.m.mine && conv.kind === "grp"}
+        {#if !row.m.mine && conv.kind === "grp" && !row.grouped}
           <span class="msg__who">{app.displayName(row.m.senderId)}</span>
         {/if}
 
@@ -229,12 +350,18 @@
           <div class="msg__edit">
             <textarea
               bind:value={editText}
+              use:focusEdit
               rows="2"
               aria-label="编辑消息"
               onkeydown={(e) => {
                 if (e.key === "Escape") {
                   e.preventDefault();
+                  e.stopPropagation();
                   editing = null;
+                } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+                  if (e.ctrlKey || e.metaKey || e.altKey) return;
+                  e.preventDefault();
+                  void saveEdit(row.m);
                 }
               }}
             ></textarea>
@@ -274,8 +401,8 @@
           {/if}
           {#if canRevoke(row.m)}
             {#if confirmRevokeSeq === row.m.seq}
-              <button class="msg__act" type="button" onclick={() => void confirmRevoke(row.m)}>确认撤回</button>
-              <button class="msg__act" type="button" onclick={() => (confirmRevokeSeq = null)}>取消</button>
+              <button class="msg__act" class:msg__act--active={confirmRevokeSeq === row.m.seq} type="button" onclick={() => void confirmRevoke(row.m)}>确认撤回</button>
+              <button class="msg__act" class:msg__act--active={confirmRevokeSeq === row.m.seq} type="button" onclick={() => (confirmRevokeSeq = null)}>取消</button>
             {:else}
               <button class="msg__act" type="button" onclick={() => (confirmRevokeSeq = row.m.seq)}>撤回</button>
             {/if}
@@ -285,6 +412,10 @@
     {/each}
   {/if}
 </div>
+
+{#if scrolledUp && conv}
+  <button class="chat__jump" type="button" onclick={() => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" })}>↓ 回到底部</button>
+{/if}
 
 {#if app.pendingCount > 0}
   <p class="ledger" aria-live="polite">
@@ -323,7 +454,14 @@
   </div>
 {/if}
 
-<form class="composer" onsubmit={(e) => { e.preventDefault(); submit(); }}>
+<form
+  class="composer"
+  onsubmit={(e) => { e.preventDefault(); submit(); }}
+  ondragenter={onDragEnter}
+  ondragover={onDragOver}
+  ondragleave={onDragLeave}
+  ondrop={(e) => void onDrop(e)}
+>
   <button
     class="btn btn--quiet btn--sm composer__att"
     type="button"
@@ -331,13 +469,25 @@
     aria-label="发送文件"
     disabled={!conv || conv.frozen}
     onclick={() => pickFile()}
-  >+</button>
+  >
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M10.6 4.5 5.8 9.3a1.55 1.55 0 0 0 2.2 2.2l4.8-4.8a2.6 2.6 0 0 0-3.7-3.7L4.3 7.8a3.6 3.6 0 0 0 5.1 5.1l3.4-3.4"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </button>
   <input bind:this={fileInput} type="file" hidden onchange={onPickFile} aria-label="选择要发送的文件" />
   <textarea
+    bind:this={composerEl}
     bind:value={draft}
     {onkeydown}
     onbeforeinput={onBeforeInput}
     onpaste={onPaste}
+    oninput={autoResize}
     rows="1"
     placeholder={coarse ? "发消息" : "发消息,Enter 发送,Shift+Enter 换行"}
     aria-label="消息输入框"

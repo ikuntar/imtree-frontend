@@ -6,6 +6,7 @@
    * 只给"复制"和"再发一个"。
    */
   import { onDestroy } from "svelte";
+  import Dialog from "./Dialog.svelte";
   import { app } from "./state.svelte.ts";
 
   const TTLS = [
@@ -19,16 +20,11 @@
   let busy = $state(false);
   let now = $state(Date.now());
   let copied = $state(false);
-  let el: HTMLDialogElement | undefined = $state();
 
   const timer = setInterval(() => (now = Date.now()), 1000);
   onDestroy(() => {
     clearInterval(timer);
     app.clearPairCode();
-  });
-
-  $effect(() => {
-    if (el && !el.open) el.showModal();
   });
 
   const left = $derived(app.pair ? Math.max(0, Math.floor((app.pair.expiresAt - now) / 1000)) : 0);
@@ -58,16 +54,10 @@
   function close(): void {
     app.clearPairCode();
     app.dialog = null;
-    el?.close();
   }
 </script>
 
-<dialog bind:this={el} class="dlg" onclose={() => { app.clearPairCode(); app.dialog = null; }}>
-  <div class="dlg__head">
-    <h2>发配对口令</h2>
-    <button class="dlg__x" type="button" aria-label="关闭" onclick={close}>×</button>
-  </div>
-
+<Dialog title="发配对口令" dismissOnBackdrop={false} onclose={close}>
   {#if !app.pair}
     <p class="dlg__lede">
       给要配对的设备(桌面端/手机端)用。口令有效期到了就自动作废,用一次也作废。
@@ -117,4 +107,4 @@
   {#if app.error}
     <p class="dlg__foot" style="color:var(--negative)">{app.error}</p>
   {/if}
-</dialog>
+</Dialog>

@@ -13,6 +13,8 @@
 
   let tab = $state<"users" | "invites" | "convs" | "audit">("users");
   let query = $state("");
+  let userStatus = $state<"all" | "active" | "disabled">("all");
+  let userRole = $state<"all" | "admin" | "member">("all");
   let newName = $state("");
   let newEmail = $state("");
   let newPwd = $state("");
@@ -28,6 +30,10 @@
   onDestroy(() => {
     if (searchTimer) clearTimeout(searchTimer);
   });
+
+  function onKeydown(e: KeyboardEvent): void {
+    if (e.key === "Escape" && !document.querySelector("dialog[open]")) confirmAct = null;
+  }
 
   function onQueryInput(): void {
     app.adminQuery = query;
@@ -47,6 +53,14 @@
   }
 
   const meId = $derived(app.meId);
+  const filteredUsers = $derived(
+    app.adminUsers.filter((u) => {
+      if (userStatus === "active" && u.disabled) return false;
+      if (userStatus === "disabled" && !u.disabled) return false;
+      if (userRole !== "all" && u.role !== userRole) return false;
+      return true;
+    }),
+  );
 
   $effect(() => {
     if (!app.isAdmin) return;
@@ -140,7 +154,12 @@
     { value: "conv_unfreeze", label: "解冻会话" },
     { value: "conv_dissolve", label: "解散会话" },
   ];
+  const AUDIT_ACTION_LABEL: Record<string, string> = Object.fromEntries(
+    AUDIT_ACTIONS.map((a): [string, string] => [a.value, a.label]),
+  );
 </script>
+
+<svelte:window onkeydown={onKeydown} />
 
 <div class="admin">
   <div class="seg admin__tabs" role="tablist">
@@ -159,27 +178,51 @@
         aria-label="搜索用户"
         oninput={onQueryInput}
       />
+      <select
+        class="input"
+        aria-label="按状态筛选用户"
+        value={userStatus}
+        onchange={(e) => (userStatus = (e.currentTarget as HTMLSelectElement).value as "all" | "active" | "disabled")}
+      >
+        <option value="all">全部状态</option>
+        <option value="active">正常</option>
+        <option value="disabled">已停用</option>
+      </select>
+      <select
+        class="input"
+        aria-label="按角色筛选用户"
+        value={userRole}
+        onchange={(e) => (userRole = (e.currentTarget as HTMLSelectElement).value as "all" | "admin" | "member")}
+      >
+        <option value="all">全部角色</option>
+        <option value="admin">管理员</option>
+        <option value="member">成员</option>
+      </select>
       <button class="btn btn--sm" type="button" onclick={() => (showCreate = !showCreate)}>
         {showCreate ? "收起" : "建号"}
       </button>
     </div>
 
     {#if showCreate}
-      <div class="admin__form">
-        <input class="input" bind:value={newName} placeholder="用户名（不含 @）" aria-label="新用户名" />
-        <input class="input" type="email" bind:value={newEmail} placeholder="邮箱（选填）" aria-label="邮箱" />
-        <input class="input" type="password" bind:value={newPwd} placeholder="初始口令" aria-label="初始口令" />
-        <div class="seg">
-          <button class="seg__i" class:seg__i--on={newRole === "member"} type="button" onclick={() => (newRole = "member")}>成员</button>
-          <button class="seg__i" class:seg__i--on={newRole === "admin"} type="button" onclick={() => (newRole = "admin")}>管理员</button>
+      <form class="acct__block" onsubmit={(e) => { e.preventDefault(); void createUser(); }}>
+        <div class="acct__fields">
+          <input class="input" bind:value={newName} placeholder="用户名（不含 @）" aria-label="新用户名" />
+          <input class="input" type="email" bind:value={newEmail} placeholder="邮箱（选填）" aria-label="邮箱" />
+          <input class="input" type="password" bind:value={newPwd} placeholder="初始口令" aria-label="初始口令" />
         </div>
-        <button class="btn btn--sm" type="button" disabled={busy || !newName.trim() || !newPwd} onclick={createUser}>创建</button>
-      </div>
+        <div class="acct__form">
+          <div class="seg">
+            <button class="seg__i" class:seg__i--on={newRole === "member"} type="button" onclick={() => (newRole = "member")}>成员</button>
+            <button class="seg__i" class:seg__i--on={newRole === "admin"} type="button" onclick={() => (newRole = "admin")}>管理员</button>
+          </div>
+          <button class="btn btn--sm" type="submit" disabled={busy || !newName.trim() || !newPwd}>创建</button>
+        </div>
+      </form>
       <p class="admin__hint">重名会被拒绝(用户名唯一且不含 @);邮箱唯一(选填);口令至少 8 位,以 argon2id 存储。</p>
     {/if}
 
     <ul class="flist">
-      {#each app.adminUsers as u (u.id)}
+      {#each filteredUsers as u (u.id)}
         {@const why = guard(u)}
         <li class="frow" class:frow--dim={u.disabled}>
           <div class="frow__meta">
@@ -198,12 +241,21 @@
             <button class="link" type="button" title={why ?? ""} disabled={Boolean(why) || u.id === meId} onclick={() => runConfirmed(`reset:${u.id}`, () => app.adminResetUserPassword(u))}>
               {confirmAct === `reset:${u.id}` ? "确认?" : "重置口令"}
             </button>
+            {#if confirmAct === `reset:${u.id}`}
+              <button class="link" type="button" onclick={() => (confirmAct = null)}>取消</button>
+            {/if}
             <button class="link" type="button" title={why ?? ""} disabled={Boolean(why)} onclick={() => runConfirmed(`role:${u.id}`, () => app.adminToggleRole(u))}>
               {confirmAct === `role:${u.id}` ? "确认?" : u.role === "admin" ? "降为成员" : "设为管理员"}
             </button>
+            {#if confirmAct === `role:${u.id}`}
+              <button class="link" type="button" onclick={() => (confirmAct = null)}>取消</button>
+            {/if}
             <button class="link" type="button" disabled={u.id === meId} onclick={() => runConfirmed(`kick:${u.id}`, () => app.adminKickUser(u))}>
               {confirmAct === `kick:${u.id}` ? "确认?" : "踢线"}
             </button>
+            {#if confirmAct === `kick:${u.id}`}
+              <button class="link" type="button" onclick={() => (confirmAct = null)}>取消</button>
+            {/if}
             <button
               class="link"
               class:link--danger={!u.disabled}
@@ -212,11 +264,14 @@
               disabled={Boolean(why) || u.id === meId || busy}
               onclick={() => (u.disabled ? void app.adminToggleDisabled(u) : runConfirmed(`disable:${u.id}`, () => app.adminToggleDisabled(u)))}
             >{u.disabled ? "恢复" : confirmAct === `disable:${u.id}` ? "确认?" : "停用"}</button>
+            {#if !u.disabled && confirmAct === `disable:${u.id}`}
+              <button class="link" type="button" onclick={() => (confirmAct = null)}>取消</button>
+            {/if}
           </div>
         </li>
       {/each}
     </ul>
-    {#if app.adminUsers.length === 0}
+    {#if filteredUsers.length === 0}
       <p class="admin__hint">没搜到用户。</p>
     {/if}
   {:else if tab === "invites"}
@@ -244,6 +299,9 @@
               <button class="link link--danger" type="button" onclick={() => runConfirmed(`invite:${inv.id}`, () => app.revokeInvite(inv.id))}>
                 {confirmAct === `invite:${inv.id}` ? "确认?" : "吊销"}
               </button>
+              {#if confirmAct === `invite:${inv.id}`}
+                <button class="link" type="button" onclick={() => (confirmAct = null)}>取消</button>
+              {/if}
             {:else}
               <span class="frow__sub">不可吊销</span>
             {/if}
@@ -284,6 +342,9 @@
                 <button class="link" type="button" onclick={() => runConfirmed(`freeze:${c.conv_id}`, () => app.freezeConv(c.conv_id, true))}>
                   {confirmAct === `freeze:${c.conv_id}` ? "确认?" : "冻结"}
                 </button>
+                {#if confirmAct === `freeze:${c.conv_id}`}
+                  <button class="link" type="button" onclick={() => (confirmAct = null)}>取消</button>
+                {/if}
               {/if}
             {/if}
           </div>
@@ -333,7 +394,8 @@
           <li class="frow">
             <div class="frow__meta">
               <span class="frow__name">
-                #{e.seq} {e.action}
+                #{e.seq} {AUDIT_ACTION_LABEL[e.action] ?? e.action}
+                <span class="frow__sub mono">{e.action}</span>
                 {#if e.is_security_event}<span class="badge badge--warn">安全事件</span>{/if}
               </span>
               <span class="frow__sub">{clockTime(e.ts)} · {e.actor.replace(/^user:/, "")} → {e.target || "—"}</span>
@@ -421,11 +483,7 @@
 {/if}
 
 {#if app.inviteCode}
-  <dialog open class="dlg" aria-label="邀请码">
-    <div class="dlg__head">
-      <h2>邀请码(只显示这一次)</h2>
-      <button class="dlg__x" type="button" aria-label="关闭" onclick={() => app.clearInviteCode()}>×</button>
-    </div>
+  <Dialog title="邀请码(只显示这一次)" dismissOnBackdrop={false} onclose={() => app.clearInviteCode()}>
     <div class="pair__code" style="letter-spacing:.08em">{app.inviteCode.code}</div>
     <p class="dlg__foot">7 天有效,用一次作废。关掉就看不到了,现在复制给对方。</p>
     <div class="dlg__actions">
@@ -434,15 +492,11 @@
       </button>
       <button class="btn btn--text" type="button" onclick={() => app.clearInviteCode()}>关闭</button>
     </div>
-  </dialog>
+  </Dialog>
 {/if}
 
 {#if app.resetPwd}
-  <dialog open class="dlg" aria-label="临时口令">
-    <div class="dlg__head">
-      <h2>{app.resetPwd.name} 的新口令</h2>
-      <button class="dlg__x" type="button" aria-label="关闭" onclick={() => app.clearResetPassword()}>×</button>
-    </div>
+  <Dialog title={`${app.resetPwd.name} 的新口令`} dismissOnBackdrop={false} onclose={() => app.clearResetPassword()}>
     <div class="pair__code">{app.resetPwd.password}</div>
     <p class="dlg__foot">
       {#if app.resetPwd.generated}这是系统生成的临时口令{:else}口令已设为上面这串{/if},
@@ -454,5 +508,5 @@
       </button>
       <button class="btn btn--text" type="button" onclick={() => app.clearResetPassword()}>关闭</button>
     </div>
-  </dialog>
+  </Dialog>
 {/if}

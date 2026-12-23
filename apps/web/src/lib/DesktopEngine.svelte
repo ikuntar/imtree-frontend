@@ -217,6 +217,9 @@
 {#if !shell}
   <section class="acct__block">
     <h2>本地转发引擎</h2>
+    <p class="acct__msg">
+      <span class="status status--offline"><span class="status__dot" aria-hidden="true"></span>未运行</span>
+    </p>
     <p class="acct__hint">
       网页不能监听本地端口(也不能挂盘符),这一步需要<b>桌面客户端</b>。
       桌面端装好后这里会多出"配对并启动引擎"。
@@ -228,12 +231,18 @@
     <p class="acct__hint">
       引擎用独立的设备号与配对口令(与网页聊天分开),账号里能看到第二台设备(桌面端 / 手机端)。
     </p>
+    <p class="acct__msg">
+      <span class="status" class:status--offline={!running}>
+        <span class="status__dot" aria-hidden="true"></span>
+        {running ? "运行中" : "已停止"}
+      </span>
+      {#if running}
+        <span class="mono"> · {status?.state || "connecting"} · {status?.cloud}</span>
+        {#if status?.lastErr}<span class="att__gone"> · {status.lastErr}</span>{/if}
+      {/if}
+    </p>
 
     {#if running}
-      <p class="acct__msg">
-        运行中 · {status?.state || "connecting"} · {status?.cloud}
-        {#if status?.lastErr}<span class="att__gone"> · {status.lastErr}</span>{/if}
-      </p>
       <div class="acct__form">
         <button class="btn btn--sm btn--quiet" type="button" disabled={busy} onclick={stop}>停止引擎</button>
       </div>
@@ -276,35 +285,39 @@
       <p class="acct__hint">改这个开关后,已映射的服务要先「停止」再「映射」才生效。</p>
     {/if}
 
-    <ul class="flist">
-      {#each app.services as s (s.serviceId)}
-        <li class="frow">
-          <div class="frow__meta">
-            <span class="frow__name">{s.name}</span>
-            <span class="frow__sub">{s.nodeId} · {s.proto}{#if s.directHint === "lan"} · 局域网 {s.lan}{/if}</span>
-          </div>
-          <div class="frow__act">
-            {#if running}
-              {#if localPortOf(s.serviceId)}
-                <span class="frow__sub">{localAddrOf(s.serviceId)?.startsWith("0.0.0.0:") ? `局域网 ${localAddrOf(s.serviceId)}` : localAddrOf(s.serviceId)}</span>
-                <button class="link" type="button" onclick={() => shell!.OpenLocalMapping(localPortOf(s.serviceId)!)}>打开</button>
-                <button class="link" type="button" onclick={() => unmapOne(s.serviceId)}>停止</button>
+    {#if app.services.length > 0}
+      <ul class="flist">
+        {#each app.services as s (s.serviceId)}
+          <li class="frow">
+            <div class="frow__meta">
+              <span class="frow__name">{s.name}</span>
+              <span class="frow__sub">{s.nodeId} · {s.proto}{#if s.directHint === "lan"} · 局域网 {s.lan}{/if}</span>
+            </div>
+            <div class="frow__act">
+              {#if running}
+                {#if localPortOf(s.serviceId)}
+                  <span class="frow__sub">{localAddrOf(s.serviceId)?.startsWith("0.0.0.0:") ? `局域网 ${localAddrOf(s.serviceId)}` : localAddrOf(s.serviceId)}</span>
+                  <button class="link" type="button" onclick={() => shell!.OpenLocalMapping(localPortOf(s.serviceId)!)}>打开</button>
+                  <button class="link" type="button" onclick={() => unmapOne(s.serviceId)}>停止</button>
+                {:else}
+                  <input
+                    class="input input--port"
+                    bind:value={mappingPorts[s.serviceId]}
+                    placeholder="端口(空=自动)"
+                    aria-label={`${s.name} 的本地端口`}
+                  />
+                  <button class="link" type="button" disabled={busy} onclick={() => mapOne(s.serviceId)}>映射</button>
+                {/if}
               {:else}
-                <input
-                  class="input input--port"
-                  bind:value={mappingPorts[s.serviceId]}
-                  placeholder="端口(空=自动)"
-                  aria-label={`${s.name} 的本地端口`}
-                />
-                <button class="link" type="button" disabled={busy} onclick={() => mapOne(s.serviceId)}>映射</button>
+                <span class="frow__sub">启动引擎后可映射</span>
               {/if}
-            {:else}
-              <span class="frow__sub">启动引擎后可映射</span>
-            {/if}
-          </div>
-        </li>
-      {/each}
-    </ul>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="acct__hint">还没有可映射的服务。</p>
+    {/if}
     <p class="acct__hint">
       映射默认只在本机可用,且按需开端口:启动引擎不占用任何端口,点「映射」才监听;留空由系统分配。Android 打开上面的局域网开关后监听 0.0.0.0,用 http://手机IP:端口 访问。
     </p>

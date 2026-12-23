@@ -273,15 +273,20 @@
           <button class="seg__i" class:seg__i--on={filter === id} type="button" onclick={() => (filter = id as Filter)}>{label}</button>
         {/each}
       </div>
-      <input class="input" bind:value={q} placeholder="搜文件名" aria-label="搜索文件名" />
+      <div class="input-group" style="flex:1 1 0;min-width:0">
+        <input class="input" bind:value={q} placeholder="搜文件名" aria-label="搜索文件名" />
+        {#if q}
+          <button class="search__clear" type="button" aria-label="清空搜索" onclick={() => (q = "")}>×</button>
+        {/if}
+      </div>
     </div>
 
     {#if loading && items.length === 0}
-      <p class="acct__hint" style="padding:0 12px" role="status">正在从服务器加载…</p>
+      <p class="acct__hint" style="padding:12px" role="status">正在从服务器加载…</p>
     {:else if items.length === 0}
-      <p class="acct__hint" style="padding:0 12px">这个会话还没有文件。发一个附件就会出现在这里。</p>
+      <p class="acct__hint" style="padding:12px">这个会话还没有文件。发一个附件就会出现在这里。</p>
     {:else if shown.length === 0}
-      <p class="acct__hint" style="padding:0 12px">没有匹配的文件。</p>
+      <p class="acct__hint" style="padding:12px">没有匹配的文件。</p>
     {:else}
       <ul class="cfiles__list">
         {#each shown as r (r.att.file_id)}

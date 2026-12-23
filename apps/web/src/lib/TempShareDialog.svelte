@@ -7,9 +7,9 @@
    */
   import { onDestroy, tick } from "svelte";
   import qrcode from "qrcode-generator";
+  import Dialog from "./Dialog.svelte";
   import { app } from "./state.svelte.ts";
 
-  let el: HTMLDialogElement | undefined = $state();
   let ttl = $state(600);
   let busy = $state(false);
   let copied = $state(false);
@@ -19,10 +19,6 @@
     now = Date.now();
   }, 1000);
   onDestroy(() => clearInterval(ticker));
-
-  $effect(() => {
-    if (el && !el.open) el.showModal();
-  });
 
   const remaining = $derived(app.tempCreated ? Math.max(0, Math.floor((app.tempCreated.expires_at - now) / 1000)) : 0);
   const qrDataUrl = $derived.by(() => {
@@ -71,16 +67,10 @@
   function close(): void {
     app.clearTempShare();
     app.dialog = null;
-    el?.close();
   }
 </script>
 
-<dialog bind:this={el} class="dlg" onclose={() => { app.clearTempShare(); app.dialog = null; }}>
-  <div class="dlg__head">
-    <h2>临时分享「{app.tempFor?.name ?? ""}」</h2>
-    <button class="dlg__x" type="button" aria-label="关闭" onclick={close}>×</button>
-  </div>
-
+<Dialog title={`临时分享「${app.tempFor?.name ?? ""}」`} dismissOnBackdrop={false} onclose={close}>
   <p class="dlg__lede">
     用手机扫码或打开链接。对方有 imtree 时会打开 App；HTTP/WebDAV 服务也可直接用浏览器。
     临时分享会自动过期，也可随时停止。
@@ -114,7 +104,10 @@
       </div>
       <div class="dlg__row">
         <input class="input tempshare__url" readonly value={app.tempCreated.url} aria-label="临时分享链接" />
-        <button class="btn btn--sm" type="button" onclick={copyLink}>{copied ? "已复制" : "复制链接"}</button>
+        <button class="btn btn--sm" type="button" disabled={remaining <= 0} onclick={copyLink}>{copied ? "已复制" : "复制链接"}</button>
+        {#if remaining <= 0}
+          <button class="btn btn--sm" type="button" disabled={busy} onclick={generate}>{busy ? "生成中…" : "重新生成"}</button>
+        {/if}
       </div>
       <p class="dlg__foot">
         链接中的 ticket 只使用一次；关闭窗口后本页不再显示。
@@ -132,4 +125,4 @@
       <button class="btn btn--text" type="button" onclick={close}>取消</button>
     </div>
   {/if}
-</dialog>
+</Dialog>

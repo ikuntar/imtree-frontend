@@ -65,6 +65,13 @@
     return "正在连接服务器…";
   });
 
+  const statusTone = $derived.by(() => {
+    if (!active || stopped) return "offline";
+    if (status?.state === "auth_failed") return "error";
+    if (status?.state === "connecting" || status?.state === "offline") return "offline";
+    return "";
+  });
+
   $effect(() => {
     if (!shell) {
       error = "当前环境不支持仅转发模式（需要 Android App）。";
@@ -156,7 +163,11 @@
         </div>
         <div class="forward__row">
           <span class="forward__label">状态</span>
-          <span class="forward__value" role="status">{stateText}</span>
+          <span class="forward__value" role="status">
+            <span class="status" class:status--offline={statusTone === "offline"} class:status--error={statusTone === "error"}>
+              <span class="status__dot"></span>{stateText}
+            </span>
+          </span>
         </div>
         {#if status.lastErr && active}
           <p class="forward__hint">{status.lastErr}</p>
@@ -187,7 +198,11 @@
       </section>
     {:else}
       <section class="forward__empty" aria-label="状态">
-        <p class="forward__state">{stateText}</p>
+        <p class="forward__state">
+          <span class="status" class:status--offline={statusTone === "offline"} class:status--error={statusTone === "error"}>
+            <span class="status__dot"></span>{stateText}
+          </span>
+        </p>
         {#if !error}
           <p class="forward__hint">
             {stopped ? "本次临时转发已停止。" : "没有正在进行的临时转发。请重新扫描分享二维码，或在浏览器中打开分享链接。"}

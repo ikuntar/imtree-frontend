@@ -16,6 +16,7 @@
     <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
       <path d="M3.5 6.5A2 2 0 0 1 5.5 4.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-3.4 2.6A.5.5 0 0 1 3.5 15.7z" stroke="currentColor" stroke-width="1.4" />
     </svg>
+    {#if app.unreadTotal > 0}<span class="rail__dot" aria-hidden="true"></span>{/if}
   </button>
   <button
     class="rail__item"

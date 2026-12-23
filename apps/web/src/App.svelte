@@ -24,6 +24,18 @@
   });
 
   const view = $derived(app.activeId ? "chat" : "list");
+
+  const connectionLabel = $derived(
+    app.demo
+      ? "离线演示"
+      : app.connectionShown === "online"
+        ? "在线"
+        : app.connectionShown === "connecting"
+          ? "连接中"
+          : app.connectionShown === "relogin"
+            ? "需要重新登录"
+            : "离线 · 自动重连",
+  );
 </script>
 
 {#if forwardMode}
@@ -47,78 +59,91 @@
   </div>
 {:else if app.needLogin}
   <Login />
-{:else if app.screen === "chats"}
-  <div class="shell" data-view={view}>
-    <Rail />
-    <ChatList />
-    <section class="chat" aria-label="会话">
-      <Conversation />
-    </section>
-  </div>
+{:else}
+  {#if app.screen === "chats"}
+    <div class="shell" data-view={view}>
+      <Rail />
+      <ChatList />
+      <section class="chat" aria-label="会话">
+        <Conversation />
+      </section>
+    </div>
+  {:else}
+    <div class="shell" data-view="section">
+      <Rail />
+      <section class="chat" aria-label={app.screen}>
+        <header class="chat__head">
+          <h1 class="chat__name">
+            {app.screen === "files" ? "文件" : app.screen === "services" ? "服务" : app.screen === "admin" ? "管理台" : "我的"}
+          </h1>
+          <div class="chat__right">
+            <span
+              class="status"
+              class:status--offline={app.connectionShown === "offline" || app.connectionShown === "connecting"}
+              class:status--error={app.connectionShown === "relogin"}
+            >
+              <span class="status__dot"></span>
+              {connectionLabel}
+            </span>
+          </div>
+        </header>
+        {#if app.connection === "relogin"}
+          <div class="notice notice--warn">
+            登录已失效,消息暂存本地不会丢。
+            <button class="btn btn--text" type="button" onclick={() => location.reload()}>去登录</button>
+          </div>
+        {/if}
+        {#if app.error}
+          <div class="notice notice--error">
+            {app.error}
+            <button class="btn btn--text" type="button" onclick={() => (app.error = null)}>知道了</button>
+          </div>
+        {/if}
+        {#if app.notice}
+          <div class="notice notice--info">
+            {app.notice}
+            <button class="btn btn--text" type="button" onclick={() => (app.notice = "")}>知道了</button>
+          </div>
+        {/if}
+        {#if app.download}
+          <div class="progress progress--inline" role="status">
+            <div class="progress__row">
+              <span class="progress__name">{app.download.name}</span>
+              <span class="progress__pct">
+                {Math.min(100, Math.round((app.download.done / Math.max(1, app.download.total)) * 100))}%
+              </span>
+            </div>
+            <div class="progress__bar">
+              <i style={`width:${Math.min(100, Math.round((app.download.done / Math.max(1, app.download.total)) * 100))}%`}></i>
+            </div>
+          </div>
+        {/if}
+        {#if app.screen === "admin"}
+          <div class="chat__pane">
+            <AdminPane />
+          </div>
+        {:else if app.screen === "files"}
+          <div class="chat__pane">
+            <FilesPane />
+          </div>
+        {:else if app.screen === "services"}
+          <div class="chat__pane">
+            <ServicesPane />
+          </div>
+        {:else}
+          <div class="chat__pane">
+            <AccountPane />
+          </div>
+        {/if}
+      </section>
+    </div>
+  {/if}
   <TabBar />
   {#if app.dialog === "new"}
     <NewChat />
   {:else if app.dialog === "group"}
     <GroupManage />
-  {/if}
-{:else}
-  <div class="shell" data-view="section">
-    <Rail />
-    <section class="chat" aria-label={app.screen}>
-      <header class="chat__head">
-        <h1 class="chat__name">
-          {app.screen === "files" ? "文件" : app.screen === "services" ? "服务" : app.screen === "admin" ? "管理台" : "我的"}
-        </h1>
-      </header>
-      {#if app.connection === "relogin"}
-        <div class="notice notice--warn">登录已失效,消息暂存本地不会丢。</div>
-      {/if}
-      {#if app.error}
-        <div class="notice">
-          {app.error}
-          <button class="btn btn--text" type="button" onclick={() => (app.error = null)}>知道了</button>
-        </div>
-      {/if}
-      {#if app.notice}
-        <div class="notice">
-          {app.notice}
-          <button class="btn btn--text" type="button" onclick={() => (app.notice = "")}>知道了</button>
-        </div>
-      {/if}
-      {#if app.download}
-        <div class="progress progress--inline" role="status">
-          <div class="progress__row">
-            <span class="progress__name">{app.download.name}</span>
-            <span class="progress__pct">
-              {Math.min(100, Math.round((app.download.done / Math.max(1, app.download.total)) * 100))}%
-            </span>
-          </div>
-          <div class="progress__bar">
-            <i style={`width:${Math.min(100, Math.round((app.download.done / Math.max(1, app.download.total)) * 100))}%`}></i>
-          </div>
-        </div>
-      {/if}
-      {#if app.screen === "admin"}
-        <div class="chat__pane">
-          <AdminPane />
-        </div>
-      {:else if app.screen === "files"}
-        <div class="chat__pane">
-          <FilesPane />
-        </div>
-      {:else if app.screen === "services"}
-        <div class="chat__pane">
-          <ServicesPane />
-        </div>
-      {:else}
-        <div class="chat__pane">
-          <AccountPane />
-        </div>
-      {/if}
-    </section>
-  </div>
-  <TabBar />
-  {#if app.dialog === "pair"}
+  {:else if app.dialog === "pair"}
     <PairCodeDialog />
   {:else if app.dialog === "grant"}
     <GrantDialog />

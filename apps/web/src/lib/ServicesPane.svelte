@@ -39,6 +39,10 @@
     const s = app.services.find((x) => x.serviceId === t.service_id);
     return s?.name ?? t.service_id;
   }
+  function serviceNameOf(resource: string): string {
+    const id = resource.replace(/^svc:/, "");
+    return app.services.find((s) => s.serviceId === id)?.name ?? id;
+  }
   function tempIssuer(t: { issuer_user_id: string }): string {
     return t.issuer_user_id === app.meId ? "我" : app.displayName(t.issuer_user_id);
   }
@@ -66,6 +70,9 @@
   }
 
   const onlineCount = $derived(app.services.filter((s) => s.nodeOnline).length);
+  const activeShareCount = $derived(
+    app.grants.issued.filter((g) => !g.revoked).length + tempList.filter(tempActive).length,
+  );
 
   // 服务页需要 held grants 判断 svc:forward（非属主也能发起临时分享）。
   $effect(() => {
@@ -90,26 +97,25 @@
 </script>
 
 <div class="svcs">
-  <div class="svcs__bar">
-    <p class="svcs__hint">服务由你自己的设备注册；这里管理“谁能用”，真正的转发仍由本机引擎完成。</p>
+  <div class="svcs__head">
+    <div class="seg svcs__tabs" role="tablist">
+      <button class="seg__i" class:seg__i--on={app.servicesTab === "services"} type="button" role="tab" aria-selected={app.servicesTab === "services"} onclick={() => (app.servicesTab = "services")}>
+        可用服务<span class="seg__count">{app.services.length}</span>
+      </button>
+      <button class="seg__i" class:seg__i--on={app.servicesTab === "grants"} type="button" role="tab" aria-selected={app.servicesTab === "grants"} onclick={() => (app.servicesTab = "grants")}>
+        我分享的<span class="seg__count">{activeShareCount}</span>
+      </button>
+      <button class="seg__i" class:seg__i--on={app.servicesTab === "engine"} type="button" role="tab" aria-selected={app.servicesTab === "engine"} onclick={() => (app.servicesTab = "engine")}>
+        本机引擎
+      </button>
+    </div>
     {#if !app.demo}
       <button class="btn btn--sm btn--quiet" type="button" onclick={() => { app.clearPairCode(); app.dialog = "pair"; }}>
         发配对口令
       </button>
     {/if}
   </div>
-
-  <div class="seg svcs__tabs" role="tablist">
-    <button class="seg__i" class:seg__i--on={app.servicesTab === "services"} type="button" role="tab" aria-selected={app.servicesTab === "services"} onclick={() => (app.servicesTab = "services")}>
-      可用服务<span class="seg__count">{app.services.length}</span>
-    </button>
-    <button class="seg__i" class:seg__i--on={app.servicesTab === "grants"} type="button" role="tab" aria-selected={app.servicesTab === "grants"} onclick={() => (app.servicesTab = "grants")}>
-      我分享的<span class="seg__count">{app.grants.issued.length}</span>
-    </button>
-    <button class="seg__i" class:seg__i--on={app.servicesTab === "engine"} type="button" role="tab" aria-selected={app.servicesTab === "engine"} onclick={() => (app.servicesTab = "engine")}>
-      本机引擎
-    </button>
-  </div>
+  <p class="svcs__hint">服务由你自己的设备注册；这里管理“谁能用”，真正的转发仍由本机引擎完成。</p>
 
   {#if app.servicesTab === "services"}
   {#if app.demo}
@@ -205,9 +211,9 @@
           <li class="frow" class:frow--dim={g.revoked}>
             <div class="frow__ic" aria-hidden="true">{g.kind === "acl" ? "策" : "授"}</div>
             <div class="frow__meta">
-              <span class="frow__name">{g.resource}</span>
+              <span class="frow__name">{serviceNameOf(g.resource)}</span>
               <span class="frow__sub">
-                → {grantTarget(g)}
+                <span class="mono">{g.resource}</span> → {grantTarget(g)}
                 {#if g.kind === "acl"}· 长期策略(不自动过期){:else}· 凭证 · 到期 {new Date(g.exp).toLocaleString()}{/if}
                 {#if g.revoked_reason}· 已失效:{g.revoked_reason}{/if}
               </span>

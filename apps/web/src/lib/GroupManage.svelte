@@ -70,27 +70,32 @@
     {#if !canRename}
       <p class="hint">你不是这个群的管理员:只能查看成员,不能改名、加人或移出成员。</p>
     {/if}
-    <label class="field">
-      <span>群名</span>
-      <input bind:value={name} disabled={!canRename} />
-    </label>
-    <div class="row">
-      <button
-        class="btn"
-        type="button"
-        disabled={!canRename || !name.trim() || name === conv.name || conv.frozen}
-        onclick={() => app.renameGroup(name)}
-      >
-        保存群名
-      </button>
-      <span class="hint">{conv.members} 人</span>
-    </div>
+    <form onsubmit={(e) => { e.preventDefault(); if (canRename && name.trim() && name !== conv.name && !conv.frozen) void app.renameGroup(name); }}>
+      <label class="field">
+        <span>群名</span>
+        <input bind:value={name} disabled={!canRename} />
+      </label>
+      <div class="row">
+        <button
+          class="btn"
+          type="submit"
+          disabled={!canRename || !name.trim() || name === conv.name || conv.frozen}
+        >
+          保存群名
+        </button>
+        <span class="hint">{conv.members} 人</span>
+      </div>
+    </form>
 
     <h3 class="sec">成员</h3>
     <ul class="people">
       {#each conv.memberIds ?? [] as id (id)}
         <li class="person person--static">
-          <span class="person__name">{display(id)}</span>
+          <span class="person__name">
+            {display(id)}
+            {#if bareUserId(id) === app.meId}<span class="badge">(我)</span>{/if}
+            {#if conv.myRole === "owner" && bareUserId(id) === app.meId}<span class="badge">(群主)</span>{/if}
+          </span>
           {#if isOwner && bareUserId(id) !== app.meId}
             {#if confirmKick === id}
               <button class="link link--danger" type="button" disabled={conv.frozen} onclick={() => void kick(id)}>确认移出</button>
@@ -172,15 +177,6 @@
     color: var(--muted);
   }
 
-  .input {
-    width: 100%;
-    height: 38px;
-    padding: 0 10px;
-    border: 1px solid var(--control);
-    border-radius: var(--radius-control);
-    background: var(--surface);
-  }
-
   .people {
     list-style: none;
     margin: 6px 0 0;
@@ -203,24 +199,5 @@
 
   .person__name {
     font-size: var(--fs-body);
-  }
-
-  .link {
-    margin-left: auto;
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font-size: var(--fs-small);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    padding: 2px 4px;
-  }
-
-  .link:hover {
-    color: var(--text);
-  }
-
-  .link--danger {
-    color: var(--negative);
   }
 </style>
