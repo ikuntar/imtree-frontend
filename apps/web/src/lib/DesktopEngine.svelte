@@ -47,9 +47,20 @@
     localStorage.setItem("imtree.autoEngine", v ? "1" : "0");
   }
   // Android 壳:自托管服务器多为自签 CA(安装包内置开发根 CA),默认自签;桌面壳维持公网证书优先。
-  let caMode = $state<"public" | "self">(
-    (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public",
-  );
+  /** 沿用登录页已保存的证书模式:同一台自托管服务器,网页和引擎用同一套 CA 设置。 */
+  function loginCaMode(): "public" | "self" {
+    try {
+      const raw = localStorage.getItem("imtree.lastServer");
+      if (raw) {
+        const v = JSON.parse(raw) as { caMode?: unknown };
+        if (v.caMode === "self" || v.caMode === "public") return v.caMode;
+      }
+    } catch {
+      /* ignore */
+    }
+    return (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public";
+  }
+  let caMode = $state<"public" | "self">(loginCaMode());
   let caPath = $state("");
   let code = $state("");
   let mappingPorts = $state<Record<string, string>>({});
@@ -137,6 +148,7 @@
     }
     busy = true;
     try {
+      localStorage.setItem("imtree.engineCloud", cloud.trim());
       const pair = await svc.issuePairCode(900);
       status = await shell.StartEngine(cloud.trim(), caMode, caPath, pair.code, {});
       code = "";

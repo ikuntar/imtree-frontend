@@ -23,7 +23,7 @@ rm -rf "$ROOT/apps/desktop/frontend/dist"
 mkdir -p "$ROOT/apps/desktop/frontend"
 cp -r "$ROOT/apps/web/dist" "$ROOT/apps/desktop/frontend/dist"
 
-echo "==> 3/3 Wails 编译 $PLATFORM"
+echo "==> 3/3 Wails 编译 $PLATFORM(本地 third_party/wails 已含文件对话框焦点修复)"
 cd "$ROOT/apps/desktop"
 GOPROXY="${GOPROXY:-goproxy.cn,direct}" GOTOOLCHAIN="${GOTOOLCHAIN:-auto}" \
   "$WAILS" build -platform "$PLATFORM"

@@ -1,0 +1,269 @@
+diff --git a/v2/internal/frontend/desktop/windows/focus.go b/v2/internal/frontend/desktop/windows/focus.go
+new file mode 100644
+index 00000000000..9490fdc9562
+--- /dev/null
++++ b/v2/internal/frontend/desktop/windows/focus.go
+@@ -0,0 +1,172 @@
++//go:build windows
++// +build windows
++
++package windows
++
++import (
++	"log"
++
++	"github.com/wailsapp/go-webview2/pkg/edge"
++	"github.com/wailsapp/wails/v2/internal/frontend/desktop/windows/winc/w32"
++)
++
++// webViewFocusController is the part of the WebView2 controller that moves
++// keyboard focus into the WebView. *edge.ICoreWebView2Controller implements it.
++type webViewFocusController interface {
++	MoveFocus(reason edge.COREWEBVIEW2_MOVE_FOCUS_REASON) error
++}
++
++var _ webViewFocusController = (*edge.ICoreWebView2Controller)(nil)
++
++// moveWebViewFocus moves keyboard focus into the WebView.
++//
++// A failed focus request must never terminate the application. WebView2
++// rejects MoveFocus for a disabled window, which is what a modal dialog (for
++// example the native file picker) does to the window that owns it. The
++// go-webview2 Chromium.Focus method sends that error to errorCallback, which
++// exits the process, so call MoveFocus through the controller directly and
++// log a failure instead.
++func moveWebViewFocus(controller webViewFocusController, logf func(format string, args ...interface{})) {
++	if err := controller.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); err != nil {
++		logf("Unable to move focus to the WebView: %v", err)
++	}
++}
++
++// focusDeferral remembers a focus request that arrived while the host window
++// was disabled, so it can be honoured once the window can take focus again.
++// It is only accessed from the window thread (WndProc and the WM_SETFOCUS
++// handler it dispatches).
++type focusDeferral struct {
++	pending  bool
++	rechecks int
++}
++
++// maxFocusRechecks bounds how many times a deferred request may ask for a
++// re-check message. The window's foreground state can lag behind the
++// activation messages, but a window that never becomes foreground must not
++// keep the request alive forever.
++const maxFocusRechecks = 2
++
++// wmRetryDeferredFocus is a private message posted to the window to re-check a
++// deferred focus request after the current message has been dispatched. A
++// dedicated message is used instead of WM_NULL so unrelated WM_NULL messages
++// cannot consume the re-check budget.
++const wmRetryDeferredFocus = w32.WM_APP + 0x51
++
++// request records a WM_SETFOCUS and reports whether the WebView should be
++// focused immediately. While the window is disabled the request is kept.
++func (d *focusDeferral) request(enabled bool) bool {
++	if !enabled {
++		// A modal dialog disables the window it owns, but Windows can still
++		// deliver WM_SETFOCUS to that window before re-enabling it.
++		d.pending = true
++		d.rechecks = 0
++		return false
++	}
++	d.pending = false
++	d.rechecks = 0
++	return true
++}
++
++// retry reports whether a deferred request can be honoured now. enabled,
++// focused and foreground describe the host window at the time of the call.
++//
++// A request is dropped once focus has moved to another window so that it
++// cannot pull focus back later. It is kept while the window is focused but
++// not yet the foreground window, because the foreground window can still be
++// the dialog that is closing. focused means the host window itself holds
++// focus; if one of its children already has it, the WebView already has it
++// too and clearing the request is correct.
++func (d *focusDeferral) retry(enabled, focused, foreground bool) bool {
++	if !d.pending || !enabled {
++		return false
++	}
++	if !focused {
++		d.pending = false
++		return false
++	}
++	if !foreground {
++		return false
++	}
++	d.pending = false
++	return true
++}
++
++// recheckAfterRetry reports whether the deferred request should be checked
++// again after the current message has been dispatched. A window that is
++// focused but not yet foreground may still have the closing dialog as the
++// foreground window, so each re-check may post another message. After
++// maxFocusRechecks re-checks the request is dropped so it cannot stay pending
++// forever.
++func (d *focusDeferral) recheckAfterRetry(enabled, focused, foreground bool) bool {
++	if !d.pending || !enabled || !focused || foreground {
++		return false
++	}
++	if d.rechecks >= maxFocusRechecks {
++		d.pending = false
++		log.Printf("Dropping deferred WebView focus after %d re-checks", maxFocusRechecks)
++		return false
++	}
++	d.rechecks++
++	return true
++}
++
++// cancel drops a deferred request.
++func (d *focusDeferral) cancel() {
++	d.pending = false
++	d.rechecks = 0
++}
++
++// isInactiveActivation reports whether a WM_ACTIVATE wParam describes the
++// window becoming inactive. The activation state is in the low word; the high
++// word is the minimized flag.
++func isInactiveActivation(wparam uintptr) bool {
++	return w32.LOWORD(uint32(wparam)) == w32.WA_INACTIVE
++}
++
++// handleSetFocus forwards a WM_SETFOCUS to the WebView. A request that
++// arrives while the window is disabled is deferred until the window is
++// enabled and focused again.
++func (w *Window) handleSetFocus() {
++	if w.deferredFocus.request(w32.IsWindowEnabled(w.Handle())) {
++		w.focusWebView()
++	}
++}
++
++// restoreDeferredFocus hands focus to the WebView when a request that was
++// deferred while the window was disabled can be honoured. It runs after the
++// window has processed a message that may make it focusable again: WM_ENABLE,
++// an activation, or the follow-up message posted when the foreground window
++// was still catching up.
++func (w *Window) restoreDeferredFocus() {
++	enabled := w32.IsWindowEnabled(w.Handle())
++	focused := w32.GetFocus() == w.Handle()
++	foreground := w32.GetForegroundWindow() == w.Handle()
++	if w.deferredFocus.retry(enabled, focused, foreground) {
++		w.focusWebView()
++		return
++	}
++	if w.deferredFocus.recheckAfterRetry(enabled, focused, foreground) {
++		// The foreground window can lag behind the activation messages. Check
++		// again after the current message has been dispatched.
++		if !w32.PostMessage(w.Handle(), wmRetryDeferredFocus, 0, 0) {
++			log.Printf("Unable to post deferred WebView focus re-check")
++			w.deferredFocus.cancel()
++		}
++	}
++}
++
++// focusWebView moves keyboard focus into the WebView when a controller is
++// available. A missing controller (still starting up or already torn down) is
++// simply skipped.
++func (w *Window) focusWebView() {
++	if w.chromium == nil {
++		return
++	}
++	controller := w.chromium.GetController()
++	if controller == nil {
++		log.Printf("Unable to focus the WebView: controller is not available")
++		return
++	}
++	moveWebViewFocus(controller, log.Printf)
++}
+diff --git a/v2/internal/frontend/desktop/windows/frontend.go b/v2/internal/frontend/desktop/windows/frontend.go
+index de75fa41a56..21929307b5e 100644
+--- a/v2/internal/frontend/desktop/windows/frontend.go
++++ b/v2/internal/frontend/desktop/windows/frontend.go
+@@ -1040,7 +1040,7 @@ func (f *Frontend) ShowWindow() {
+ }
+ 
+ func (f *Frontend) onFocus(arg *winc.Event) {
+-	f.chromium.Focus()
++	f.mainWindow.handleSetFocus()
+ }
+ 
+ func (f *Frontend) startSecondInstanceProcessor() {
+diff --git a/v2/internal/frontend/desktop/windows/winc/w32/user32.go b/v2/internal/frontend/desktop/windows/winc/w32/user32.go
+index c66901b9555..efabd127537 100644
+--- a/v2/internal/frontend/desktop/windows/winc/w32/user32.go
++++ b/v2/internal/frontend/desktop/windows/winc/w32/user32.go
+@@ -55,6 +55,7 @@ var (
+ 	procIsWindowVisible               = moduser32.NewProc("IsWindowVisible")
+ 	procSetFocus                      = moduser32.NewProc("SetFocus")
+ 	procGetFocus                      = moduser32.NewProc("GetFocus")
++	procGetForegroundWindow           = moduser32.NewProc("GetForegroundWindow")
+ 	procSetActiveWindow               = moduser32.NewProc("SetActiveWindow")
+ 	procSetForegroundWindow           = moduser32.NewProc("SetForegroundWindow")
+ 	procBringWindowToTop              = moduser32.NewProc("BringWindowToTop")
+@@ -555,6 +556,11 @@ func GetFocus() HWND {
+ 	return HWND(ret)
+ }
+ 
++func GetForegroundWindow() HWND {
++	ret, _, _ := procGetForegroundWindow.Call()
++	return HWND(ret)
++}
++
+ func InvalidateRect(hwnd HWND, rect *RECT, erase bool) bool {
+ 	ret, _, _ := procInvalidateRect.Call(
+ 		uintptr(hwnd),
+diff --git a/v2/internal/frontend/desktop/windows/window.go b/v2/internal/frontend/desktop/windows/window.go
+index b04d61814a0..27a8997fd36 100644
+--- a/v2/internal/frontend/desktop/windows/window.go
++++ b/v2/internal/frontend/desktop/windows/window.go
+@@ -45,6 +45,11 @@ type Window struct {
+ 	// 此标志用于防止无边框窗口在最小化/恢复过程中的不必要重绘
+ 	// Reference: https://github.com/wailsapp/wails/issues/3951
+ 	isMinimizing bool
++
++	// deferredFocus records a WM_SETFOCUS that arrived while the window was
++	// disabled (a modal dialog disables the window that owns it) so it can be
++	// replayed once the window is enabled and active again.
++	deferredFocus focusDeferral
+ }
+ 
+ func NewWindow(parent winc.Controller, appoptions *options.App, versionInfo *operatingsystem.WindowsVersionInfo, chromium *edge.Chromium) *Window {
+@@ -314,7 +319,36 @@ func (w *Window) WndProc(msg uint32, wparam, lparam uintptr) uintptr {
+ 			}
+ 		}
+ 	}
+-	return w.Form.WndProc(msg, wparam, lparam)
++	// Run after Form.WndProc so the default window procedure has processed the
++	// message first: WM_ENABLE and WM_ACTIVATE come from the dialog teardown and
++	// the private re-check message covers a lagging foreground window.
++	result := w.Form.WndProc(msg, wparam, lparam)
++
++	switch msg {
++	case w32.WM_ENABLE:
++		if wparam == 0 {
++			// A new modal cycle (another dialog opening) supersedes any
++			// deferred request from the previous one.
++			w.deferredFocus.cancel()
++		} else {
++			w.restoreDeferredFocus()
++		}
++	case w32.WM_ACTIVATE:
++		if isInactiveActivation(wparam) {
++			// The window lost activation; a deferred request must not pull
++			// focus back when it is no longer the active window.
++			w.deferredFocus.cancel()
++		} else {
++			w.restoreDeferredFocus()
++		}
++	case w32.WM_KILLFOCUS:
++		// Focus went elsewhere; do not replay the old request later.
++		w.deferredFocus.cancel()
++	case wmRetryDeferredFocus:
++		w.restoreDeferredFocus()
++	}
++
++	return result
+ }
+ 
+ func (w *Window) IsMaximised() bool {

@@ -130,6 +130,8 @@
       device_id/refresh 落 `%APPDATA%\imtree\engine.json`(待换 Windows 凭据库)
 - [x] 映射管理页:起映射(端口可指定,留空自动)、显示真实映射地址、「打开本地映射」可用
 - [x] 服务转发改为**按需映射**:启动引擎不占端口,点「映射」才监听,可单独停止(headless 探针验收)
+- [x] 修复 Windows 原生文件对话框关闭导致进程退出（Wails #6745）：`apps/desktop/third_party/wails` 内嵌 v2.17.0 + 上游焦点延迟修复（PR #6748）；真机打开/关闭文件选择框后进程存活
+- [x] 桌面引擎自托管配置：证书模式沿用登录页保存值，一键自动配对持久化 `imtree.engineCloud`；真机连 ECS 公网帧口配对后显示 `运行中 · online`（资源服务清单仍依赖节点 `imtree-node` 注册）
 - [ ] `Platform` 接口 Windows 实现:托盘、开机自启(默认关)、装根 CA、`net use` 挂载与回退
 - [ ] 单实例锁(第二次启动聚焦已有窗口)
 - [ ] 打包:exe + WebView2 检测/引导;安装包(NSIS)可选

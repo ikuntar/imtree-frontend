@@ -42,3 +42,5 @@ require (
 // 引擎复用后端包:module 名就是 `imtree`(不能 go get)→ replace 指向本地后端克隆。
 // CI 必须把后端 checkout 到同级目录(或改成本机路径 / go.work)。
 replace imtree => ../../../imtree
+
+replace github.com/wailsapp/wails/v2 => ./third_party/wails
