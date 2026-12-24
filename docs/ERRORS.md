@@ -44,7 +44,7 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | `ERR_TOKEN_EXPIRED` | 401 | false | 否 | access/L1/agent 凭证 `exp` 已过 | L2 用 refresh 续期;L1/agent 回网页重新核销,**不得重试旧码** |
 | `ERR_TOKEN_REVOKED` | 401 | false | 否 | jti 黑名单命中,或旧 refresh 被重用(泄露信号) | 清本地凭证,强制重新登录;**禁止自动重试** |
 | `ERR_DEVICE_MISMATCH` | 403 | false | 否 | 绑定凭证在第二台设备提交(cnf 公钥不符) | 提示"凭证已绑定其他设备",回网页重签 |
-| `ERR_SCOPE_DENIED` | 403 | false | 否 | 动作不在 scope/角色不够(如非群主踢人、非作者编辑、**撤回他人消息且非管理员**、**作者撤回超过 120 秒窗口**);**非 admin 在 `POST /v1/auth/l1` 显式为他人签发**(省略 `user_id` 即本人,允许;admin 可为他人签发) | 提示权限不足;不重试;L1 场景改为省略 `user_id` 为本人签 |
+| `ERR_SCOPE_DENIED` | 403 | false | 否 | 动作不在 scope/角色不够(如非群主踢人、**撤回他人消息且非管理员**、**作者撤回超过 120 秒窗口**);**非 admin 在 `POST /v1/auth/l1` 显式为他人签发**(省略 `user_id` 即本人,允许;admin 可为他人签发) | 提示权限不足;不重试;L1 场景改为省略 `user_id` 为本人签 |
 | `ERR_SESSION_SUPERSEDED` | 409 | false | 是(旧会话) | 同 `device_id` 重复 AUTH 顶号 | 关闭旧会话;新会话接管,不自动回抢 |
 | `ERR_PROTOCOL_STATE` | 409 | false | 否 | 状态机冲突(已鉴权连接重复 AUTH 等) | 纠正协议用法;不可重试 |
 | `ERR_VERSION_MISMATCH` | 426 | false | 是 | `proto_version` 超出兼容窗 | 提示升级客户端;不重连旧版本 |
@@ -53,18 +53,19 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | `ERR_MSG_TOO_LARGE` | 413 | false | 否 | body >4000 rune 或整条 >64KB | 提示截断或改走文件;**禁止拆分 body**(Q12) |
 | `ERR_CONV_NOT_FOUND` | 404 | false | 否 | `conv_id` 不存在/已删除,或撤回目标不存在 | 刷新会话列表;丢弃失效游标 |
 | `ERR_NOT_MEMBER` | 403 | false | 否 | 会话存在,但请求者不是成员(或目标用户不是成员) | 刷新会话列表/申请入群;不要重试 |
-| `ERR_MSG_NOT_FOUND` | 404 | false | 否 | 编辑目标 `seq` 不存在 | 刷新消息;不重试 |
+| `ERR_MSG_NOT_FOUND` | 404 | false | 否 | 撤回目标 `seq` 不存在(旧编辑目标同码,编辑已移除) | 刷新消息;不重试 |
 | `ERR_STREAM_TIMEOUT` | 408 | false | 是(随 CLOSE 后拆连接) | 心跳失联(3×15s 无入站/无 PONG) | 重连补拉;流级重开 |
 | `ERR_BAD_REQUEST` | 400 | false | **否** | 业务参数/前置条件不满足;帧边界完好 | 修请求;不要断连重试 |
 | `ERR_SEQ_GAP` | 500 | false | 否 | **服务端不发出**(2026-10-29 明确):seq 空洞只能由客户端从 PULL 结果本地发现;此码保留给客户端上报/上层代理使用 | 客户端保留游标不跳过;整会话重同步 |
 | `ERR_RATE_LIMITED` | 429 | **true** | 否 | 分项限速命中(登录/消息/上传/连接) | 按 `after_ms` 退避重试 |
+| `ERR_MAIL_UNAVAILABLE` | 503 | false | 否 | `AUTH(method=email_code)` 在管理员关闭邮箱验证码登录时返回 | 提示邮箱验证码登录已关闭,改用密码登录;不要自动重试 |
 | `ERR_QUEUE_FULL` | 429 | **true** | 发送队列超限时是 | 每用户 in-flight bulk >3 且队列满(≥20),或排队 >10min | 展示 `queue_pos`;按 `after_ms` 退避,或改走云盘 |
 | `ERR_FILE_NOT_FOUND` | 404 | false | 否 | 消息引用的 file_id 不存在或非本人可见 | 刷新附件;不重试 |
 | `ERR_FILE_NOT_READY` | 409 | **true(仅一次)** | 否 | 消息引用尚未 `ready` 的文件 | 等 complete 后重试一次;仍失败则放弃 |
 | `ERR_FILE_RECYCLED` | 410 | false | 否 | 补发/outbox 引用已被 GC 回收的文件 | **引导用户重传;禁止死循环自动重试**,outbox 标记失败待人工触发 |
 | `ERR_FILE_DELETED` | 410 | false | 否 | 文件被**属主删除**(`DELETE /files/{id}`)或已 GC;任何读取(下载/缩略图/分片/complete/hold/release)一律本码 | 历史消息里按 `name`/`size` 显示「文件已删除」;需重传时重新上传。⚠️ 2026-10-23 起 `ERR_FILE_RECYCLED`/`ERR_UPLOAD_EXPIRED` **不再由数据面返回**(三码语义合一,库里只有 `status=deleted` 一种墓碑,区分不出删除来源),旧码保留仅为兼容常量 |
 | `ERR_METHOD_NOT_ALLOWED` | 405 | false | 否 | 端点存在但方法不对 | 修正方法;不重试 |
-| `ERR_CONV_FROZEN` | 403 | false | 否 | 会话被管理员冻结(只读):发送新消息/加人/踢人/改名被拒 | 提示「该群已被冻结」;不要自动重试;**编辑与撤回仍可用** |
+| `ERR_CONV_FROZEN` | 403 | false | 否 | 会话被管理员冻结(只读):发送新消息/加人/踢人/改名被拒 | 提示「该群已被冻结」;不要自动重试;**撤回仍可用**(消息不可编辑) |
 | `ERR_ACCOUNT_DISABLED` | 403 | false | 否 | 账号被管理员停用(登录/续期/旧 access 一律拒;在线连接被踢时也用它) | **不要重试、不要自动重登**:提示「账号已停用,请联系管理员」。停用会同时吊销全部凭证,重试只会一直失败 |
 | `ERR_UPLOAD_EXPIRED` | 410 | false | 否 | **[已废弃 2026-10-23]** 原:`uploading` 超 24h 被 GC;现统一回 `ERR_FILE_DELETED` | 重新 initiate;旧 `upload_url` 作废 |
 | `ERR_FILE_TOO_LARGE` | 413 | false | 否 | 单文件超 100MB 或 4GB 硬顶(帧层不发此码,仅 `/files`) | 改走共享目录流式/压缩;不重试 |
@@ -91,10 +92,11 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | `ERR_DEVICE_MISMATCH` | 403 | false | cnf/设备绑定不符(auth 层透传) | 回网页重签 |
 | `ERR_SCOPE_DENIED` | 403 | false | 已认证但 `role != admin`;或**非 admin 在 `POST /v1/auth/l1` 显式为他人签发**;或撤回请求未通过「作者(120s 内)或管理员」判定(省略 `user_id` = 为本人签发,允许;admin 可为他人签发) | 换管理员账号;L1 场景省略 `user_id` 重试;不重试同请求 |
 | `ERR_SESSION_SUPERSEDED` | 409 | false | 顶号(HTTP 面少见,auth 层透传) | 关闭旧会话 |
-| `ERR_RATE_LIMITED` | 429 | **true** | `KindHTTP` 240/分钟;或邀请每周配额超限(auth 层映射) | 按 message 中的 ms 退避;邀请配额需等下周/换管理员 |
-| `ERR_BAD_REQUEST` | 400 / 405 / 404 | false | 参数非法、JSON 非法、方法不符(405)、未知路由(404) | 修请求;不要按状态码猜码 |
+| `ERR_RATE_LIMITED` | 429 | **true** | `KindHTTP` 240/分钟;邮箱验证码档位(5/小时/邮箱 + 60s 冷却、15/小时/IP);或邀请每周配额超限(auth 层映射);单邮箱每日发信上限/单邀请码累计发码上限 | 按 message 中的 ms 退避;邀请配额需等下周/换管理员 |
+| `ERR_BAD_REQUEST` | 400 / 405 / 404 | false | 参数非法、JSON 非法、方法不符(405)、未知路由(404);收件邮箱域名无 MX/A 记录或声明 Null MX | 修请求;不要按状态码猜码 |
 | `ERR_NOT_FOUND` | 404 | false | 设备不存在/非本人;邀请不存在 | 刷新列表;不重试 |
-| `ERR_CONFLICT` | 409 | false | `conv_id`/成员唯一键冲突;**用户名已存在**(建号与邀请核销建号) | 换 `conv_id`/去重成员/换用户名 |
+| `ERR_CONFLICT` | 409 | false | `conv_id`/成员唯一键冲突;**用户名或邮箱已存在**(建号、邀请核销建号、绑定/换绑邮箱) | 换 `conv_id`/去重成员/换用户名或邮箱 |
+| `ERR_MAIL_UNAVAILABLE` | 503 | false | 服务端未配置邮件通道(SMTP/log)或发信失败;全局每日发信已达上限、软阈值触发暂停验证码登录、管理员已关闭邮箱验证码登录 | 隐藏/置灰邮箱验证码入口或提示管理员配置邮件服务,不重试 |
 | `ERR_INTERNAL` | 500 | false | 落库/哈希/装配失败 | 展示通用错误;人工排查,**不自动重试** |
 
 ## 4. HTTP 层:`/files/*`(云盘)
@@ -150,7 +152,7 @@ imtree 有两条独立的错误通道,各有一套 retryable 判定:
 | 会话存在,但请求者不在 `conversation_members` | `ERR_NOT_MEMBER` | 403 | 会话存在,`MemberRole(conv, uid)==""` | 刷新会话列表/申请入群;成员资格变化后重试 |
 | 群管理操作的目标用户不是成员(`GRP_REMOVE`) | `ERR_NOT_MEMBER` | 403 | `RemoveMember` 未命中成员行 | 刷新成员列表;不要重试 |
 | 撤回目标 `seq` 不存在 | `ERR_CONV_NOT_FOUND` | 404 | `RevokeTarget` 返回"目标行不存在" | 刷新消息;不重试 |
-| 编辑目标 `seq` 不存在 | `ERR_MSG_NOT_FOUND` | 404 | `EditMessage` 返回 `found=false` | 刷新消息;不重试 |
+| 编辑目标 `seq` 不存在(历史) | — | — | 消息编辑已移除(2026-12-24);旧编辑帧按未知 kind 回 `ERR_BAD_FRAME` | 升级客户端删除编辑入口 |
 
 语义要点:
 

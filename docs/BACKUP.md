@@ -20,6 +20,8 @@
 
 ## 二、清单(manifest)格式
 
+> 生成与自愈：`backup.Do` 先写隐藏临时文件再原子 rename 成 `imtree-*.db`；manifest 由异步 worker 生成（原子写：临时文件+fsync+rename，0600），启动先补扫历史缺清单快照，之后每 10 分钟补扫一次，备份完成后也立即入队；关停时排空队列。缺 manifest 不会阻止服务启动，但 `offsite.sh` 会拒绝上传直到清单补齐。
+
 `imtree-20270411-103000.db.manifest.json`:
 
 ```json
@@ -103,6 +105,8 @@ export OFFSITE_LOG=/var/log/imtree/offsite-restic.log
 ```
 
 - **看门狗约定**:`offsite.sh` 成功**不输出**、退 0;失败只输出一行 `OFFSITE-FAIL: <原因>` 到 stderr(restic 缺失退 2)。上层监控只需 grep `OFFSITE-FAIL` 告警,日志噪声为零。
+- `offsite.sh` 用 `flock -n /tmp/imtree-offsite.lock` 防 cron 重入；上传前用 Python 校验快照与 manifest 的 `sha256/size_bytes/integrity_ok/table_counts` 一致，再 `restic backup --tag imtree-backup`。
+- `restore-drill.sh` 恢复临时目录默认 `/var/tmp`（`DRILL_WORKDIR` 可覆盖，别用 `/tmp`：常见 tmpfs 装不下 1.5GB 冷备）；恢复后校验 manifest 的 sha256/size/integrity_ok + `PRAGMA integrity_check=ok` + 逐普通表行数完全一致，再输出 `DRILL-OK` 与实测 RTO。
 - 季度演练**不要**挂自动 cron,要人工触发并留记录(自动跑会掩盖告警)。
 - cron 环境极简:脚本内所有变量都用 `${VAR:-}` 展开,不依赖交互式 shell 的 profile。
 
@@ -114,8 +118,17 @@ export OFFSITE_LOG=/var/log/imtree/offsite-restic.log
 4. FTS5 external-content 若在恢复后提示不一致,跑一次 `INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');` 重建索引(schema_fts5.sql 运维备忘)。
 5. 恢复完**立刻**手动做一次冷备 + 清单,把新的对账基线立起来。
 
-## 八、未真实验证项(诚实标注)
+## 八、真实链路验收（2026-12-17）
 
-- `offsite.sh` / `restore-drill.sh` 的 restic 全链路(backup / forget --prune / restore latest)**未在真实 restic 仓库上跑过**;脚本按 restic CLI 契约编写,首次上线须先在测试仓库 dry-run 一次再接生产 cron。
-- Go 侧 `BuildManifest` / `VerifyAgainst` 有单元测试覆盖;脚本内的 Python/sqlite3 对账分支未做端到端验证。
+- 真实 1.5GiB / schema v12 快照（48h soak 尾声，sha256 `9dfed3f4…`）：
+  - 缺 manifest 时由新 imtreed 启动自愈补齐清单（2C ECS 上实测约 283s，含 sha256+integrity_check+逐表计数）；
+  - `offsite.sh` 真推到 restic 仓库成功（`OFFSITE_RC=0`, 31s，快照 `c63c3c5e`，tag `imtree-backup`，压缩后约 315MB）；
+  - `restore-drill.sh` 真实恢复并全项对账通过：`DRILL-OK: 恢复演练通过 — 实测 RTO=266s,文件 imtree-20261214-165654.db,integrity ok,逐表对账全绿`。
+- 首跑发现 `/tmp` 为 842MB tmpfs 导致 1.5GB 恢复 ENOSPC，已改默认工作目录 `/var/tmp` 并提供 `DRILL_WORKDIR`。
+- 本次仍是「本地磁盘上的 restic 仓库」；生产需接真实远端仓库并每周 `restic check` 抽验。完整记录见 `docs/OPS-DATA-LOOP-2026-12-17.md`。
+- 2026-12-17 追加远端 SFTP 演练：WSL→ECS `sftp:...` 临时受限 key + 33MB 合成冷备；用 `OFFSITE_SNAPSHOT_TIME` 模拟 16 个日期（2026-01-15/05-15/06-15/07-15/08-15/09-15/10-15/11-15/12-01..12-08），真实 `keep-daily 7 / keep-weekly 4 / keep-monthly 6 --prune` 保留 12 个（07-15..11-15 + 12-02..12-08）、prune 4 个（01-15/05-15/06-15/12-01）；SFTP 仓库 `restore-drill.sh` 通过 `DRILL-OK RTO=86s`。演练后远端仓库与临时 key 已清理；生产仍需真实远端凭据与多日 cron。
+- `offsite.sh` 支持 `OFFSITE_SNAPSHOT_TIME` 仅用于演练/时钟校正（透传 `restic backup --time`），生产 cron 不要设置。
+- `BuildManifest` 并行优化（2026-12-17）：sha256 与 integrity_check 并行、integrity 与逐表计数用两条只读连接并行、4MiB 拷贝缓冲；5.476GiB 合成库 warm 4.96→4.02s / cold 10.68→7.90s；ECS 1.5GiB 真实快照 283s→86.2s（3.3×）；sha/size/integrity/table_counts 完全一致。
+
+- 仍在生产上保留的边界：`restic` 仓库口令与仓库在不同介质；恢复演练季度人工触发并留痕；manifest 并行优化后 1.5GiB ECS 实测 86s、5.476GiB 本地 cold 7.9s，>10GiB 库建议按需复测并考虑进度指标/放宽告警阈值。
 

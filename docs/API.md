@@ -21,7 +21,7 @@
 | L2 | 请求头 `Authorization` 使用 `Bearer` 方案,值为 access token;任意角色可用。缺失/无效/过期一律 401 `ERR_NOT_AUTHENTICATED`,不区分原因。 |
 | Admin | 同上,且 `users.role='admin'`;非管理员 403 `ERR_SCOPE_DENIED`。 |
 
-`access_token` 来自帧面 `AUTH`(method=`password` / `access_token` / `l1_token` / `agent_token`)成功后的 `AUTH_OK`。HTTP 面不接受设备头、Cookie 或 query 参数传凭证。
+`access_token` 来自帧面 `AUTH`(method=`password` / `email_code` / `access_token` / `l1_token` / `agent_token`)成功后的 `AUTH_OK`。HTTP 面不接受设备头、Cookie 或 query 参数传凭证。
 
 ### 0.3 错误信封
 
@@ -67,21 +67,30 @@
 | 方法 | 路径 | 鉴权 | 契约 |
 |---|---|---|---|
 | POST | `/v1/invites/redeem` | 无 | [P§3.5] |
+| GET | `/v1/auth/capabilities` | 无 | [P§3.5] |
+| POST | `/v1/auth/email-code` | 无 | [P§3.5] |
+| POST | `/v1/account/email-code` | L2 | [P§3.5] |
 | GET | `/v1/devices` | L2 | [P§3.5] |
 | DELETE | `/v1/devices/{id}` | L2 | [P§3.5] |
 | POST | `/v1/password` | L2 | [P§3.5] |
+| POST | `/v1/email` | L2 | [P§3.5] |
 | POST | `/v1/auth/l1` | L2(见 §1.5) | [EXT] |
 | POST | `/v1/admin/users` | Admin | [EXT] |
 | POST | `/v1/admin/convs` | Admin | [EXT] |
 | POST | `/v1/admin/invites` | Admin | [EXT] |
 | DELETE | `/v1/admin/invites/{id}` | Admin | [EXT] |
 | GET | `/v1/admin/audit` | Admin | [EXT] |
+| GET | `/v1/admin/mail` | Admin | [EXT] |
+| PUT | `/v1/admin/mail` | Admin | [EXT] |
+| DELETE | `/v1/admin/mail` | Admin | [EXT] |
+| POST | `/v1/admin/mail/test` | Admin | [EXT] |
 | GET | `/v1/shares` | L2 | [EXT] |
 | POST | `/v1/grants` | L2(须资源属主) | [P§3.5] |
 | GET | `/v1/grants` | L2 | [P§3.5] |
 | DELETE | `/v1/grants/{id}` | L2(须签发者) | [P§3.5] |
 | GET | `/v1/convs` | L2 | [EXT] |
 | POST | `/v1/convs/{id}/name` | L2(群 owner/群 admin) | [EXT] |
+| GET | `/v1/convs/{id}/files` | L2(会话成员) | [EXT] |
 | GET | `/v1/services` | L2 | [EXT] |
 | POST | `/v1/convs` | L2 | [EXT] |
 | GET | `/v1/me` | L2 | [EXT] |
@@ -106,7 +115,8 @@
 |---|---|---|
 | `users.last_seen` / `devices.last_seen` | unix **秒** | DB / `GET /v1/devices` |
 | `grants.exp` | unix **秒** | `POST/GET /v1/grants` |
-| `messages.msg_ts` / `messages.edited_at` | epoch **毫秒** | 帧面 MSG / PULL_RESP |
+| `messages.msg_ts` | epoch **毫秒** | 帧面 MSG / PULL_RESP |
+| `/v1/convs/{id}/files` 的 `msg_ts` | epoch **毫秒** | `GET /v1/convs/{id}/files` |
 | `/v1/convs` 的 `updated_ts` | epoch **毫秒** | `GET /v1/convs` |
 | L1 的 `expires_at` | RFC3339 UTC 字符串 | `POST /v1/auth/l1` |
 | 审计 `entries[].ts` / `since_ts` | unix **秒** | `GET /v1/admin/audit` |
@@ -124,11 +134,14 @@
 请求:
 
 ```json
-{ "invite_code": "CROCKFORD-BASE32", "username": "alice", "password": "alice-pass" }
+{ "invite_code": "CROCKFORD-BASE32", "username": "alice", "password": "alice-pass",
+  "email": "alice@example.com", "email_code": "123456" }
 ```
 
 - `invite_code` 必填;归一化容忍 Crockford 大小写与分隔符。
-- `username` / `password` **必填**(注册只经邀请码建号,2026-10-21 拍板):先建 `member` 账号,再单事务核销(`invites.redeemed_by` 需要真实 user id);核销失败会回补删除本次新建账号。
+- `username` / `password` **必填**(注册只经邀请码建号,2026-10-21 拍板):先建 `member` 账号,再单事务核销(`invites.redeemed_by` 需要真实 user id);核销失败会回补删除本次新建账号。`username` **禁止包含 `@`**(与密码登录标识路由区分),且**禁止为 32 位十六进制**(大小写均拒,保留给用户 ID),违规 → 400 `ERR_BAD_REQUEST`。
+- `email` / `email_code` **选填**,但须**成对提交**(只给其一 → 400 `ERR_BAD_REQUEST`):`email` 去首尾空白并转小写;填了必验 `purpose="register"` 的 6 位邮箱验证码(经 `POST /v1/auth/email-code` 获取;不存在/过期/已消费/超尝试次数 → **401 `ERR_NOT_AUTHENTICATED`**);不填则账号邮箱未绑定(空串)。
+- 邮箱重名(已被其他用户绑定)→ **409 `ERR_CONFLICT`**(部分唯一索引 `ux_users_email`)。
 - **已移除「只核销不建号」模式**:该模式核销记录无主体(FK 必失败),现直接 400 `ERR_BAD_REQUEST`。
 - 用户名重名 → 409 `ERR_CONFLICT`(见 §1.6 的用户名唯一口径)。
 
@@ -144,7 +157,9 @@
 
 | 状态 | 码 | 场景 |
 |---|---|---|
-| 400 | `ERR_BAD_REQUEST` | JSON 非法/未知字段/缺 `invite_code`/用户名口令只给一个;以及**不存在、过期、用完、已吊销、字符非法**统一此响应 |
+| 400 | `ERR_BAD_REQUEST` | JSON 非法/未知字段/缺 `invite_code`/用户名口令只给一个/`username` 含 `@` 或为 32 位十六进制/`email` 与 `email_code` 不成对;以及**不存在、过期、用完、已吊销、字符非法**统一此响应 |
+| 401 | `ERR_NOT_AUTHENTICATED` | `email_code` 无效、过期、已消费或超过尝试次数 |
+| 409 | `ERR_CONFLICT` | 用户名或邮箱已被占用 |
 | 429 | `ERR_RATE_LIMITED` | 固定键限速 |
 | 500 | `ERR_INTERNAL` | 建号落库失败(如磁盘/约束错误) |
 
@@ -178,19 +193,26 @@
 
 ### 1.4 POST `/v1/password` — 改密 [P§3.5]
 
-请求:
+请求(**二选一互斥**):
 
 ```json
 { "old_password": "…", "new_password": "…" }
 ```
 
-两者均必填(非空);实现层不校验最小长度(口令强度由客户端/运维约束)。
+或
+
+```json
+{ "email_code": "123456", "new_password": "…" }
+```
+
+- `new_password` 必填且至少 8 位字符(`auth.ValidatePassword`);`old_password` 与 `email_code` 必须且只能给一个(都给/都不给 → 400 `ERR_BAD_REQUEST`)。
+- `old_password` 路径校验当前口令;`email_code` 路径使用当前账号**已绑定邮箱**收到的 `purpose="change_password"` 6 位验证码(经 `POST /v1/account/email-code` 获取),未绑定邮箱 → 400 `ERR_BAD_REQUEST`,验证码无效/过期/已消费/超尝试次数 → **401 `ERR_NOT_AUTHENTICATED`**(与旧口令错误同口径)。
 
 响应 `200`:`{ "user_id": "…", "status": "changed" }`
 
 副作用:**除当前设备外,全部设备凭证吊销**并清 token_hash;当前会话保留。旧口令错误 → 401 `ERR_NOT_AUTHENTICATED`(与登录同口径,不区分"无此人/口令错")。
 
-错误:400(缺字段/JSON 非法);401;429。
+错误:400(字段组合非法/口令不足 8 位/JSON 非法/未绑定邮箱);401(旧口令错误/邮箱验证码无效/未认证);429。
 
 ### 1.5 POST `/v1/auth/l1` — 签发 L1 一次性核销码 [EXT]
 
@@ -220,15 +242,16 @@
 鉴权:Admin。请求:
 
 ```json
-{ "name": "alice", "password": "…", "role": "member" }
+{ "name": "alice", "password": "…", "role": "member", "email": "alice@example.com" }
 ```
 
-- `name` / `password` 必填;`role` 省略时 `member`,只接受 `admin|member`。
+- `name` / `password` 必填;`name` 禁止包含 `@`,且禁止为 32 位十六进制(大小写均拒,保留给用户 ID),违规 → 400 `ERR_BAD_REQUEST`;`role` 省略时 `member`,只接受 `admin|member`。
+- `email` 可选:省略/空串 = 未绑定;非空时去首尾空白并转小写,格式非法 → 400;已被其他用户占用 → 409 `ERR_CONFLICT`(部分唯一索引 `ux_users_email`)。
 - 口令以 argon2id 编码存储。
 
 响应 `200`:`{ "user_id": "…" }`
 
-错误:400(字段非法);401;403;**409 `ERR_CONFLICT`(用户名已存在)**;429;500(落库失败)。用户名唯一由 `users.name` 的 UNIQUE 索引保证(2026-10-21 拍板,G-17),重名直接 409,不会建出同名账号。
+错误:400(字段非法,含 `name` 含 `@` 或为 32 位十六进制);401;403;**409 `ERR_CONFLICT`(用户名或邮箱已存在)**;429;500(落库失败)。用户名唯一由 `users.name` 的 UNIQUE 索引保证(2026-10-21 拍板,G-17),重名直接 409,不会建出同名账号。
 
 ### 1.7 POST `/v1/admin/convs` — 管理员建会话 [EXT]
 
@@ -434,10 +457,10 @@ Query:
 - **未读 = `max_seq − last_read_seq`,由客户端本地计算**(不另设未读接口;墓碑不计入 `max_seq`)。
 - `name` = 群名(G-4);空串 = 未命名。**p2p 会话恒为空串**,仅 grp 有意义。
 - `members_read` = 各成员已读水位(G-6):`user_id → last_read_seq`(与 `members` 同集合);用于「对端已读」显示。头像仍为二期。
-- `rev` = 会话**变更计数**(第三批 #2):消息编辑/撤回 +1;**改名与成员变动(加人/踢人/退群)也 +1**(2026-10-29 统一:客户端拿 rev 当"有无变更"的游标时,不能漏掉这些)。客户端存本地游标,与 `since_rev` 对比即知有无变更,不用逐会话探测。
+- `rev` = 会话**变更计数**(第三批 #2):消息撤回 +1;**改名与成员变动(加人/踢人/退群)也 +1**(2026-10-29 统一:客户端拿 rev 当"有无变更"的游标时,不能漏掉这些)。客户端存本地游标,与 `since_rev` 对比即知有无变更,不用逐会话探测。(消息编辑已于 2026-12-24 移除。)
 - `my_role` = **我在该会话**的角色(`owner|admin|member`,第三批 #5;v1 只会出现 `owner`/`member` —— 群管理员(`admin`)角色**没有授予接口**,预留给二期,前端不要据此做"有 admin 就能改"的假设);前端据此决定「改名/加人/踢人」按钮显隐,不必先点一次吃 403。
 - 已读上报(`NOTE type=read`)的 `seq` 会被**夹到会话当前 `max_seq`**(自报 1e9 不会污染未读计数)。
-- `frozen` = 会话被管理员**冻结**(只读):客户端据此显示「已冻结」并禁掉输入框;发送/加人/踢人/改名会回 `ERR_CONV_FROZEN`,编辑与撤回仍允许。
+- `frozen` = 会话被管理员**冻结**(只读):客户端据此显示「已冻结」并禁掉输入框;发送/加人/踢人/改名会回 `ERR_CONV_FROZEN`,撤回仍允许(消息不可编辑)。
 - 新会话发现:重连或打开列表时重拉;**服务端不推会话事件**。
 
 错误:400(参数非法);401;429。
@@ -468,12 +491,14 @@ Query:
 响应 `200`:
 
 ```json
-{ "user_id": "u1", "name": "alice", "role": "member", "device_id": "dev-1",
+{ "user_id": "u1", "name": "alice", "email": "", "role": "member", "device_id": "dev-1",
   "storage": { "used_bytes": 123456, "quota_bytes": 2147483648,
                "max_file_bytes": 104857600, "hard_cap_bytes": 4294967296 } }
 ```
 
 `device_id` = **当前 access token** 所属设备(不是请求头传入值)。
+
+`email` = 当前绑定邮箱(小写规范,字段只增);**未绑定为空串**。
 
 `storage`(第三批 #3,字段只增,未装配时可缺省):`used_bytes` 口径与 initiate 预检一致(**含 `uploading`,不含已删文件**);`quota_bytes` 取 `users.quota_bytes`,为空时回落全局 `files.user_quota_bytes`;`max_file_bytes`/`hard_cap_bytes` 来自配置。客户端据此在**上传前**提示并画配额条,不必等 `POST /files` 回 413/507。
 
@@ -903,20 +928,17 @@ ANY /proxy/<service_id>/<upstream-path...>
 
 ### 1.24 GET `/v1/convs/{id}/changes` — 原地变更同步 [EXT]
 
-鉴权:该会话成员(非成员 404)。**解决「离线期间的编辑/撤回拉不到」**:PULL 只按 seq 区间补新消息,而编辑/撤回是原地改写旧 seq、不产生新 seq。
+鉴权:该会话成员(非成员 404)。**解决「离线期间的撤回拉不到」**:PULL 只按 seq 区间补新消息,而撤回是原地改写旧 seq、不产生新 seq。消息不可编辑(2026-12-24 起),本端点只同步撤回墓碑。
 
 Query:`since_rev`(默认 0,≥0)、`limit`(默认 200,上限 500)。
 
 响应 `200`:
 
 ```json
-{ "conv_id": "c-1", "rev": 7, "has_more": false,
+{ "conv_id": "c-1", "rev": 5, "has_more": false,
   "changes": [
     { "seq": 1, "rev": 5, "kind": "revoke", "sender_id": "u1",
-      "body": "", "created_at": 1792664199455, "updated_at": 1792664300123 },
-    { "seq": 2, "rev": 7, "kind": "text", "sender_id": "u1",
-      "body": "改后正文", "created_at": 1792664199500,
-      "edited_at": 1792664400456, "edit_count": 1, "updated_at": 1792664400456 }
+      "body": "", "created_at": 1792664199455, "updated_at": 1792664300123 }
   ] }
 ```
 
@@ -925,7 +947,7 @@ Query:`since_rev`(默认 0,≥0)、`limit`(默认 200,上限 500)。
 - 只返回 `rev > since_rev` 的行,按 `rev` 升序;**同一行被改多次只出现一次**(rev 为末次代次,内容已是最新)。
 - `kind=revoke` = 墓碑:客户端据此把该 seq 从本地库里清掉正文/附件(与 §4.3 撤回一致)。
 - `sender_id` 是**裸 id**(与 `members` 同口径;帧面才是 `user:<id>`)。
-- `created_at`/`edited_at`/`updated_at` 均为**毫秒**。
+- `created_at`/`updated_at` 均为**毫秒**。`edited_at`/`edit_count` 为历史兼容字段(编辑已移除,新变更省略)。
 - 应用方式:本地按 `seq` 覆盖整行(幂等),然后把本地游标置为响应里的 `rev`;`has_more=true` 时用新游标继续拉。
 - 会话本身 `rev` 也出现在 `GET /v1/convs` 列表项里,可先比对再决定是否请求本端点。
 
@@ -944,26 +966,28 @@ Query:`since_rev`(默认 0,≥0)、`limit`(默认 200,上限 500)。
 Query:`q`(名字**前缀**,LIKE 通配符已转义)、`role=admin|member`、`status=active|disabled`、`limit`、`cursor`。
 
 ```json
-{ "items": [ { "id": "u1", "name": "alice", "role": "member", "disabled": false,
+{ "items": [ { "id": "u1", "name": "alice", "email": "alice@example.com",
+               "role": "member", "disabled": false,
                "created_at": 1760000000123, "last_seen": 1792664199455,
                "device_count": 2 } ],
   "next_cursor": "",
   "meta": { "admin_count": 1 } }
 ```
 
-`meta.admin_count` = **未停用**的管理员数:前端据此直接置灰「降级/停用最后一个管理员」按钮。
+`email` = 绑定邮箱(未绑定为空串),字段只增。`meta.admin_count` = **未停用**的管理员数:前端据此直接置灰「降级/停用最后一个管理员」按钮。
 
 ### 1.26 GET `/v1/admin/users/{id}` — 用户详情 [EXT]
 
 ```json
-{ "id": "u1", "name": "alice", "role": "member", "disabled": false, "disabled_at": 0,
+{ "id": "u1", "name": "alice", "email": "alice@example.com",
+  "role": "member", "disabled": false, "disabled_at": 0,
   "created_at": 1760000000123,
   "devices": [ { "id": "eng-1a2b", "ua": "imtree-cli linux/amd64",
                  "last_seen": 1792664199455, "revoked": false } ],
   "conv_count": 3, "storage": { "used_bytes": 123456, "quota_bytes": 2147483648 } }
 ```
 
-不存在 → 404 `ERR_NOT_FOUND`。
+`email` = 绑定邮箱(未绑定为空串),字段只增。不存在 → 404 `ERR_NOT_FOUND`。
 
 ### 1.27 GET `/v1/admin/invites` — 邀请列表 [EXT]
 
@@ -1033,8 +1057,247 @@ Query:`type=p2p|grp`(可省)、`limit`、`cursor`。
 
 ### 1.35 POST `/v1/admin/convs/{id}/freeze` / `.../unfreeze` — 冻结/解冻 [EXT]
 
-鉴权:Admin。冻结=**只读**:拒绝新消息、加人、踢人、改名(回 `ERR_CONV_FROZEN`);PULL、已读、退群、**编辑/撤回**照常。解冻恢复写入。
+鉴权:Admin。冻结=**只读**:拒绝新消息、加人、踢人、改名(回 `ERR_CONV_FROZEN`);PULL、已读、退群、**撤回**照常。解冻恢复写入。
 
 响应 `200`:`{"conv_id":"c-1","frozen":true,"changed":true}`(重复动作 `changed=false`,幂等)。不存在 → 404。
 
 授权轴刻意分开:**管理员冻结、群主解散**。管理员不解散别人的群,群主也不能冻结自己的群。
+
+### 1.36 GET `/v1/convs/{id}/files` — 会话附件列表 [EXT]
+
+鉴权:必须是该会话成员。非成员、会话不存在、已解散会话一律 **404 `ERR_NOT_FOUND`**
+(不区分原因,抗枚举;管理员不是成员也一样)。`requireUser`(Bearer L2)在路由层完成。
+
+Query 参数:
+
+| 参数 | 规则 |
+|---|---|
+| `kind` | `all`(默认)/ `image` / `file`;其它值 → 400。按附件元素的 `kind` 过滤(元素缺 `kind` 时回退消息 `kind`)。 |
+| `q` | 可选;`files.name` 的**大小写不敏感子串**。空串/省略 = 不过滤。 |
+| `limit` | 默认 50,取值 **1~200**;非整数/越界 → 400(不静默夹取)。 |
+| `cursor` | 可选;上一页 `next_cursor`(消息 `seq`)。只返回 `seq < cursor` 的附件;非正整数 → 400。 |
+
+过滤与排序(服务端保证):
+
+- 按消息 `seq` **倒序**;同一消息的多个附件相邻返回、**不拆页**(页长通常恰为
+  `limit`;仅当单条消息附件数本身超过 `limit` 且它是本页第一条时才略超,消息附件上限 8)。
+- 所属消息 `kind='revoke'`(已撤回墓碑)不返回。
+- `files.status='deleted'`(已删文件)或 `files` 行不存在(悬空 `file_id`)不返回。
+- `next_cursor`:有更多页时为**最后一条的消息 `seq`(十进制字符串)**;无更多为空串。
+  下一页把该值原样传给 `cursor` 即可,不会重复或跳过同消息附件。
+
+响应 `200`:
+
+```json
+{
+  "files": [
+    { "file_id": "f2", "name": "cat.jpg", "mime": "image/jpeg", "size": 20480,
+      "kind": "image", "thumb_status": "", "seq": 7,
+      "sender_id": "u-alice", "msg_ts": 1792664199000 }
+  ],
+  "next_cursor": "7"
+}
+```
+
+字段说明:
+
+- `name`/`mime`/`size`/`thumb_status` 取自 `files` 表(`mime`/`thumb_status` 为 NULL 时输出空串;
+  `thumb_status` 目前是 schema 预留列,通常为空,运行期缩略图状态仍由 `/files/{id}/thumb` 推导)。
+- `kind` 为附件元素 kind(缺省回退消息 kind)。
+- `seq` 是所属消息的消息序号;`sender_id` 为裸用户 id(系统消息为空串)。
+- `msg_ts` 为消息时间的 epoch **毫秒**。
+- 无结果时 `files` 为 `[]`,不是 `null`。
+
+错误:400(参数非法);401(缺/无效 Bearer);404(非成员/会话不存在/已解散);
+405(非 GET);429;500。审计:本端点只读,不落审计。
+
+### 1.37 GET `/v1/auth/capabilities` — 登录与邮箱能力探测 [P§3.5]
+
+鉴权:**无**。请求:无参数(只读无单独限速;非 GET → 405)。
+
+响应 `200`:
+
+```json
+{ "email_code_enabled": true, "email_login_enabled": true }
+```
+
+- `email_code_enabled` 为 bool,表示服务端已配置可用邮件通道(`mail.provider` 非空)。
+- `email_login_enabled` 为 bool(新增只增字段),等于 `email_code_enabled && login_code_enabled`;当其为 `false` 时客户端隐藏/置灰邮箱验证码登录入口,改用密码登录(但注册/改密/绑定/换绑仍可在 `email_code_enabled=true` 时使用)。
+- `email_code_enabled=false` 时客户端隐藏/置灰邮箱验证码入口,不发起验证码请求(否则回 503 `ERR_MAIL_UNAVAILABLE`)。
+
+错误:405(非 GET);500。
+
+### 1.38 POST `/v1/auth/email-code` — 发送登录/注册邮箱验证码 [P§3.5]
+
+鉴权:**无**。
+
+请求:
+
+```json
+{ "email": "alice@example.com", "purpose": "login" }
+```
+
+`purpose="register"` 时必须带邀请码:
+
+```json
+{ "email": "alice@example.com", "purpose": "register", "invite_code": "CROCKFORD-BASE32" }
+```
+
+- `email` 必填,去首尾空白并转小写;`purpose` 必填,取值 `login` | `register`。
+- `purpose=register` **必带 `invite_code`**(缺失/空 → 400 `ERR_BAD_REQUEST`),先只读校验邀请码有效(无效 → 400)并检查邮箱未被占用(已占用 → **409 `ERR_CONFLICT`**),随后同步发信。
+- `purpose=login` **防枚举**:无论邮箱是否已绑定、账号是否存在、已停用或处于同邮箱 DB 冷却期,统一返回 `200 { "status": "sent", "cooldown_secs": 60 }`;仅对真实绑定的活跃账号异步投递验证码。
+  - 入口在查 `users` 之前先检查 `login_code_enabled` 与全局日用量:已关闭、达全局日硬顶(`daily_limit`)、或达软阈值(`daily_limit * daily_soft_ratio_pct / 100`)均统一返回 `503 ERR_MAIL_UNAVAILABLE`(保持防枚举)。
+  - 命中单邮箱日限时仅对真实活跃账号静默跳过不发信、仍返回 `200` 防枚举。
+- `purpose=register` 校验邀请码与邮箱占用后,在 `provider="smtp"` 且 `mx_check=true` 时执行 DNS MX 预检(无 MX/A 记录或 RFC 7505 Null MX → `400 ERR_BAD_REQUEST`,瞬时 DNS 错误 fail-open,`log` 模式跳过);随后原子预留配额:达全局日硬顶 → `503 ERR_MAIL_UNAVAILABLE`,达单邮箱日限或单邀请码累计上限(`per_invite_send_limit`,跨天累计)→ `429 ERR_RATE_LIMITED`。
+- 发信失败时自动释放日配额预留并回滚本次 `email_codes` 记录,**不占用 60s 冷却**。
+- 验证码 6 位数字,TTL 10 分钟、同邮箱冷却 60s、最多尝试 5 次。
+- 限速:`KindEmailCode` 5/小时/邮箱 + `KindEmailCodeIP` 15/小时/IP(对存在与不存在邮箱一视同仁),超限 429 `ERR_RATE_LIMITED`。
+- 邮件通道未配置(SMTP/log)或发信失败 → 503 `ERR_MAIL_UNAVAILABLE`(提示管理员配置邮件服务,不自动重试)。
+
+响应 `200`:
+
+```json
+{ "status": "sent", "cooldown_secs": 60 }
+```
+
+错误:400(字段非法/`register` 缺 `invite_code` 或邀请码无效/域名无效);409(`register` 邮箱已被占用);429(单邮箱日限/单邀请码上限);503 `ERR_MAIL_UNAVAILABLE`(全局日上限/软降级/验证码登录已关闭);500。
+
+### 1.39 POST `/v1/account/email-code` — 账号自助验证码 [P§3.5]
+
+鉴权:L2(Bearer access token)。
+
+请求:
+
+```json
+{ "purpose": "bind_email", "new_email": "new@example.com" }
+```
+
+- `purpose` 必填,取值:
+  - `change_password`:给当前绑定邮箱发改密验证码;
+  - `change_email_old`:给当前绑定邮箱发换绑旧邮箱确认码;
+  - `bind_email`:给 `new_email` 发首次绑定验证码;
+  - `change_email_new`:给 `new_email` 发换绑新邮箱验证码。
+- `change_password` / `change_email_old` **不接受客户端传邮箱**(不得传 `new_email`/`email`,传了 → 400 `ERR_BAD_REQUEST`;服务端取当前账号绑定邮箱,未绑定 → 400 `ERR_BAD_REQUEST`)。
+- `bind_email` / `change_email_new` **必传 `new_email`**(去首尾空白并转小写);缺失/格式非法 → 400;已被其他用户占用 → 409 `ERR_CONFLICT`。`bind_email` 仅适用于当前未绑定邮箱;`change_email_new` 仅适用于当前已绑定邮箱。
+- 对新目标邮箱(`bind_email` / `change_email_new`),在 `provider="smtp"` 且 `mx_check=true` 时执行 DNS MX 预检(无效 → `400 ERR_BAD_REQUEST`);全局日硬顶 → `503 ERR_MAIL_UNAVAILABLE`,单邮箱日限 → `429 ERR_RATE_LIMITED`;发信失败自动释放配额并回滚本次 60s 冷却。
+- 响应 `200`:`{ "status": "sent", "cooldown_secs": 60 }`;验证码 6 位数字、TTL 10 分钟、冷却 60s、最多尝试 5 次;限速同 `KindEmailCode` + `KindEmailCodeIP`;邮件通道不可用/发信失败 → 503 `ERR_MAIL_UNAVAILABLE`。
+
+错误:400;401;409;429;503 `ERR_MAIL_UNAVAILABLE`;500。
+
+### 1.40 POST `/v1/email` — 绑定 / 换绑邮箱 [P§3.5]
+
+鉴权:L2。
+
+请求(首次绑定 / 换绑用当前口令):
+
+```json
+{ "new_email": "new@example.com", "new_email_code": "123456", "password": "…" }
+```
+
+换绑也可用原邮箱验证码替代当前口令:
+
+```json
+{ "new_email": "new@example.com", "new_email_code": "123456", "old_email_code": "654321" }
+```
+
+- `new_email` / `new_email_code` 必填;`new_email` 去首尾空白并转小写;`new_email_code` 为 6 位数字。
+- **首次绑定**(当前账号未绑定邮箱):须 `password`(当前口令)+ `purpose="bind_email"` 的 `new_email_code`;不接受 `old_email_code`(提供 → 400 `ERR_BAD_REQUEST`)。
+- **换绑**(当前账号已绑定邮箱):`password` 与 `old_email_code` **互斥二选一**(都给/都不给 → 400 `ERR_BAD_REQUEST`),其中 `old_email_code` 为原绑定邮箱收到的 `purpose="change_email_old"` 验证码;同时必验 `purpose="change_email_new"` 的 `new_email_code`。
+- `new_email` 已被其他用户占用 → **409 `ERR_CONFLICT`**;当前口令错误或验证码无效/过期/已消费/超尝试次数 → **401 `ERR_NOT_AUTHENTICATED`**。提交复用 `KindLogin` 双键限速(账号 + IP)。
+- 成功后更新 `users.email` 并**作废该用户所有未用验证码**;首次绑定(`status: "bound"`)**不踢**其他设备(`revoked_others: false`),换绑(`status: "changed"`)**除当前设备外全端下线**(吊销其余设备凭证并清 token_hash,实时踢线,`revoked_others: true`)。
+
+响应 `200`:
+
+```json
+{ "user_id": "u1", "email": "new@example.com",
+  "status": "bound", "revoked_others": false }
+```
+
+- `status`:`bound`(首次绑定)| `changed`(换绑)。
+- `revoked_others`:bool(换绑为 `true`,首次绑定为 `false`)。
+
+错误:400(字段/组合非法/未绑定时传 `old_email_code`/新邮箱与当前相同);401(未认证/当前口令错误/验证码无效);409(邮箱已占用);429;500。
+
+### 1.41 GET / PUT / DELETE `/v1/admin/mail` — 邮件服务配置与配额管理 [EXT]
+
+鉴权:Admin(未登录 401,非 admin 403 `ERR_SCOPE_DENIED`)。
+
+优先级:DB 动态配置 > 环境变量 > `config.json` > 默认值。
+
+`GET /v1/admin/mail` 返回 `200` JSON:
+
+```json
+{
+  "source": "db",
+  "enabled": true,
+  "provider": "smtp",
+  "host": "smtp.example.com",
+  "port": 465,
+  "tls_mode": "implicit",
+  "username": "noreply@example.com",
+  "password_set": true,
+  "password_decrypt_error": false,
+  "from": "noreply@example.com",
+  "from_name": "imtree",
+  "timeout_secs": 10,
+  "daily_limit": 200,
+  "daily_soft_ratio_pct": 80,
+  "per_email_daily_limit": 10,
+  "per_invite_send_limit": 5,
+  "mx_check": true,
+  "login_code_enabled": true,
+  "updated_by": "u-admin",
+  "updated_at": 1760000000,
+  "usage": {
+    "day_utc": "2026-12-21",
+    "sent_today": 12,
+    "failed_today": 1,
+    "daily_limit": 200,
+    "remaining_today": 188,
+    "soft_degraded": false
+  }
+}
+```
+
+- 永不回传明文密码;`password_decrypt_error=true` 表示 `settings.key` 丢失或损坏导致无法解密旧密文,需重新保存密码;`usage.remaining_today` 在 `daily_limit=0`(不限)时为 `-1`。
+
+`PUT /v1/admin/mail` 请求体字段:
+
+- `provider`:`"" | "smtp" | "log"`;
+- `host`、`port`(1..65535)、`tls_mode`(`"" | "implicit" | "starttls" | "none"`,`none` 仅允许回环);
+- `username`、`password`(留空则保留当前生效密码)、`clear_password`(bool,与非空 `password` 互斥)、`from`、`from_name`;
+- `timeout_secs`(0=10s,1..60);
+- `daily_limit`(≥0,0=不限)、`daily_soft_ratio_pct`(0..100,0=不软降级)、`per_email_daily_limit`(≥0,0=不限)、`per_invite_send_limit`(≥0,0=不限);
+- `mx_check`(可选 bool,省略沿用当前值)、`login_code_enabled`(可选 bool,省略沿用当前值)。
+
+校验并预构造发送器通过后,SMTP 密码经 `<DataDir>/pki/settings.key` AES-256-GCM 加密写入 `system_settings` 表,**热切换生效无需重启**;落安全审计 `mail_config_update`(detail 严禁含密码);返回同 `GET` 的 `200` JSON。
+
+`DELETE /v1/admin/mail` 删除 DB 动态配置并热切回启动配置(环境变量 > `config.json` > 默认值);落安全审计 `mail_config_update`(`action="reset"`);返回同 `GET` 的 `200` JSON。
+
+错误:400(参数非法/密码与 `clear_password` 冲突);401;403;405;500。
+
+### 1.42 POST `/v1/admin/mail/test` — 发送测试邮件诊断 [EXT]
+
+鉴权:Admin;限速复用 `KindLogin`(10/小时/管理员)。
+
+请求:
+
+```json
+{ "to": "admin@example.com" }
+```
+
+- `to` 可选,缺省取当前管理员绑定邮箱;无可用邮箱 → 400 `ERR_BAD_REQUEST`。
+- 邮件通道未启用 → `503 ERR_MAIL_UNAVAILABLE`。
+- 绕过日配额/冷却(`purpose="admin_test"` 记录 `mail_send_log`),同步发信并落安全审计 `mail_test`。
+
+响应 `200`:
+
+`{ "ok": true, "to": "admin@example.com", "provider": "smtp", "elapsed_ms": 128 }`
+
+或失败诊断:
+
+`{ "ok": false, "to": "admin@example.com", "provider": "smtp", "elapsed_ms": 305, "stage": "auth", "error": "…" }`
+
+- `stage` 取值 `connect|tls|auth|mail_from|rcpt_to|data|quit|config|unknown`;`error` 脱敏不含密码。
+
+错误:400;401;403;405;429;503 `ERR_MAIL_UNAVAILABLE`;500。

@@ -53,14 +53,15 @@
 残余攻击面(防不住,明示):凭证被偷后时效内被用、网关/后端 0day、云主机被入侵、
 七层代理处明文可见、元数据(谁/何时/多大)不防护。
 
-## 7. 数据模型(12 表 + 运行期 2 表:auth 层 l1_codes/issued_tokens,共 14,见 db/schema.sql)
-users(id,name,pass_hash) · devices(id,user_id,token_hash,last_seen,ua) ·
+## 7. 数据模型(15 表 + 运行期 2 表:auth 层 l1_codes/issued_tokens,共 17,见 db/schema.sql)
+users(id,name,email,pass_hash) · email_codes(id,email,user_id,purpose,code_hash,salt,attempts,max_attempts,expires_at,consumed_at,created_at) · devices(id,user_id,token_hash,last_seen,ua) ·
 conversations(id,type[p2p|grp],seq) · conversation_members(conv_id,user_id,role,last_read_seq) ·
 messages(conv_id,seq,sender_id,client_msg_id,body,head) PK(conv_id,seq) ·
 files(id,owner_id,conv_id,size,sha256,path,status) · file_chunks(file_id,idx,size,hash) ·
 nodes(id,name,addr,tunnel_status,pubkey) · shares(id,node_id,name,path,mode[dir|cloud],bind_conv) ·
 services(id,node_id,name,proto[tcp|udp|http],local_addr,bind_conv) ·
-grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,target)
+grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,target) ·
+system_settings(key,value_json,updated_by,updated_at) · mail_send_log(id,day_utc,email,purpose,invite_hash,status,created_at)
 
 判定点 → 消费者:
 - conv 内 seq(事务内递增)→ 补拉空洞检测、未读、回执游标(三路共用一个真相)
@@ -75,13 +76,15 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 | 项 | 默认 |
 |---|---|
 | 账号来源 | 邀请制,管理员发邀请码;**注册只经邀请码**(码 + 用户名 + 口令,2026-10-21 拍板:G-16 移除纯核销模式);管理员直建号是管理手段、bootstrap 只用于首管理员 |
+| 账号登录与邮箱验证(2026-12-19 拍板) | 密码登录支持 `users.name`(唯一且禁 `@`)/ `users.id` / `users.email`(小写规范、部分唯一索引 `ux_users_email`);邮箱+验证码登录走 `POST /v1/auth/email-code` + 帧面 `AUTH(method="email_code")`(只增可选字段,保持协议 v1 兼容);修改密码支持「旧口令」或「绑定邮箱验证码」互斥二选一,成功后除当前设备外全端下线;首次绑定邮箱需「当前口令 + 新邮箱验证码」,修改邮箱支持「当前口令」或「原邮箱验证码」二选一 + 必验「新邮箱验证码」,改绑成功后作废未用验证码并除当前设备外全端下线;邀请注册邮箱选填(填了必验 `purpose="register"` 验证码);不做独立未登录忘记密码入口;SMTP 走标准库 `net/smtp`(支持 465 隐式 TLS / 587 STARTTLS,开发可选 `provider="log"`);软件未发布不考虑存量用户迁移 |
+| 邮件管理配置与防刷日限(2026-12-21 拍板) | 管理面在线配置(`GET/PUT/DELETE /v1/admin/mail` + `POST /v1/admin/mail/test`):SMTP 密码经 `<DataDir>/pki/settings.key`(0600)AES-256-GCM 加密存 `system_settings` 表,热切换 `mail.Sender` 无需重启;优先级 DB 动态配置 > 环境变量 > `config.json` > 默认值(`DELETE /v1/admin/mail` 可恢复启动配置);邮箱域名有效性预检:对新目标邮箱发码(`register`/`bind_email`/`change_email_new`)在 `provider="smtp"` 且 `mx_check=true` 时执行 DNS MX(无 MX 回落 A/AAAA、拒 RFC 7505 Null MX `0 .`)预检,2s 超时 + 内存 TTL 缓存,瞬时 DNS 故障 fail-open,`provider="log"` 自动跳过;四层持久化防刷配额(`mail_send_log` 按 UTC 自然日计数):全局日上限默认 200、软阈值默认 80%(触发后自动暂停未登录 `login` 验证码,保留注册/改密/换绑)、单邮箱日上限默认 10、单未核销邀请码累计发码上限默认 5;发信失败自动释放配额并回滚本次 60s 冷却;管理员可开关「邮箱验证码登录」(`login_code_enabled`,默认 true),关闭时同时拒绝 HTTP `POST /v1/auth/email-code(purpose=login)` 与帧面 `AUTH(method=email_code)`;运维面 `/metrics` 暴露邮件发信计数、日用量占比、配额拦截与 MX 校验指标并接入 `deploy/monitoring/alerts.yml` |
 | 服务互信与分享(2026-10-17 用户拍板) | **互信与否由用户自行控制,系统不做默认**:服务属主可把服务「转发到群/会话」,该会话全体成员即有权使用(入群生效、退群失效、撤销即止,持久至撤销);也可单独授权某人(2h 限时)。系统默认=属主独享,分享是用户动作 |
 | 设备访问控制(2026-10-17 用户拍板) | **仅账号层够用**:设备列表/单设备吊销/改密全端下线;授权绑设备、设备白名单**不做**(grant cnf 机制保留为预留,不接通设备公钥) |
 | 群上限 | 50 人 |
 | 历史消息 | 永久保留;**管理员"删除"= 撤回(墓碑,内容不可读、行与 seq 保留)**,不物理删行——物理删会毁掉补拉空洞检测与审计追溯(Q12) |
 | 消息排序 | 只认 seq,时间戳以服务器为准 |
 | 幂等窗口 | client_msg_id 保留 30 天 |
-| 编辑/撤回 | **已实现**(2026-10-22):编辑=原地 update(仅作者);撤回=原地墓碑(作者 120s 窗口 / 管理员不限时,其余 403);机制沿用协议 v1 冻结语义,无新帧型 |
+| 消息不可编辑/撤回(2026-12-24 更新) | **编辑已移除**(2026-12-24 拍板,发送后消息不可修改;kind=edit 从协议词表删除 → ERR_BAD_FRAME);撤回=原地墓碑(作者 120s 窗口 / 管理员不限时,其余 403);机制沿用协议 v1 冻结语义,无新帧型;DB edited_at/edit_count 列保留历史兼容恒 NULL/0 |
 | typing/在线状态 | 二期顺手做(内存 presence) |
 | 跨局域网取文件 | 流式转发不落盘 |
 | 挂载缓存 | 默认无缓存(纯穿透) |
@@ -91,7 +94,7 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 | 加密 | TLS 1.3,证书由 imtree 自产 CA 签发(免购买/免域名/免权威 CA);自有客户端配对时钉公钥指纹(TOFU+口令带外验证),第三方客户端配对装根 CA;不做 E2EE;静态加密不做 |
 | 根 CA 私钥存放 | 与服务进程同机(自建单机取舍,2026-10-16 文档化):主机被入侵则 PKI 根失守(已在残余攻击面);缓解=私钥文件 0600+低权用户读、叶证书 397 天自动换发泄洪、根 10 年轮换;**不**做 HSM/离线根(超出熟人自建场景成本) |
 | 管理端能力(2026-10-23 设计稿) | 薄治理四原则(薄/留痕/幂等不泄露/防自锁);三条授权轴(系统角色 / 群内角色 / 资源属主)互不越界;v1 = 只读三表 + 停用/恢复/改角色/重置口令/踢线,不做删号、解散群、代发消息、impersonation、全站搜索。详见 `docs/ADMIN-DESIGN.md` |
-| 监听绑定(Q7) | 默认 127.0.0.1:8443 仅回环;部署对外监听须显式配置 listen_addr(2026-10-16 拍板,替代「默认 :8443 全网卡」)。**引擎映射端口同样绑回环,但安卓没有按 App 隔离回环 —— 映射期间同机任何 App 都能连该端口**(2026-10-22 明示;对策=随机端口/用完即关/界面提示) |
+| 监听绑定(Q7) | 默认 127.0.0.1:8443 仅回环;部署对外监听须显式配置 listen_addr(2026-10-16 拍板,替代「默认 :8443 全网卡」)。引擎映射端口默认绑回环;2026-12-12 起 Android 引擎可显式 opt-in 绑 0.0.0.0(界面开关默认关、显示局域网地址并提示风险),桌面/CLI 默认路径不变。**安卓没有按 App 隔离回环 —— 回环映射期间同机任何 App 都能连该端口**(2026-10-22 明示;对策=随机端口/用完即关/界面提示) |
 | 浏览器信任路径 | 主路径=装根 CA 藏进配对动作(注意 Firefox 单独信任库、iOS 手动启用完全信任、证书含 IP SAN/serverAuth);兜底=页面自建应用层加密(WebCrypto,自举边界明示);小客户端/agent 永远 pinning(rclone --ca、curl --cacert 等按客户端配置);"忽略证书警告"仅列最低档应急(只防被动窃听,防不了中间人) |
 | 并发写共享目录 | 后写覆盖(last-writer-wins),不锁——"不自动同步/不承诺一致"的既定代价 |
 | 具体参数 | Q4-Q16 调研拍板值见 docs/PARAMS.md(传输治理/UDP/平台/SQLite/水位备份/消息 schema/文件状态机/同步/审计/邀请/agent/SVC_LIST) |
@@ -100,12 +103,14 @@ grants(id,principal,resource,perm,exp,jti) · audit_log(id,ts,actor,action,targe
 | L1 签发权(2026-10-21 拍板) | 任意登录用户可自助签发,但 `user_id` 只能是本人(admin 可指定他人);引擎必须用独立 device_id 与独立 L2 会话,**不与聊天会话共用 refresh**(共用触发 TV-07 全端吊销) |
 | Web 七层代理 | Web 前端不承载 `/proxy/*`(纯网页用户无转发能力);转发/挂载只存在于装了原生引擎的机器;/proxy 保持 Bearer 头供脚本与原生客户端 |
 | 引擎库化(2026-10-21/22 拍板) | `internal/clid` → `pkg/imtreeclient`(StateStore/运行期映射/结构化事件/daemon 守护模式);**module 路径不改**(2026-10-22 定档:自用,前端 go.work+replace,tag 锁版本;需外地 go get 时再做全局改名)。pkg 在仓库根下可 import `internal/*`,故 frame/auth/pki 不迁移 |
-| 编辑/撤回权限(2026-10-21 拍板,G-14) | 撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计);**编辑仅作者**;机制沿用 PROTOCOL §4.3 墓碑原地更新(二期实现) |
+| 撤回权限(2026-10-21 拍板,G-14;2026-12-24 编辑移除) | 撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计);**消息不可编辑**(发送后仅可撤回,原「编辑仅作者」已废止);机制沿用 PROTOCOL §4.3 墓碑原地更新 |
 | 服务绑群(2026-10-22 拍板,协议 v1.1) | 服务可绑定会话(`SvcEntry.bind_conv`,可选字段,旧节点字节不变);该会话成员即可连接(SVC_LIST/STREAM_OPEN/代理同口径,退群即失效);绑定会话不存在时注册照常成功、绑定丢弃 |
+| 内置资源节点(2026-12-23 默认;2026-12-24 归属修正) | 同机部署在 imtreed `config.json` 增 `node` 节:进程内起 `noded.NodeCore`,自动签发节点客户端证书(CN=node.id),经本机 `node_addr` mTLS + 标准 `SVC_REG` 注册(复用 `internal/noded`/`internal/services`/`internal/sharewebdav`,不直写注册表);**节点身份=证书(AUTH method=node_cert,主体 node:<id>),不建节点账号/口令**;资源属主=真实账号(`node.owner` id/用户名,缺省首个活跃 admin),经 `SVC_REG.owner` 解析落 `services.registered_by`/`shares.owner_id`/`nodes.owner_id`(migration v17);`services`/`shares`/`webdav`(默认仅回环)按节点配置语义;`svc_lan_map` 按服务 opt-in 直传(不配=relay,同机中继仅本机回环一跳);同局域网直传仍须本地服务真的监听 LAN 地址且显式 opt-in;远程局域网主机仍用独立 `imtree-node`+`node.json`(同样用 `owner` 与节点证书,不用节点账号),不做云端在线编辑节点本机路径/证书 |
 | 用户名唯一(2026-10-21 拍板,G-17) | `users.name` 加 UNIQUE;建号/邀请核销重名 → 409 `ERR_CONFLICT`;存量库重名时拒绝启动并点名(改名后重启) |
 | 隧道复用 | yamux v0.1.2 over TLS1.3,显式配置(KeepAlive 15-30s/流窗口分级/流 deadline);bulk 与交互分两条 TCP;Transport 接口首字节协商预留 QUIC(quic-go 二期,需 Go≥1.24,300ms 回退) |
 | 共享目录挂载 | WebDAV 仅 Class 1+Range+ETag(不宣告锁);Windows=小客户端内置挂载为主、WebClient 映射为 fallback(.reg 包);安卓=App 内 SAF DocumentsProvider;imtree 根 CA 配对时装入系统信任根 |
 | HTTP/2 | 仅网页控制面/云盘数据面,不做隧道 mux |
+| 流级缓冲与流控(H-4 裁决,2026-12-10) | 流级缓冲按字节有界(4MiB/流),溢出只关该流,不阻塞会话读循环;真正的流级信用窗口留待协议 v1.1 |
 
 ## 9. 验收标准
 1. 协议一致性测试全过(PROTOCOL.md 测试向量)

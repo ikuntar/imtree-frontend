@@ -328,7 +328,7 @@ Web 前端只做"发口令 / 授权 / 一键打开本地映射",`/proxy/*` 保�
 - **#7 设备 ua(已实现)**:`AUTH.client_caps.device_name`(兼容 `ua`)→ `devices.ua`;引擎默认上报 `imtree-cli <GOOS>/<GOARCH>`。未给则空(不回退 HTTP User-Agent —— 帧面 TCP 没有该头,两条路径口径会不一致)。
 - **#8 心跳下发值(已修)**:`AUTH_OK.heartbeat_interval` 改为下发**真实生效**间隔(默认 15),不再硬编码 25。
 - **#9 sender_id 形态(已成文)**:线协议恒为 principal(`user:<id>`),库内与 HTTP 控制面为裸 id;写入 PROTOCOL §2.3,标注为已知契约而非缺陷。
-- **#10 HTTPS 外部证书 + 热加载(已实现 a/b/c/g 的 a/b/c)**:新包 `internal/tlsx`(`Reloader`,size+mtime 指纹热加载、失败保留旧证书、原子替换);配置 `tls.cert_file`/`tls.key_file` 成对校验;只作用于浏览器 HTTPS 口,帧口/节点口仍自产 CA。RUNBOOK 补 Certbot IP 证书步骤与反代 `X-Forwarded-For` 陷阱。(d) 已核对:仓库内只有帧口/节点口用 `RootCAs` 拨号,没有 `http.Client` 直连 HTTPS 口并 pin 自产 CA 的路径。(f) 静态托管与 (g) `GET /v1/ca` 未做。
+- **#10 HTTPS 外部证书 + 热加载(已实现 a/b/c/g 的 a/b/c)**:新包 `internal/tlsx`(`Reloader`,size+mtime 指纹热加载、失败保留旧证书、原子替换);配置 `tls.cert_file`/`tls.key_file` 成对校验;只作用于浏览器 HTTPS 口,帧口/节点口仍自产 CA。RUNBOOK 补 Certbot IP 证书步骤与反代 `X-Forwarded-For` 陷阱。(d) 已核对:仓库内只有帧口/节点口用 `RootCAs` 拨号,没有 `http.Client` 直连 HTTPS 口并 pin 自产 CA 的路径。(f) 静态托管与 (g) `GET /v1/ca` 未做。**2026-11-02 复核:前端仍未定型** —— `DESIGN-FRONTEND.md` §79 的默认路线是"Web 独立部署 + 后端开 CORS"(已实现),同源 `web_root` 只是 `PLAN-FRONTEND.md` D2 里的备选,由连通性 spike S1 决定;S1 尚无结论,故本项继续挂着,不抢先实现。注意:**同源≠同机** —— 静态文件在 443、API 在 8443 仍是跨源;真同源必须由 imtreed 单端口同时发静态与 `/v1`。
 - **#11 HTTP 续期(已实现)**:`POST /v1/token/refresh`(refresh 换新对),**只轮换凭证、不登记设备**,因此不会触发同 device_id 顶号踢掉在线 WS 连接;旧 refresh 重放按 TV-07 吊销全部会话。单测钉住「续期后该设备 superseded 计数为 0」。
 
 ## 执行顺序与验收(本批)

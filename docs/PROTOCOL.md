@@ -50,7 +50,7 @@ offset  size  field     说明
 - 载荷二分(按帧类型定;勘误 2026-10-16,消除码段自相矛盾):
   - **JSON 帧**(0x01-0x3F,以及 0x90/0x91 SVC_* 与 0xF0/0xF1):载荷 = UTF-8 JSON object,无 BOM,不允许 NaN/Infinity;字段表见各类型小节。字段名 snake_case。
   - **二进制帧**(仅 0x80 DATA;0x81-0x8F 预留二进制):载荷 = 裸字节流,网关只转发、不解析(哑管道)。
-- 时间戳一律:JSON 层用 RFC 3339 UTC 字符串;`seq` 类一律 u64。**例外(拍板 2026-10-16):`msg_ts`/`edited_at` 等数值型时间字段统一为 u64 UTC epoch 毫秒**(int,非字符串),与服务端实现一致。ID 类:conv_id/file_id/service_id/stream_id 为字符串(UUID 或雪花,≤64 字符),rid 是唯一例外(帧头内 u32)。
+- 时间戳一律:JSON 层用 RFC 3339 UTC 字符串;`seq` 类一律 u64。**例外(拍板 2026-10-16):`msg_ts`/`updated_at` 等数值型时间字段统一为 u64 UTC epoch 毫秒**(int,非字符串),与服务端实现一致。ID 类:conv_id/file_id/service_id/stream_id 为字符串(UUID 或雪花,≤64 字符),rid 是唯一例外(帧头内 u32)。
 
 ### 2.2 帧类型枚举
 
@@ -88,19 +88,26 @@ offset  size  field     说明
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | proto_version* | int | 主版本,=1 |
-| method* | string | `password` \| `access_token` \| `l1_token` \| `agent_token` \| `node_cert` |
-| username | string | method=password 时必填 |
+| method* | string | `password` \| `email_code` \| `access_token` \| `l1_token` \| `agent_token` \| `node_cert` |
+| identifier | string | 可选;`method=password` 时优先于 `username`,兼容用户名 / `user_id` / 邮箱(含 `@` 按邮箱小写查,否则先查 `users.name` 未命中再查 `users.id`) |
+| username | string | 旧字段,`method=password` 时与 `identifier` 二选一(兼容保留;`identifier` 优先) |
 | password | string | 仅 password:走 TLS 信道,服务端校验后换 L2 |
+| email | string | `method=email_code` 时必填;登录邮箱(服务端小写规范化) |
+| code | string | `method=email_code` 时必填;6 位数字邮箱验证码 |
 | token | string | access/L1/agent 凭证(JWT EdDSA 或 PASETO v4.public,§3) |
-| device_id* | string | 设备标识;L1/agent 首用绑定时写入 |
+| device_id* | string | 设备标识(≤64 字符,禁止空白/控制字符);L1/agent 首用绑定时写入;**`method=node_cert` 固定为 `node:<证书CN>`** |
 | proof | object | 首用绑定:临时公钥+签名自证(DPoP 式,§3.2) |
 | client_caps | object | 可选能力声明(v1 保留空对象) |
+
+> `email_code` 登录与 `identifier` / `email` / `code` 字段均为**只增**扩展(2026-12-19):不改既有字段语义与必填性,缺省时既有 method 行为逐字节不变,保持协议 v1 兼容。
+>
+> `node_cert` 节点鉴权(2026-12-24 落地,只增扩展):**仅节点口(:8445)mTLS 客户端证书校验通过的连接可用**,AUTH 只需 `proto_version` + `method="node_cert"` + `device_id="node:<证书CN>"`,禁用户/口令字段;服务端不调用口令鉴权面,会话主体=`node:<CN>`。无 mTLS 客户端证书 → `ERR_NOT_AUTHENTICATED`;`device_id` 与 `node:<CN>` 不符 → `ERR_SCOPE_DENIED`。节点注册的资源属主见 §6.1 `SVC_REG.owner`。
 
 **AUTH_OK**(S→C):
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | session_id* | string | 会话标识,后续帧日志/审计关联用 |
-| user_id* | string | 用户/agent 主体(`user:<id>`/`agent:<id>`) |
+| user_id* | string | 主体:`user:<id>` / `agent:<id>` / `node:<id>`(节点证书会话) |
 | access_token | string | method=password 时下发(2h,§3.1)。**续期走 HTTP `POST /v1/token/refresh`**(API §1.21):既不要在已鉴权连接上重发 AUTH(回 `ERR_PROTOCOL_STATE`),也不要新开连接(同 device_id 会顶号) |
 | refresh_token | string | 同上(7d 滑动,§3.1) |
 | expires_at* | string | 本会话凭证到期时刻 |
@@ -115,17 +122,15 @@ offset  size  field     说明
 |---|---|---|
 | conv_id* | string | 会话 |
 | client_msg_id* | string | UUID;幂等键(§4.2) |
-| kind* | string | text\|image\|file\|audio\|video\|edit\|revoke(§4.3) |
+| kind* | string | text\|image\|file\|audio\|video\|revoke(§4.3;消息不可编辑,`edit` 已移除) |
 | body | string | ≤4000 rune,超长拒收不拆分 |
-| head | object | 预留键:attachments(≤8 项)、reply、mentions;edit 时 edited_at/edit_count |
+| head | object | 预留键:attachments(≤8 项)、reply、mentions |
 | ts_client | int | 客户端时间,仅参考,排序以服务端 seq 为准 |
-| seq | u64 | 仅 S→C 投递时携带;客户端发送时必须省略——**唯一例外:`kind=edit` 时必须带目标 `seq`** |
+| seq | u64 | 仅 S→C 投递时携带;客户端发送时必须省略 |
 | sender_id | string | 仅 S→C 投递时携带。**形态=principal(`user:<id>`)**,见下方统一口径 |
 | msg_ts | int | **仅 S→C**:服务端消息时间(epoch **毫秒**)。实时投递与 PULL_RESP 都带;客户端渲染时间线只能靠它(2026-10-29 补齐) |
 
-**编辑/撤回的状态约束(2026-10-29 白盒红队修复)**:① 墓碑(`kind=revoke`)是**终态**,对它再发 `kind=edit` 一律 `ERR_SCOPE_DENIED`(否则作者可把正文写回,撤回等于没撤);② 编辑帧**不得**携带 `head.attachments` → `ERR_BAD_REQUEST`(附件只能随新消息挂接并过属主/ready 校验);③ `kind=revoke` 目标已撤回时幂等成功。
-
-**`kind=edit` 例外(勘误 G-10)**:编辑帧的 `seq` 指向**被编辑的那条消息**(原地 update,不产生新 seq);此形态下 `seq` 与 `client_msg_id` 互斥——必须给 `seq`,`client_msg_id` 可省。编辑帧的 `body` 是**替换文本**(整体覆盖,不是 diff),`head` 承载 replace 位;仅**原作者**可改(他人 → `ERR_SCOPE_DENIED`),可编辑时限(如 24h)为**二期定义**,v1 不限制。
+**撤回状态约束(2026-10-29 白盒红队修复;2026-12-24 编辑移除)**:① 墓碑(`kind=revoke`)是**终态**,不可再修改;② `kind=revoke` 目标已撤回时幂等成功;③ **消息编辑已移除(2026-12-24 拍板)**:发送后的消息不可修改(正文/附件/head 均不可改),唯一原地变更是撤回;`kind=edit` 不在词表内,旧编辑帧按未知 kind 回 `ERR_BAD_FRAME` 并断连。
 
 **`sender_id` 形态统一口径(第三批 #9,2026-10-23 成文)**:线协议一律用 principal —— **MSG 投递与 PULL_RESP 里的 `sender_id` 是 `user:<id>`**;数据库内部(`messages.sender_id`)、`POST /v1/convs` 的 `members`、`GET /v1/users?ids=` 与 `GET /v1/convs` 的成员数组是**裸 id**(`u-alice`,不带前缀)。客户端在两者之间做一次归一(前端已实现 `bareUserId()`)。之所以不在 v1 统一:principal 前缀是鉴权主体的通用形态(`sub`),改线协议要动全部帧与旧客户端;裸 id 是存储主键。此差异属**已知契约**,不是缺陷。
 
@@ -154,7 +159,7 @@ offset  size  field     说明
 
 **ACK**(S→C):`{rid_ref*: int, ok*: bool, detail: object(可空)}`——通用确认,PULL/NOTE/STREAM_OPEN/CLOSE/SVC_REG 均以此应答;失败一律转 ERR。
 
-**SVC_REG**(node→S):`{node_id*: string, services*: [服务条目,字段同 SVC_LIST 的 services 项(§6.3),不含 node.online 实时位]}`。应答 ACK;注册冲突回 ERR_SVC_CONFLICT。
+**SVC_REG**(node→S):`{node_id*: string, owner?: string, services*: [服务条目,字段同 SVC_LIST 的 services 项(§6.3),不含 node.online 实时位], shares?: [共享目录声明(只增字段)]}`。应答 ACK;注册冲突回 ERR_SVC_CONFLICT;属主解析失败回 ERR_SCOPE_DENIED(见 §6.1)。
 
 **SVC_LIST**(S→C,可由 PULL 型控制帧或 HTTP 拉取;信封冻结):`{svc_schema*: int(=1), services*: [...]}`——完整字段见 §6.3。
 
@@ -172,6 +177,8 @@ offset  size  field     说明
 
 ### 3.1 L2 长会话凭证(人用)
 - 登录:`AUTH(method=password)` → 校验 users.pass_hash → `AUTH_OK` 下发 **access 2h + refresh 7d 滑动续期**(每次使用续期,累计 30 天强制重登)。
+- **密码登录标识路由(2026-12-19)**:取 `identifier`(缺省回落旧字段 `username`);值含 `@` → 去首尾空白并转小写后查 `users.email`(小写规范,部分唯一索引 `ux_users_email`);不含 `@` → 先查 `users.name`,未命中再查 `users.id`。`users.name` 唯一且禁止 `@`,并禁止 32 位十六进制(大小写均拒,保留给用户 ID),避免与邮箱/用户 ID 混淆。
+- **邮箱验证码登录(2026-12-19)**:`AUTH(method=email_code, email=..., code=..., device_id=...)`。服务端小写规范化 `email`,校验 `email_codes` 中 `purpose="login"` 的未过期、未消费、未超 `max_attempts` 记录;6 位数字 `code` 错误计入 attempts,失败/过期/已消费统一回 `ERR_NOT_AUTHENTICATED`(不泄露账号是否存在);成功后 `consumed_at` **一次性消费**(单事务防并发双花),复用本节 L2 签发(access 2h + refresh 7d)与 §3.4 设备登记(devices + 同 device_id 顶号语义)。
 - 续期:`AUTH(method=access_token, token=refresh_token)`;refresh **轮换即旧失效**——每个 refresh 只能用一次,换新后旧值作废。
 - **重用检测(泄露信号)**:服务端检测到已作废的旧 refresh 被再次提交 → 吊销该用户**全部会话**(access/refresh 全失效 + jti 进黑名单 + devices.token_hash 删除),回 `ERR_TOKEN_REVOKED`,客户端必须引导重新登录,禁止自动重试。
 - 改密/登出/管理员吊销:同路径失效(jti 黑名单 + token_hash 删除)。
@@ -184,10 +191,10 @@ offset  size  field     说明
 - L1 过期后握手必须拒(`ERR_TOKEN_EXPIRED`);AUTH 前的任何帧一律拒(`ERR_NOT_AUTHENTICATED`)。
 
 ### 3.3 节点证书与 PKI
-- 节点接入:`AUTH(method=node_cert)`——出站长连接,持云端签发的节点证书;握手校验证书链+pinning;通过后节点隧道(yamux)建立,心跳保活,断线自动重连。
+- 节点接入:`AUTH(method=node_cert, device_id="node:<证书CN>")`——出站长连接,持云端签发的节点证书;节点口(:8445)握手 `RequireAndVerifyClientCert` 校验证书链(客户端 pin 根 SPKI);通过后节点隧道(yamux)建立,心跳保活,断线自动重连。节点会话主体=`node:<node_id>`,**不建立/不依赖节点用户账号或口令**;`SVC_REG.owner` 另行声明资源属主真实账号(§6.1)。
 - 根 CA:Ed25519、10 年、离线保存;**客户端 pin 根 CA 的 SPKI SHA-256(非叶证书)**,叶证书自由轮换。
 - 叶证书(服务器/节点):Ed25519、397 天,到期前 30 天自动换发;节点吊销=主动不续签(不做 CRL 分发)。
-- 假节点注册为明示攻击面:节点注册必证书+必审计(审计分级见 PARAMS Q9)。
+- 假节点注册为明示攻击面:节点注册必证书+必审计(审计分级见 PARAMS Q9);`node:` 主体与 `user:`/`agent:` 分离,资源归属由真实账号 `owner` 决定。
 
 ### 3.4 会话生命周期
 - 一连接一会话:AUTH 成功后连接进入 authenticated 态;会话断线重连必须重新 AUTH(凭证有效则免密)。
@@ -199,8 +206,12 @@ offset  size  field     说明
 
 - `GET /v1/devices`:Bearer L2(用户自助,非 admin)→ 列本人 devices(id/last_seen/ua)。
 - `DELETE /v1/devices/<id>`:吊销该设备(issued_tokens 置 revoked=jti 黑名单+清 token_hash);**拒绝吊销当前会话设备**(回 400)。
-- `POST /v1/password`:{old_password,new_password}→ 验旧改新;**改密即除当前设备外全端下线**(拍板)。
-- `POST /v1/invites/redeem`:{invite_code,username,password?}→ 无需登录(邀请码即凭证);核销失败(不存在/过期/用完/已用)统一 400,最小信息泄露。
+- `GET /v1/auth/capabilities`:无需登录 → 返回 `{email_code_enabled,email_login_enabled}`(bool)。`email_code_enabled`=已配置可用邮件通道(`mail.provider` 非空);`email_login_enabled`=`email_code_enabled && login_code_enabled`,为 false 时前端隐藏/置灰邮箱验证码登录入口并改用密码登录;`email_code_enabled=false` 时隐藏/置灰邮箱验证码入口,不发起验证码请求(否则回 503 `ERR_MAIL_UNAVAILABLE`)。
+- `POST /v1/auth/email-code`:无需登录 → 发送 6 位邮箱验证码。body `{email,purpose,invite_code?}`;`email` 必填(去首尾空白转小写),`purpose` **必填**且仅 `"login"`|`"register"`(缺失/非法→400);`register` **必带 `invite_code`**(缺失/空/无效→400),邮箱已被占用→409 `ERR_CONFLICT`。`login` 防枚举统一回 `200 {status:"sent",cooldown_secs:60}`(邮箱未注册/未绑定/停用及同邮箱冷却期同样 200 静默不重发);验证码 TTL 10m、冷却 60s、错误上限 5 次;邮件通道未配置/发信失败/登录验证码已关闭/达全局日硬顶或软阈值→503 `ERR_MAIL_UNAVAILABLE`;单邮箱日限、单邀请码上限或限速→429 `ERR_RATE_LIMITED`(限速见 PARAMS:`KindEmailCode` 5/小时/邮箱 + 60s 冷却、`KindEmailCodeIP` 15/小时/IP;错误口径同 docs/API.md §1.38)。
+- `POST /v1/account/email-code`:需 Bearer L2 → 给当前用户发自助验证码。body `{purpose,new_email?}`;`purpose` ∈ `change_password`|`change_email_old`|`bind_email`|`change_email_new`。`change_password`/`change_email_old` **不接受客户端传邮箱**(服务端取当前绑定邮箱,未绑定→400);`bind_email`/`change_email_new` 必传 `new_email`(小写规范化,已被占用→409 `ERR_CONFLICT`)。响应 `200 {status:"sent",cooldown_secs:60}`。
+- `POST /v1/password`:Bearer L2;`{old_password,new_password}` 或 `{email_code,new_password}` **互斥二选一**(`email_code` 为当前绑定邮箱 `purpose="change_password"` 验证码)→ 验旧口令/验码后改新;`email_code` 路径未绑定邮箱→400 `ERR_BAD_REQUEST`,验证码无效/过期/已消费/超尝试次数或当前口令错误→401 `ERR_NOT_AUTHENTICATED`;**成功后除当前设备外全端下线**(拍板)。
+- `POST /v1/email`:Bearer L2;首次绑定 `{new_email,new_email_code,password}`(当前口令 + `purpose="bind_email"` 新邮箱验证码,提供 `old_email_code`→400);换绑 `{new_email,new_email_code,password? | old_email_code?}`(当前口令或原邮箱 `purpose="change_email_old"` 验证码互斥二选一 + 必验 `purpose="change_email_new"` 新邮箱验证码);成功后更新 `users.email` 并作废该用户未用验证码;首次绑定(`status:"bound"`)**不踢**其他设备(`revoked_others:false`),换绑(`status:"changed"`)**除当前设备外全端下线**(吊销其余设备凭证并清 token_hash);响应 `{user_id,email,status:"bound"|"changed",revoked_others:bool}`。重邮箱 → 409 `ERR_CONFLICT`;当前口令错误或验证码无效/过期/已消费/超尝试次数 → 401 `ERR_NOT_AUTHENTICATED`。
+- `POST /v1/invites/redeem`:{invite_code,username,password,email?,email_code?}→ 无需登录(邀请码即凭证);`username` 禁 `@` 且禁 32 位十六进制(大小写均拒,保留给用户 ID;违规→400);`email` 与 `email_code` 选填但须成对提交(只给其一→400),填了必验 `purpose="register"` 验证码;核销失败(不存在/过期/用完/已用)统一 400,最小信息泄露;重邮箱 → 409 `ERR_CONFLICT`。
 - agent 登录:AUTH method=`agent`(agent_token 承载于 AuthPayload.token);签发/校验=Q11 词表 scope,禁 admin:*;principal `agent:<id>`。
 - grants 共享授权(拍板1「非属主需显式授权」的写路径,2026-10-17 增):`POST /v1/grants` {resource:"svc:<id>",principal,perm:"svc:connect",exp_seconds≤7200} **仅资源属主**(服务注册表 Entry.Owner 校验);`GET /v1/grants` 列本人持有;`DELETE /v1/grants/<id>` 仅签发者(SQL 条件下沉);STREAM_OPEN 判定=属主 OR grants 命中(未撤销未过期);授权拒绝与服务不存在同码(ERR_SVC_NOT_FOUND,不泄露存在性)。
 - **服务分享到会话(2026-10-17 用户拍板:互信由用户控制)**:principal 支持 `conv:<conv_id>` 形态=该会话全体成员可用,成员资格使用时动态判定(入群生效/退群失效),授权持久直到撤销(默认 10 年,不套个人授权 2h 上限);签发者须为资源属主且是该会话成员。产品入口=客户端「把服务转发到群」动作。
@@ -219,9 +230,9 @@ offset  size  field     说明
 - 重复发送同 client_msg_id:服务端**不新增行**,返回原 MSG_ACK(同 seq,status=duplicate);窗口外的重复按新消息处理(v1 接受窗口边界,客户端 outbox 必须在窗口内补发完毕)。
 - 发送失败(网络断开/无 MSG_ACK):客户端 outbox 原样重发同一 client_msg_id——这是唯一合法重试路径。
 
-### 4.3 编辑与撤回(单真相系统,原地更新)
-- **授权与时限(2026-10-21 拍板,G-14)**:撤回 = **作者本人**或**管理员**;作者撤回窗口 **120 秒**(以服务端收到撤回帧的时刻为准,超窗拒绝);管理员撤他人消息**不受时间窗限制**(治理动作,需落审计)。**编辑仅作者本人**,管理员不可编辑他人消息(只可撤回)。
-- **编辑 = 原地 update** 同行 + head.edited_at/edit_count 递增(kind=edit 帧携带 conv_id+seq+新 body/head;不改 client_msg_id、不产生新 seq)。不用 Matrix 追加式。
+### 4.3 撤回(消息不可编辑;单真相系统,原地墓碑)
+- **消息不可编辑(2026-12-24 拍板)**:发送后的消息正文/附件/head 不可修改,只能撤回;`kind=edit` 已从 MSG kind 词表移除(未知 kind → `ERR_BAD_FRAME`)。数据库 `messages.edited_at`/`edit_count` 列与 `kind CHECK` 中的 `'edit'` 仅为历史兼容保留(新行恒 NULL/0)。
+- **授权与时限(2026-10-21 拍板,G-14)**:撤回 = **作者本人**或**管理员**;作者撤回窗口 **120 秒**(以服务端收到撤回帧的时刻为准,超窗拒绝);管理员撤他人消息**不受时间窗限制**(治理动作,需落审计)。
 - **撤回 = 原地 kind=revoke + 清空 body/attachments + 墓碑行**;**保留 seq,禁止物理删行**——否则补拉空洞检测/游标全崩(Q12 裁决)。撤回触发帧:v1 冻结为 `MSG(kind=revoke, client_msg_id=新 UUID, head.reply=原 seq)`,服务端据此把原行改写为墓碑并回 MSG_ACK;墓碑本身**不占新 seq**(改写原行),故撤回不产生序号消耗。
 - 墓碑在 PULL 结果中以 `{"kind":"revoke","seq":N,"tombstone":true}` 出现——客户端游标正常推进过它,不计为空洞;本地全文索引剔除墓碑(PARAMS Q16)。
 - head 键预留:attachments(`[{file_id,kind,name,mime,size,w?,h?,dur?,thumb_*?}]` ≤8 项)、reply、mentions;整条消息落库 ≤64KB,body ≤4000 rune,超限拒收(`ERR_MSG_TOO_LARGE`,不拆分)。
@@ -278,6 +289,10 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
 
 > **v1.1 可选字段 `bind_conv`(只增,向后兼容)**:`SVC_REG.services[]` 条目可带 `bind_conv`(会话 id),把该服务的 ACL 绑到一个会话。空/缺省 = 不绑会话,行为与 v1 **完全一致**;非空且调用者是该会话成员 → 允许连接,这是与「属主」「有效 `svc:connect` 授权」并列的**第三条放行规则**(G-5 的 `conv_share` 来源)。服务端落库前用**会话表**校验该 id 存在:不存在则忽略该绑定并记日志,**不因此拒绝注册**(注册可用性优先);成员资格**每次连接时动态判定**,退群立即失效(存量连接不断,§6.2 ACL 变更语义)。`svc_schema` 不变(=1),旧节点不发该字段、旧客户端忽略未知字段即可。节点侧配置:`node_service_binds`(`{"node:webdav":"c-xxxx"}`),或环境变量 `IMTREE_SVC_BINDS` 的同形 JSON。
 
+> **v1.1 可选字段 `owner`(只增,2026-12-24):资源跟随真实账号,不跟随节点账号**。`SVC_REG.owner`=资源属主真实账号(user id 或用户名,也接受 `user:<id>`);服务端解析为**存活的非停用用户**后,把 `services.registered_by` / `shares.owner_id` / `nodes.owner_id` 以及内存注册表 `Entry.Owner` 全部落该属主(`user:<uid>`)。`node_cert` 会话节点**必填**(缺失/不存在/停用→`ERR_SCOPE_DENIED`);旧 `password` 节点会话可省略并回退会话用户为属主(兼容历史节点)。`owner` 仅决定资源归属,不改变节点证书身份校验(`CN` 仍须等于 `node_id`)。**边界**:节点证书证明“哪台机器在注册”,`owner` 是节点声明而非云端绑定(不覆盖他人既有资源:服务 id 属主冲突仍由持久化归属校验拦下);故节点证书签发须由管理员控制,泄露/滥发节点证书=可声明任一活跃账号归属新资源。
+>
+> **`SVC_REG.shares`(只增)**:节点声明的共享目录元数据 `[{name, path?, bind_conv?}]`,落 `shares` 行并归上述 `owner`。`svc_schema` 不变(=1)。
+
 ### 6.2 流路径
 1. 客户端 `STREAM_OPEN(stream_id, service_id)` → 网关验 grant/scope(`svc:connect`)+会话 ACL;
 2. 通过 → 回 `ACK(rid_ref)`;网关经该节点的 yamux 隧道开出数据流,把 stream_id 绑定到该隧道流;
@@ -323,8 +338,8 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
 | ERR_TOKEN_REVOKED | 401 | jti 黑名单命中,或**旧 refresh 重用**(§3.1 泄露信号) | 清除本地凭证,强制引导重新登录;**禁止任何自动重试** |
 | ERR_DEVICE_MISMATCH | 403 | 绑定凭证在第二台设备提交(cnf 公钥不符) | 提示"凭证已绑定其他设备",回网页重签;**禁止重试** |
 | ERR_SCOPE_DENIED | 403 | 请求动作不在 scope 白名单/词表未知 | 提示权限不足;不重试 |
-| ERR_BAD_REQUEST | 400 | 编辑帧携带 attachments;GRP_ADD 成员不存在/id 非法 | 修正请求;不重试 |
-| ERR_CONV_FROZEN | 403 | 会话被管理员冻结(只读);新消息/群成员变更/**改名**(HTTP 同名端点)被拒 | 提示「已冻结」;编辑与撤回仍允许 |
+| ERR_BAD_REQUEST | 400 | 群管理/业务参数或前置条件不合法(GRP_ADD 成员不存在/id 非法等) | 修正请求;不重试 |
+| ERR_CONV_FROZEN | 403 | 会话被管理员冻结(只读);新消息/群成员变更/**改名**(HTTP 同名端点)被拒 | 提示「已冻结」;**撤回仍允许**(消息不可编辑) |
 | ERR_ACCOUNT_DISABLED | 403 | 账号被管理员停用(登录/续期拒;在线连接被踢时也用它) | 提示「账号已停用」;**不重连、不重试**(凭证已吊销) |
 | ERR_SESSION_SUPERSEDED | 409 | 同 device_id 顶号 | 关闭旧会话;新会话接管,不自动回抢 |
 | **ERR_PROTOCOL_STATE** | 409 | 状态机冲突(如已认证连接重复 AUTH) | 状态错误,不可重试;调用方纠正协议用法(与 ERR_INTERNAL 区分,勘误 2026-10-16 拆码) |
@@ -334,7 +349,7 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
 | ERR_MSG_TOO_LARGE | 413 | body>4000 rune 或整条>64KB | 提示截断或改走文件;**禁止拆分发送**(Q12:超长拒收不拆分) |
 | ERR_CONV_NOT_FOUND | 404 | conv_id 不存在或已删除 | 刷新会话列表 |
 | ERR_NOT_MEMBER | 403 | 非会话成员操作 | 刷新会话列表 |
-| **ERR_MSG_NOT_FOUND** | 404 | 编辑/撤回目标 seq 不存在(§4.3) | 刷新消息;不重试 |
+| **ERR_MSG_NOT_FOUND** | 404 | 撤回目标 seq 不存在(§4.3;消息不可编辑,旧编辑帧回 ERR_BAD_FRAME) | 刷新消息;不重试 |
 | **ERR_STREAM_TIMEOUT** | 408 | 流/会话心跳失联(§2.3),随 CLOSE 下发 | 重连补拉;流级重开 |
 | **ERR_BAD_REQUEST** | 400 | HTTP 数据面请求体/参数非法(未列码通则的 HTTP 形态) | 修请求;不重试 |
 | ERR_SEQ_GAP | 500 | 补拉两次仍有 seq 空洞(服务端状态异常) | 保留游标不跳过,上报;可整会话重同步 |

@@ -1,6 +1,6 @@
 # imtree 客户端顶层设计
 
-状态:v2(2026-10-22)· 契约快照取自后端 `74ebd82`(见 `交付说明.md`);G/E 系列诉求已全部处置,不再逐条追
+状态:v3(2026-12-24)· 契约快照取自后端 `83f7cd0`(见 `交付说明.md`);G/E 系列诉求已全部处置,不再逐条追
 契约来源:`docs/`(后端文档包,只读快照,**不在此处改**)。本文只写前端自己的决定(结构/不变量/假设)。
 开发路线与验收:`PLAN-FRONTEND.md`(M0–M8);任务勾选:`TASKS.md`;给后端的请求:`BACKEND-REQUESTS-batch3.md`;
 界面规范(风格/布局/状态/文案口径):`UI-SPEC.md`。
@@ -63,9 +63,9 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 5. **seq 单真相**:排序只比 seq;`(conv_id, seq)` 为键;空洞按 §4.4 处理(二次 PULL 仍缺报 `ERR_SEQ_GAP`、游标不前进);墓碑游标越过、不入搜索。
 6. **outbox 要有"失败待人工"态**:`ERR_FILE_RECYCLED`/`ERR_TOKEN_REVOKED`/`ERR_MSG_TOO_LARGE` 禁止自动重试;重试策略按 ERRORS.md 表驱动(从夹具生成,不手写 switch)。
 7. **两层 retryable**:帧层看 ERR.retryable/after_ms;HTTP 看 `error.retryable` + `Retry-After`;不得因 5xx 自动重试;`ERR_QUOTA_EXCEEDED` 帧层=群满、/files=个人配额。
-8. **时间戳**:`msg_ts`/`edited_at` 是 epoch **毫秒**;`/v1/devices.last_seen`、grants `exp` 是**秒**;L1 `expires_at` 是 RFC3339(G-19)。边界层统一归一为 ms number。
+8. **时间戳**:`msg_ts`/`updated_at` 是 epoch **毫秒**;`/v1/devices.last_seen`、grants `exp`、`/v1/admin/mail.updated_at` 是**秒**;L1 `expires_at` 是 RFC3339(G-19)。边界层统一归一为 ms number。消息不可编辑(2026-12-24),`edited_at` 仅历史兼容。
 9. **PING 必须回 PONG**(回填 nonce);`heartbeat_interval` 取 AUTH_OK 值。收不到 ERR 的连接关闭也按协议错误处理(ERRORS §6①)。
-10. **客户端发 MSG 必须省略 seq**,唯一例外 `kind=edit`(=目标 seq;代码如此,文档漏写,G-10)。
+10. **客户端发 MSG 必须省略 seq**(消息不可编辑,没有例外;`kind=edit` 已于 2026-12-24 从协议移除,旧帧回 `ERR_BAD_FRAME` 并断连)。
 11. **纯核销邀请有 FK 隐患**:注册始终带 username/password(API §5-11)。
 12. **证书(2026-10-22 修订)**:两套信任并存。**浏览器路径**=ECS 公网 IP 的 Let's Encrypt IP 证书(shortlived,约 6 天自动续期,零操作,不买域名,PLAN D2),后端 HTTPS 口加载外部证书。**原生路径**=自签 CA:原生端 pin 根 CA 的 SPKI SHA-256(TOFU+口令带外验证),帧口 8444 与节点口 8445(mTLS)继续用自带 CA。浏览器路径走不通时退回自签 CA + "安装根 CA"引导(Firefox 独立库、iOS 手动启用),桌面壳可经 `Platform.TrustRootCA` 一键安装。
 13. ~~口令(L1)只有管理员能签~~ **已解决**(G-20):任意登录用户可自助签发,但只能给本人。
@@ -102,8 +102,8 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
     状态保持在线、无 `ERR_SESSION_SUPERSEDED`。
   - S3 早期结论(顶号窗口先到 ACK 再断)仍成立,但现在只在"冷启动 AUTH 用 refresh"这一条路径上出现。
 
-- **变更同步(`rev` + `/changes`,2026-10-29)**:PULL 只按 seq 补新消息,而编辑/撤回是**原地改写旧 seq**,
-  离线期间发生的改动单纯 PULL 永远看不到(旧实现只能"重连后重拉最近 50 条"猜)。
+- **变更同步(`rev` + `/changes`,2026-10-29;2026-12-24 编辑移除后只同步撤回)**:PULL 只按 seq 补新消息,而撤回是**原地改写旧 seq**,
+  离线期间发生的撤回单纯 PULL 永远看不到(旧实现只能"重连后重拉最近 50 条"猜)。
   现在:`GET /v1/convs` 的 `rev` 当会话级游标,本地 `ConvState.revCursor` 记录"已应用到哪一代";
   上线/刷列表后 `rev > revCursor` 才请求 `GET /v1/convs/{id}/changes?since_rev=`,按 seq 覆盖(幂等),
   游标置为响应 `rev`,`has_more` 时继续。首次见到某会话即对齐游标,不做历史回填。
@@ -130,13 +130,13 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 发送队列(断网不丢、同 client_msg_id 补发)/ 补拉与空洞检测 / 自动重连退避 / 错误码表驱动重试。
 传输已两种:`NodeTcpTransport`(帧口 8444,自签 CA pin)与 `WebSocketTransport`(浏览器 + Node,
 后端 `/ws`,首条二进制消息为 0x49、此后一条消息一帧);同一套集成断言在两种传输下都跑。
-另含:发送队列、自动重连退避、续期串行(先落盘后用)、群管理、编辑/撤回、本地快照存储(Node 原子写)。
-**门面 `ChatService`**(界面唯一入口):登录/会话列表/打开会话/发送/已读/编辑/撤回/建会话/群管理/找人,
+另含:发送队列、自动重连退避、续期串行(先落盘后用)、群管理、撤回、本地快照存储(Node 原子写)。
+**门面 `ChatService`**(界面唯一入口):登录/会话列表/打开会话/发送/已读/撤回/建会话/群管理/找人,
 外加持久化装配(写穿存储 + 凭证库 + 队列恢复)与续期调度(提前 5 分钟主动重连 + refresh 轮换)。
-单测 58 项 + 真链集成 26 项(TCP/WS 各一遍,含门面 7 项)全过;编辑项已随后端修复转为强断言。
+单测 58 项 + 真链集成 26 项(TCP/WS 各一遍,含门面 7 项)全过。
 本地存储:`PersistentStore`(内存热缓存同步读 + **按脏键写穿**到键值后端 `IdbKv`/`MemoryKv`),
 凭证与发送队列同库持久化(`KvCredentials` / `OutboxPersistence`),重启后待发消息按原 `client_msg_id` 续发。
-~~已知不足(2026-10-22):补拉带回的已编辑正文会被丢弃~~ **已修**:同 seq 按 `head.edited_at` 覆盖,墓碑为终态。
+~~已知不足(2026-10-22):补拉带回的已编辑正文会被丢弃~~ **最终口径(2026-12-24)**:消息不可编辑,同 seq 非墓碑重复投递一律忽略;撤回墓碑是终态,之后到达的旧正文不得复活。
 
 ## 10. 云盘与附件(M3 设计,2026-10-29)
 
@@ -384,7 +384,7 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 
 - **只对 `role=admin` 出现**:登录后取一次 `/v1/me`(核心 `myProfile`),决定侧栏/底栏是否多出"管理"。
   不是管理员就完全不渲染入口(不是灰掉 —— 灰掉的入口等于告诉别人"这里有个你没权限的台子")。
-- 手机端底栏第 5 个 tab 会给位置挤压力,所以管理台内部用**顶部标签页**(用户/邀请/会话/审计),
+- 手机端底栏第 5 个 tab 会给位置挤压力,所以管理台内部用**顶部标签页**(用户/邀请/会话/审计/邮件),
   不再往底栏加二级导航。
 
 ### 12.2 用户
@@ -444,6 +444,24 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 | 冻结幂等 | "本来就是冻结状态"(changed=false) |
 | 链断裂 | 红色条目置顶,显示断点 seq 与原因 |
 | 审计为空 | "这个时间窗里没有记录" |
+| 邮件配置读不到 | 「邮件」页显示"还没读到邮件配置"+ 重试,不伪造空配置 |
+| 保存邮件配置失败 | 显示服务端校验文案(端口越界等)或 `ERR_MAIL_UNAVAILABLE` 人话,不静默 |
+| 测试发信失败 | 显示 `stage`(connect/tls/auth/…)与脱敏 `error`,不自动重试 |
+
+### 12.7 邮件配置(管理面热配,2026-12-24)
+
+契约面:`GET/PUT/DELETE /v1/admin/mail`、`POST /v1/admin/mail/test`(API §1.41/§1.42)。
+- 管理台新增「邮件」标签页(追加在审计之后,不改既有标签顺序):
+  - 顶部只读状态:生效来源(db/env/config/default)、通道是否启用、`login_code_enabled`、
+    `password_decrypt_error` / `password_set` 警示、当日用量(UTC 已发/失败/剩余/软降级)、最近更新人。
+  - 表单:provider(`""`/smtp/log)、host、port、tls_mode、username、password(留空=保留当前密码)、
+    clear_password(与输入密码互斥)、from/from_name、超时 0–60、四层配额(0=不限)、
+    mx_check、login_code_enabled;保存即 PUT 并热生效,「恢复启动配置」走 DELETE(两步确认)。
+  - 测试发信:可填收件邮箱(留空用当前管理员绑定邮箱),展示 `ok` 或 `stage`/`error` 诊断。
+- 密码永不回显;客户端只提交非空密码,清空必须显式勾选 `clear_password`。
+- 登录页能力探测:`email_code_enabled` 控制注册/改密/绑邮箱等验证码入口;
+  `email_login_enabled=false` 时隐藏「邮箱验证码」登录 tab 并切回密码登录(旧后端无该字段按 `email_code_enabled` 推断)。
+- 用户名约束:注册与管理员建号都拒绝 `@` 与 **32 位十六进制**(保留给用户 ID,否则登录标识路由混淆)。
 
 ## 7. 阶段与验收
 

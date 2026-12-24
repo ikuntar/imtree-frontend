@@ -241,3 +241,13 @@
 
 > 2026-12-18 整改验证：`npm test`（82/82）、`npm run typecheck`、`npm run web:build`、`apps/desktop` `go test ./...`、`GOOS=windows GOARCH=amd64 go build ./...`、`GOOS=android GOARCH=arm64 go build ./cmd/android-shell`、`apps/android` `./gradlew compileDebugKotlin compileReleaseKotlin`、`git ls-files | grep -E '\.key$'`（空）、`py_compile` 全部通过。
 
+## 后端变更同步（2026-12-24，契约快照 `83f7cd0`）
+
+- [x] 消息编辑移除（后端 `83f7cd0`）：删除 `client.editMessage` / `ChatService.edit` / `state.editMessage` 与 `Conversation.svelte` 编辑入口、编辑框及样式；`store.ts` 同 seq 非墓碑重复投递一律忽略、撤回墓碑为终态；单测与集成改测「不可编辑」与「离线撤回变更同步」；`errors` 码表无新增
+- [x] 登录能力探测补 `email_login_enabled`（后端 `f84836a`/`195cb42`）：为 `false` 时隐藏「邮箱验证码」登录 tab 并切回密码登录；`email_code_enabled` 继续控制注册/改密/绑邮箱的验证码入口
+- [x] 用户名约束（后端 `195cb42`）：注册与管理员建号拒绝 32 位十六进制（保留给用户 ID）；`isReservedUserIdName` 由 core-ts 导出并单测覆盖
+- [x] 管理台「邮件」标签页（后端 `f84836a`）：`GET/PUT/DELETE /v1/admin/mail` 与 `POST /v1/admin/mail/test` 接入 core-ts/http、service、admin store 与 AdminPane；展示生效来源/当日用量/密码状态，保存热生效、恢复启动配置（两步确认）、测试发信诊断（stage/error）；审计动作补 `mail_config_update` / `mail_test`
+- [x] 开发脚本跟随节点证书鉴权（后端 `5031d5c`）：`gateway.py` 节点配置 `user/pass` → `owner`、清理环境键改 `IMTREE_NODE_OWNER`；`e2e-engine.sh` 同步
+- [x] 契约快照同步到后端 `83f7cd0`（`docs/` 共享文档 + `交付说明.md`；保留前端自有的 `WINDOWS-MOUNT.md` §7）；`DESIGN-FRONTEND.md` 补 §12.7 与编辑移除口径
+- [x] 开发/测试脚本适配后端浏览器 HTTPS 自签叶（每进程 ECDSA，不挂根 CA）：`gateway.py` 的 HTTPS 探针改为仅回环不校验证书（帧口仍 pin 根 CA）；`e2e-core.py` 的 ws 分支改 `NODE_TLS_REJECT_UNAUTHORIZED=0`;`e2e-web.mjs` 追加邮件页 4 项断言
+- [x] 验证（后端 `83f7cd0` + 脏文件 1）：`npm test`（91/91）、`npm run typecheck`、`npm run web:build`；`e2e-core.py both` TCP/WS 各 36/36（含离线撤回变更同步）；`e2e-web.mjs` 44/44；`gateway.py start --with-node` 节点证书+owner 注册通过（services/shares 属主=alice）；实测 `/v1/auth/capabilities` 两字段与 `/v1/admin/mail` GET/PUT/test/DELETE 全通

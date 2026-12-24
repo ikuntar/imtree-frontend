@@ -21,6 +21,7 @@
 
 ## 平台(Q7)
 - 手机默认=原生 APK 小客户端(Go 核 + foreground service specialUse,绑定 127.0.0.1);targetSdk 37 前评估 ACCESS_LOCAL_NETWORK;Termux 仅入高级用户文档
+- 监听绑定(Q7/H-3):`listen_addr`(默认 `127.0.0.1:8443`)、`frame_addr`(默认 `127.0.0.1:8444`)、`node_addr`(默认 `127.0.0.1:8445`)默认均仅绑回环地址;可通过 config JSON 或环境变量 `IMTREE_LISTEN_ADDR`/`IMTREE_FRAME_ADDR`/`IMTREE_NODE_ADDR` 覆盖
 - WireGuard 轮廓=opt-in 进阶(独占 VPN 槽+常驻通知+用户态耗电),不做默认
 - 验收:息屏 30min 后跨 LAN 直传/云转发各一次皆通
 
@@ -36,11 +37,13 @@
 - 备份全部离场(同盘备份不算备份):每日 `VACUUM INTO`→gzip→加密→第二目标(留 30 日+12 周);restic 增量每日+append-only 仓+每周 `check --read-data-subset=10%`;manifest 对账(DB 快照点+files 摘要);每月 test-restore 脚本、每季度完整演练(RTO<1h/RPO≤24h);"没演练过的备份视为不存在"
 
 ## 消息 schema(Q12)
-- messages 增列:`kind`(text|image|file|audio|video|edit|revoke);`body`≤4000 rune(超长拒收不拆分);`attachments` JSON 数组≤8 项 `[{file_id,kind,name,mime,size,w?,h?,dur?,thumb_*?}]`;整条消息落库≤64KB
-- 编辑=**原地 update**+edited_at/edit_count(单真相系统红利,不用 Matrix 追加式);撤回=原地 kind=revoke+清空 body/attachments,**保留 seq 墓碑行,禁止物理删行**(否则补拉空洞检测/游标全崩)
-- 编辑/撤回权限与时限(G-14,2026-10-21 拍板):撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计);**编辑仅作者**
+- messages 增列:`kind`(text|image|file|audio|video|revoke;`edit` 已于 2026-12-24 移除,DDL CHECK 保留兼容旧库);`body`≤4000 rune(超长拒收不拆分);`attachments` JSON 数组≤8 项 `[{file_id,kind,name,mime,size,w?,h?,dur?,thumb_*?}]`;整条消息落库≤64KB
+- **消息不可编辑(2026-12-24 拍板)**:发送后不可修改,仅可撤回;`edited_at`/`edit_count` 列保留历史兼容(新行恒 NULL/0);撤回=原地 kind=revoke+清空 body/attachments,**保留 seq 墓碑行,禁止物理删行**(否则补拉空洞检测/游标全崩)
+- 撤回权限与时限(G-14,2026-10-21 拍板):撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计)
 - 撤回窗口可配:`config.tokens.retract_window`(缺省 `120s`;≤0 用协议缺省 120s)。窗口从消息 `created_at` 起算,服务端时钟为准
-- 服务绑群(协议 v1.1 可选字段):节点侧 `config.node_service_binds`(`{"node:webdav":"c-xxxx"}`)或环境变量 `IMTREE_SVC_BINDS`(同形 JSON,整体覆盖文件值);`imtree-node` 目前只读环境变量(其启动不加载 config 文件)
+- 服务绑群(协议 v1.1 可选字段):节点侧 `config.node_service_binds`(`imtree-node` 自己的 config 文件键名为 `svc_binds`;`{"node:webdav":"c-xxxx"}`)或环境变量 `IMTREE_SVC_BINDS`(同形 JSON)。`imtree-node` 启动会加载 config 文件(`-config` / `IMTREE_NODE_CONFIG` / 缺省 `$XDG_CONFIG_HOME/imtree/node.json`),取值优先级 **flag > 环境变量 > 文件 > 内置默认**(`svc_binds` 例外:文件非空优先,env 兜底)
+- 共享目录声明(`SVC_REG.shares`,只增字段):`imtree-node` config 文件 `shares` 数组,或环境变量 `IMTREE_NODE_SHARES`(同形 JSON,非空即整体覆盖文件值;`[]`=不声明)。元素 `{"name":"docs","path":"/srv/docs","bind_conv":"c-xxxx"}`:`name`=挂载发现展示名(必填,空白视为非法配置,启动报错并指明第几项);`path`=节点宿主路径;`bind_conv`=可选,绑定的会话 id(空=未挂载,对全体可见)。非法 JSON 与空 name 一律拒启,不静默降级
+- 节点身份与资源属主(v1.1 只增字段 `SVC_REG.owner`,2026-12-24):节点认证=`AUTH(method=node_cert,device_id=node:<证书CN>)`,仅 mTLS 节点口(:8445)可用,主体 `node:<id>`,不建节点账号/口令。资源属主=真实账号:`SVC_REG.owner`(user id/用户名)解析活跃用户后落 `services.registered_by`/`shares.owner_id`/`nodes.owner_id`(migration v17);node_cert 节点必填(缺/不存在/停用→`ERR_SCOPE_DENIED`);旧 password 节点会话省略时回退会话用户。内置节点 `config.node.owner`(留空=首个活跃 admin);独立 `imtree-node` `-owner`/`IMTREE_NODE_OWNER`/`node.json` `owner` 必填;旧的 `-user`/`-pass`/`IMTREE_NODE_USER`/`IMTREE_NODE_PASS` 已移除
 - 缩略图:服务端 complete 后异步生成,仅 image 一期(标准库可解码的 jpeg/png/gif);**256/1024 两档 JPEG**;像素上限 32M;EXIF 剥离;`thumbs/<file_id>_<size>.jpg`;不计配额(派生产物);blurhash 不做(预留 info 字段)
 
 ## 文件状态机(Q13)
@@ -83,3 +86,33 @@
 - `tls.cert_file` / `tls.key_file`(`IMTREE_TLS_CERT_FILE` / `IMTREE_TLS_KEY_FILE`):
   只作用于浏览器 HTTPS 口;成对配置,缺一启动失败。热加载靠 `size+mtime` 指纹。
 - 帧口/节点口不受影响,永远用自产 CA 叶证书。
+
+## argon2 并发闸(2026-11-02,压测发现)
+- argon2id 固定 64 MiB/次(`m=65536`);**同时进行**的哈希/校验限制为 **4 路**(峰值 ~256 MiB),
+  其余排队。原因:50 并发登录需要 ~3.2 GiB 瞬时内存,2 vCPU/1.6 GB 的目标机会直接 OOM。
+- 部署建议:`GOMEMLIMIT=1.1GiB`(留出系统与页缓存);不要在 2C1.6G 上与反代/隧道抢内存。
+
+## 心跳(§2.3,2026-11-12 补实现约束)
+- `heartbeat_interval` = **15s**(服务端下发值优先,客户端不要硬编码);失联判定 = 连续 **3** 个周期
+  无入站帧(= 45s)。PING/PONG 必须双向实现:缺一端的后果是会话每 45 秒被拆一次。
+- PING/PONG 不受 bulk 限速与背压影响(直接入队)。
+
+## 外键动作:services/shares.bind_conv
+- `ON DELETE SET NULL`(2026-11-12 由 CASCADE 收口):删除会话只清 ACL 绑定,不删服务/共享行
+  (服务属于节点,不因某个会话消失而消失)。存量库由 `migrateBindConvSetNull` 整表重建迁移。
+
+## 授权 kind(2026-11-15)
+- `kind='token'`:短时凭证(L1/分享口令),`exp` 必填并按 2h/3650 天规则夹取;
+- `kind='acl'`:长期策略行(目录挂载/服务分享到会话),`exp=0` 表示不自动过期;
+  读路径统一 `(kind='acl' OR exp > now)`。撤销仍是显式动作(`revoked=1`),不靠过期隐式失效。
+
+## 邮件与验证码(2026-12-19,`mail` 配置节)
+- `mail.provider`:`""`(默认,未启用,邮箱验证码端点回 503 `ERR_MAIL_UNAVAILABLE`)| `smtp` | `log`(开发用,验证码写服务端日志,仍按通道可用处理)。
+- SMTP 连接:`mail.host`、`mail.port`、`mail.tls_mode`(`""` 按端口推断:465→`implicit`、587→`starttls`;`implicit`=465 隐式 TLS;`starttls`=587 STARTTLS;`none` 仅允许回环地址/开发,非回环必须带 TLS)、`mail.username`、`mail.password`、`mail.from`、`mail.from_name`;实现走标准库 `net/smtp`,支持 465 隐式 TLS 与 587 STARTTLS。
+- 时效与防爆破:`mail.timeout` 默认 `10s`;`mail.code_ttl` 默认 `10m`;`mail.code_cooldown` 默认 `60s`;`mail.max_attempts` 默认 `5`。验证码 6 位数字,库中存 `code_hash` + 独立 `salt`。
+- 环境变量:`IMTREE_MAIL_PROVIDER`;SMTP 各项由 `IMTREE_SMTP_*` 覆盖(`IMTREE_SMTP_HOST`、`IMTREE_SMTP_PORT`、`IMTREE_SMTP_TLS_MODE`、`IMTREE_SMTP_USERNAME`、`IMTREE_SMTP_PASSWORD`、`IMTREE_SMTP_FROM`、`IMTREE_SMTP_FROM_NAME` 等)。取值优先级:环境变量 > 配置文件 > 默认。
+- 限速档:`KindEmailCode` = **5/小时/邮箱 + 60s 冷却**(超冷却或超小时配额均 429 `ERR_RATE_LIMITED`);`KindEmailCodeIP` = **15/小时/IP**;`POST /v1/email` 绑定/换绑提交复用 `KindLogin` 双键限速(账号 + IP)。
+- 配额与开关(2026-12-21 新增):`mail.daily_limit`(默认 `200`,`0`=不限)、`mail.daily_soft_ratio_pct`(默认 `80`,`0`=不软降级,取值 `0..100`)、`mail.per_email_daily_limit`(默认 `10`,`0`=不限)、`mail.per_invite_send_limit`(默认 `5`,`0`=不限;按未核销邀请码跨天累计)、`mail.mx_check`(默认 `true`;仅 `provider="smtp"` 生效,`log` 自动跳过)、`mail.login_code_enabled`(默认 `true`;false 时同时拒 HTTP `login` 发码与帧面 `AUTH(method="email_code")`)。
+- 环境变量(2026-12-21 新增):`IMTREE_MAIL_DAILY_LIMIT`、`IMTREE_MAIL_DAILY_SOFT_RATIO_PCT`、`IMTREE_MAIL_PER_EMAIL_DAILY_LIMIT`、`IMTREE_MAIL_PER_INVITE_SEND_LIMIT`、`IMTREE_MAIL_MX_CHECK`、`IMTREE_MAIL_LOGIN_CODE_ENABLED`。
+- 配置优先级(2026-12-21):DB 动态配置(`system_settings` 表 `key='mail'`,经 `<DataDir>/pki/settings.key` AES-256-GCM 加密 SMTP 密码)> 环境变量 > `config.json` > 默认值。
+- 保留与 GC:`mail_send_log` 由 `PruneExpired` 保留 **30 天**后物理清理。

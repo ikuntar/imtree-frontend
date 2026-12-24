@@ -173,7 +173,7 @@ Query:`type=p2p|grp`、`limit`、`cursor`。
 **冻结(管理员,可逆)**
 
 - 只读:拒新消息、拒加人、拒踢人、拒改名(HTTP 改名同判),回 `ERR_CONV_FROZEN`;
-- **放行**:PULL/已读/退群/**编辑/撤回** —— 治理目的是停止生产内容,不是阻止纠错;
+- **放行**:PULL/已读/退群/**撤回** —— 治理目的是停止生产内容,不是阻止纠错(消息不可编辑);
 - 状态对客户端可见:`GET /v1/convs` 列表项 `frozen`;管理端会话列表同样带 `frozen`;
 - 幂等:重复冻结/解冻 200 + `changed=false`;审计 `conv_freeze` / `conv_unfreeze`。
 
