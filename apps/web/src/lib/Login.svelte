@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { isReservedUserIdName } from "@imtree/core/browser";
   import { app, shellApp } from "./state.svelte.ts";
   import { deriveCloudAddr } from "./stores/errors.ts";
   import Mark from "./Mark.svelte";
@@ -40,6 +41,8 @@
   let emailCode = $state("");
   let invite = $state("");
   let emailCodeEnabled = $state<boolean | null>(null);
+  /** 邮箱验证码「登录」入口是否可用(email_code_enabled && login_code_enabled;旧后端无此字段时按 email_code_enabled 推断)。 */
+  let emailLoginEnabled = $state<boolean | null>(null);
   let checkedServer = "";
   let codeBusy = $state(false);
   let codeCooldown = $state(0);
@@ -74,8 +77,16 @@
     try {
       const caps = await app.fetchAuthCapabilities(target);
       emailCodeEnabled = Boolean(caps.email_code_enabled);
+      emailLoginEnabled =
+        typeof caps.email_login_enabled === "boolean"
+          ? Boolean(caps.email_login_enabled)
+          : Boolean(caps.email_code_enabled);
+      if (mode === "login" && loginMethod === "email_code" && emailLoginEnabled === false) {
+        loginMethod = "password";
+      }
     } catch {
       emailCodeEnabled = null;
+      emailLoginEnabled = null;
     }
   }
   // 桌面壳:界面不直连后端(Windows 证书库不收自签根),而是让壳起一个本地回环反代,
@@ -100,13 +111,15 @@
     if (msg.includes("RefreshReplayedError") || msg.includes("refresh 已提交过"))
       return "登录状态需要重建(网络中断过一次)。再登录一次即可。";
     if (msg.includes("ERR_MAIL_UNAVAILABLE") || /邮件服务未配置|邮件服务暂不可用/.test(msg))
-      return "服务器未配置邮件服务或暂不可用，请改用密码登录或联系管理员。";
+      return "服务器未配置邮件服务、暂不可用,或管理员关闭了邮箱验证码登录;请改用密码登录或联系管理员。";
     if (/邮箱已被占用/.test(msg) || (msg.includes("ERR_CONFLICT") && /email|邮箱/i.test(msg)))
       return "这个邮箱已经被其他账号使用了，换一个。";
     if (/验证码无效|验证码.*过期|验证码错误/.test(msg))
       return "验证码无效或已过期，请核对或重新获取。";
     if (/@/.test(msg) && /用户名|username/i.test(msg))
       return "用户名不能包含 @ 字符，请换一个。";
+    if (/32\s*位十六进制|32-hex|hex/i.test(msg) && /用户名|username/i.test(msg))
+      return "用户名不能是 32 位十六进制字符(保留给用户 ID)，请换一个。";
     if (msg.includes("ERR_NOT_AUTHENTICATED"))
       return loginMethod === "email_code" && mode === "login"
         ? "邮箱或验证码不对，或验证码已过期。"
@@ -169,7 +182,10 @@
       emailCodeEnabled = true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("ERR_MAIL_UNAVAILABLE")) emailCodeEnabled = false;
+      if (msg.includes("ERR_MAIL_UNAVAILABLE")) {
+        emailCodeEnabled = false;
+        if (mode === "login") emailLoginEnabled = false;
+      }
       app.error = msg;
     } finally {
       codeBusy = false;
@@ -184,6 +200,10 @@
     if (mode === "register") {
       if (username.includes("@")) {
         app.error = "用户名不能包含 @ 字符，请换一个。";
+        return;
+      }
+      if (isReservedUserIdName(username)) {
+        app.error = "用户名不能是 32 位十六进制字符(保留给用户 ID)，请换一个。";
         return;
       }
       if ([...password].length < 8) {
@@ -293,7 +313,7 @@
       </div>
     {/if}
 
-    {#if mode === "login"}
+    {#if mode === "login" && emailLoginEnabled !== false}
       <div class="seg seg--full" role="tablist" aria-label="登录方式" style="margin-bottom:14px">
         <button
           class="seg__i"
@@ -369,7 +389,7 @@
           <p class="login__lede" style="font-size:12px">{codeHint}</p>
         {/if}
       {/if}
-    {:else if loginMethod === "email_code"}
+    {:else if loginMethod === "email_code" && emailLoginEnabled !== false}
       <label class="field">
         <span>邮箱</span>
         <input type="email" bind:value={email} placeholder="name@example.com" autocomplete="email" required />

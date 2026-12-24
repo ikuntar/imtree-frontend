@@ -7,11 +7,13 @@
    * `meta.admin_count<=1` 时不能动最后一个管理员;③重置口令的明文只显示一次。
    */
   import { onDestroy } from "svelte";
+  import { isReservedUserIdName } from "@imtree/core/browser";
+  import type { AdminMailConfig, AdminMailPut } from "@imtree/core/browser";
   import Dialog from "./Dialog.svelte";
   import { app } from "./state.svelte.ts";
   import { clockTime, fileSize, shortTime } from "./format.ts";
 
-  let tab = $state<"users" | "invites" | "convs" | "audit">("users");
+  let tab = $state<"users" | "invites" | "convs" | "audit" | "mail">("users");
   let query = $state("");
   let userStatus = $state<"all" | "active" | "disabled">("all");
   let userRole = $state<"all" | "admin" | "member">("all");
@@ -26,6 +28,25 @@
   /** 破坏性操作两步确认(点第一次变成"确认?",再点才执行)。 */
   let confirmAct = $state<string | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // ---- 邮件配置(管理面热配,GET/PUT/DELETE /v1/admin/mail) ----
+  let mailProvider = $state<"" | "smtp" | "log">("");
+  let mailHost = $state("");
+  let mailPort = $state(465);
+  let mailTls = $state<"" | "implicit" | "starttls" | "none">("implicit");
+  let mailUser = $state("");
+  let mailPassword = $state("");
+  let mailClearPassword = $state(false);
+  let mailFrom = $state("");
+  let mailFromName = $state("");
+  let mailTimeout = $state(10);
+  let mailDailyLimit = $state(0);
+  let mailSoftPct = $state(0);
+  let mailPerEmail = $state(0);
+  let mailPerInvite = $state(0);
+  let mailMxCheck = $state(true);
+  let mailLoginCode = $state(true);
+  let mailTestTo = $state("");
 
   onDestroy(() => {
     if (searchTimer) clearTimeout(searchTimer);
@@ -67,8 +88,100 @@
     if (tab === "users") void app.loadAdminUsers();
     else if (tab === "invites") void app.loadInvites();
     else if (tab === "convs") void app.loadAdminConvs();
-    else void app.loadAudit();
+    else if (tab === "audit") void app.loadAudit();
+    else void refreshMail();
   });
+
+  function fillMailForm(m: AdminMailConfig): void {
+    mailProvider = m.provider === "smtp" || m.provider === "log" ? m.provider : "";
+    mailHost = m.host ?? "";
+    mailPort = Number(m.port) || 465;
+    mailTls =
+      m.tls_mode === "implicit" || m.tls_mode === "starttls" || m.tls_mode === "none" || m.tls_mode === ""
+        ? m.tls_mode
+        : "";
+    mailUser = m.username ?? "";
+    mailPassword = "";
+    mailClearPassword = false;
+    mailFrom = m.from ?? "";
+    mailFromName = m.from_name ?? "";
+    mailTimeout = Number(m.timeout_secs) || 0;
+    mailDailyLimit = Number(m.daily_limit ?? 0);
+    mailSoftPct = Number(m.daily_soft_ratio_pct ?? 0);
+    mailPerEmail = Number(m.per_email_daily_limit ?? 0);
+    mailPerInvite = Number(m.per_invite_send_limit ?? 0);
+    mailMxCheck = m.mx_check !== false;
+    mailLoginCode = m.login_code_enabled !== false;
+  }
+
+  /** 读配置并填表;服务端回包才是真相,失败时 leave adminMail=null 让用户重试。 */
+  async function refreshMail(): Promise<void> {
+    await app.loadAdminMail();
+    if (app.adminMail) fillMailForm(app.adminMail);
+  }
+
+  const MAIL_SOURCE_LABEL: Record<string, string> = {
+    db: "数据库动态配置",
+    env: "环境变量",
+    config: "config.json",
+    default: "默认值",
+    disabled: "未启用(默认)",
+  };
+
+  /** 保存前做客户端校验(服务端仍会全量校验并返回错误)。 */
+  function validateMail(): string | null {
+    if (mailProvider === "smtp") {
+      if (!mailHost.trim()) return "SMTP 主机必填。";
+      if (!Number.isInteger(Number(mailPort)) || Number(mailPort) < 1 || Number(mailPort) > 65535)
+        return "端口需是 1–65535 的整数。";
+      if (!mailFrom.trim()) return "发件人地址(from)必填。";
+    }
+    if (mailPassword && mailClearPassword) return "新密码与「清除已保存密码」互斥,请二选一。";
+    if (Number(mailTimeout) < 0 || Number(mailTimeout) > 60) return "超时需在 0–60 秒之间(0 表示默认 10 秒)。";
+    if (Number(mailSoftPct) < 0 || Number(mailSoftPct) > 100) return "软降级比例需在 0–100 之间。";
+    if (Number(mailDailyLimit) < 0) return "每日上限不能为负数(0=不限)。";
+    if (Number(mailPerEmail) < 0) return "单邮箱日限不能为负数(0=不限)。";
+    if (Number(mailPerInvite) < 0) return "单邀请码上限不能为负数(0=不限)。";
+    return null;
+  }
+
+  async function saveMail(): Promise<void> {
+    const bad = validateMail();
+    if (bad) {
+      app.error = bad;
+      return;
+    }
+    const body: AdminMailPut = {
+      provider: mailProvider,
+      host: mailHost.trim(),
+      port: Number(mailPort),
+      tls_mode: mailTls,
+      username: mailUser.trim(),
+      from: mailFrom.trim(),
+      from_name: mailFromName.trim(),
+      timeout_secs: Number(mailTimeout),
+      daily_limit: Number(mailDailyLimit),
+      daily_soft_ratio_pct: Number(mailSoftPct),
+      per_email_daily_limit: Number(mailPerEmail),
+      per_invite_send_limit: Number(mailPerInvite),
+      mx_check: mailMxCheck,
+      login_code_enabled: mailLoginCode,
+    };
+    if (mailPassword) body.password = mailPassword;
+    else if (mailClearPassword) body.clear_password = true;
+    const ok = await app.saveAdminMail(body);
+    if (ok && app.adminMail) fillMailForm(app.adminMail);
+  }
+
+  async function resetMail(): Promise<void> {
+    confirmAct = null;
+    const ok = await app.resetAdminMail();
+    if (ok && app.adminMail) fillMailForm(app.adminMail);
+  }
+
+  async function sendTestMail(): Promise<void> {
+    await app.testAdminMail(mailTestTo.trim());
+  }
 
   /** 停用/降级都禁用的两种情形。 */
   function guard(u: { id: string; role: string; disabled: boolean }): string | null {
@@ -90,6 +203,10 @@
   async function createUser(): Promise<void> {
     if (newName.trim().includes("@")) {
       app.error = "用户名不能包含 @ 字符。";
+      return;
+    }
+    if (isReservedUserIdName(newName)) {
+      app.error = "用户名不能是 32 位十六进制字符(保留给用户 ID)，请换一个。";
       return;
     }
     if ([...newPwd].length < 8) {
@@ -150,6 +267,8 @@
     { value: "email_code_send", label: "发送邮箱验证码" },
     { value: "user_role_change", label: "变更用户角色" },
     { value: "user_kick", label: "踢线" },
+    { value: "mail_config_update", label: "邮件配置变更" },
+    { value: "mail_test", label: "发送测试邮件" },
     { value: "conv_freeze", label: "冻结会话" },
     { value: "conv_unfreeze", label: "解冻会话" },
     { value: "conv_dissolve", label: "解散会话" },
@@ -167,6 +286,7 @@
     <button class="seg__i" class:seg__i--on={tab === "invites"} type="button" role="tab" aria-selected={tab === "invites"} onclick={() => { tab = "invites"; confirmAct = null; }}>邀请</button>
     <button class="seg__i" class:seg__i--on={tab === "convs"} type="button" role="tab" aria-selected={tab === "convs"} onclick={() => { tab = "convs"; confirmAct = null; }}>会话</button>
     <button class="seg__i" class:seg__i--on={tab === "audit"} type="button" role="tab" aria-selected={tab === "audit"} onclick={() => { tab = "audit"; confirmAct = null; }}>审计</button>
+    <button class="seg__i" class:seg__i--on={tab === "mail"} type="button" role="tab" aria-selected={tab === "mail"} onclick={() => { tab = "mail"; confirmAct = null; }}>邮件</button>
   </div>
 
   {#if tab === "users"}
@@ -218,7 +338,7 @@
           <button class="btn btn--sm" type="submit" disabled={busy || !newName.trim() || !newPwd}>创建</button>
         </div>
       </form>
-      <p class="admin__hint">重名会被拒绝(用户名唯一且不含 @);邮箱唯一(选填);口令至少 8 位,以 argon2id 存储。</p>
+      <p class="admin__hint">重名会被拒绝(用户名唯一,不含 @,不能是 32 位十六进制);邮箱唯一(选填);口令至少 8 位,以 argon2id 存储。</p>
     {/if}
 
     <ul class="flist">
@@ -355,6 +475,160 @@
       <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.loadMoreAdminConvs()}>加载更多</button>
     {/if}
     <p class="admin__hint">这里只读 + 冻结/解冻;解散是群主的事,管理员不解散别人的群。</p>
+  {:else if tab === "mail"}
+    {#if app.adminMail}
+      {@const m = app.adminMail}
+      <div class="acct__block">
+        <h2>当前生效配置</h2>
+        <p class="acct__hint">
+          来源:{MAIL_SOURCE_LABEL[m.source] ?? m.source} · 通道:{m.enabled
+            ? m.provider === "smtp"
+              ? "SMTP"
+              : m.provider === "log"
+                ? "log(只写日志)"
+                : m.provider
+            : "未启用"} · 邮箱验证码登录:{m.login_code_enabled ? "开" : "关"}
+        </p>
+        {#if m.password_decrypt_error}
+          <p class="acct__msg acct__msg--err">已保存的 SMTP 密码解不开(settings.key 丢失或损坏),请在下面重新填写密码并保存。</p>
+        {:else if m.provider === "smtp" && !m.password_set}
+          <p class="acct__msg acct__msg--err">还没有可用的 SMTP 密码,发信会失败。</p>
+        {/if}
+        {#if m.usage}
+          <p class="acct__hint">
+            {m.usage.day_utc}(UTC) 今日已发 {m.usage.sent_today} · 失败 {m.usage.failed_today} ·
+            {m.usage.daily_limit > 0 ? `剩余 ${m.usage.remaining_today} / ${m.usage.daily_limit}` : "不限量"}
+            {m.usage.soft_degraded ? " · 已触发软降级" : ""}
+          </p>
+        {/if}
+        {#if m.updated_by || m.updated_at}
+          <p class="acct__hint">最近更新:{m.updated_by ?? "—"} {m.updated_at ? shortTime(m.updated_at * 1000) : ""}</p>
+        {/if}
+      </div>
+
+      <form class="acct__block" onsubmit={(e) => { e.preventDefault(); void saveMail(); }}>
+        <h2>邮件服务(SMTP / log,保存即热生效)</h2>
+        <div class="acct__fields">
+          <label class="field">
+            <span>通道</span>
+            <select class="input" bind:value={mailProvider}>
+              <option value="">关闭</option>
+              <option value="smtp">smtp(真实发信)</option>
+              <option value="log">log(开发:只写日志)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>SMTP 主机</span>
+            <input class="input" bind:value={mailHost} placeholder="smtp.example.com" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>端口</span>
+            <input class="input" type="number" min="1" max="65535" bind:value={mailPort} />
+          </label>
+          <label class="field">
+            <span>加密方式</span>
+            <select class="input" bind:value={mailTls}>
+              <option value="">默认(按端口自动)</option>
+              <option value="implicit">implicit(465)</option>
+              <option value="starttls">starttls(587)</option>
+              <option value="none">none(仅回环)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>用户名</span>
+            <input class="input" bind:value={mailUser} placeholder="noreply@example.com" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <input
+              class="input"
+              type="password"
+              bind:value={mailPassword}
+              placeholder={m.password_set ? "留空 = 保留当前密码" : "请输入 SMTP 密码"}
+              autocomplete="new-password"
+            />
+          </label>
+          <label class="field">
+            <span>发件人 from</span>
+            <input class="input" bind:value={mailFrom} placeholder="noreply@example.com" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>发件人名称</span>
+            <input class="input" bind:value={mailFromName} placeholder="imtree" />
+          </label>
+          <label class="field">
+            <span>超时(秒,0=10)</span>
+            <input class="input" type="number" min="0" max="60" bind:value={mailTimeout} />
+          </label>
+          <label class="field">
+            <span>每日上限(0=不限)</span>
+            <input class="input" type="number" min="0" bind:value={mailDailyLimit} />
+          </label>
+          <label class="field">
+            <span>软降级阈值 %(0=不降级)</span>
+            <input class="input" type="number" min="0" max="100" bind:value={mailSoftPct} />
+          </label>
+          <label class="field">
+            <span>单邮箱日限(0=不限)</span>
+            <input class="input" type="number" min="0" bind:value={mailPerEmail} />
+          </label>
+          <label class="field">
+            <span>单邀请码上限(0=不限)</span>
+            <input class="input" type="number" min="0" bind:value={mailPerInvite} />
+          </label>
+        </div>
+        <label class="admin__check">
+          <input type="checkbox" bind:checked={mailClearPassword} disabled={mailPassword !== ""} />
+          清除已保存的 SMTP 密码
+        </label>
+        <label class="admin__check">
+          <input type="checkbox" bind:checked={mailMxCheck} />
+          注册/绑定邮箱前做 MX 预检(域名无 MX/A 记录直接拒)
+        </label>
+        <label class="admin__check">
+          <input type="checkbox" bind:checked={mailLoginCode} />
+          允许邮箱验证码登录(关闭只影响登录,注册/改密/绑定邮箱仍可用)
+        </label>
+        <p class="acct__hint">密码只写不回显;留空保留当前生效密码。保存后立即热生效(无需重启);动态配置优先于环境变量与 config.json。</p>
+        <div class="acct__form">
+          <button class="btn btn--sm" type="submit" disabled={app.adminMailBusy}>保存并热生效</button>
+          <button class="btn btn--sm btn--quiet" type="button" disabled={app.adminMailBusy} onclick={() => runConfirmed("mail-reset", resetMail)}>
+            {confirmAct === "mail-reset" ? "确认恢复?" : "恢复启动配置"}
+          </button>
+          {#if confirmAct === "mail-reset"}
+            <button class="btn btn--sm btn--text" type="button" onclick={() => (confirmAct = null)}>取消</button>
+          {/if}
+        </div>
+      </form>
+
+      <div class="acct__block">
+        <h2>测试发信</h2>
+        <div class="admin__form">
+          <input
+            class="input"
+            type="email"
+            bind:value={mailTestTo}
+            placeholder="收件邮箱(留空 = 当前管理员绑定邮箱)"
+            aria-label="测试收件邮箱"
+          />
+          <button class="btn btn--sm" type="button" disabled={app.adminMailBusy} onclick={() => void sendTestMail()}>发送测试邮件</button>
+        </div>
+        {#if app.adminMailTest}
+          {@const t = app.adminMailTest}
+          {#if t.ok}
+            <p class="acct__msg">已发送到 {t.to} · {t.provider} · 耗时 {t.elapsed_ms}ms</p>
+          {:else}
+            <p class="acct__msg acct__msg--err">
+              发送失败到 {t.to || "—"} · {t.provider || "—"} · 阶段 {t.stage || "unknown"} · 耗时 {t.elapsed_ms}ms{#if t.error}: {t.error}{/if}
+            </p>
+          {/if}
+        {/if}
+        <p class="acct__hint">测试信绕过日配额/冷却,但限速 10 次/小时;失败会返回 stage,便于定位是连接、TLS、认证还是收件人被拒。</p>
+      </div>
+    {:else}
+      <p class="admin__hint">还没读到邮件配置(失败原因见页面顶部提示)。</p>
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => void refreshMail()}>重试</button>
+    {/if}
   {:else}
     <div class="admin__bar">
       <div class="seg">

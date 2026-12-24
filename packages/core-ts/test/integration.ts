@@ -224,7 +224,7 @@ async function main(): Promise<void> {
   const again = await alice.pull(convId, queued.seq);
   check("since=max_seq 增量补拉为空", again.messages.length === 0, `got=${again.messages.length}`);
 
-  // ---------------------------------------------------------------- 群 / 编辑 / 撤回 / 持久化
+  // ---------------------------------------------------------------- 群 / 撤回 / 持久化
   const grp = await api(aok.access_token!, "POST", "/v1/convs", { type: "grp", members: ["u-bob"] });
   const gid = grp.json?.conv_id as string;
   check("建群", grp.status === 200 && Boolean(gid), gid);
@@ -235,23 +235,7 @@ async function main(): Promise<void> {
 
   const g1 = await alice.sendText(gid, "群里的第一条");
 
-  // 已知后端缺陷(BUG-EDIT-AUTHZ,2026-10-22 实测):编辑已落库,但客户端收到
-  // ERR_SCOPE_DENIED。等后端修复后本段自动转为强断言。
-  try {
-    await alice.editMessage(gid, g1.seq, "群里改过的正文");
-    await waitFor(() => bob.store.messages(gid).some((x) => x.body === "群里改过的正文"), 5000, "对端收到编辑");
-    const editedRow = bob.store.messages(gid).find((x) => x.seq === g1.seq)!;
-    check("编辑原地更新(seq 不变、正文替换、不新增行)", editedRow.seq === g1.seq &&
-      bob.store.messages(gid).filter((x) => x.seq === g1.seq).length === 1, JSON.stringify(editedRow));
-  } catch (e) {
-    const code = (e as { code?: string }).code;
-    if (code === "ERR_SCOPE_DENIED") {
-      console.log("  SKIP  编辑:BACKEND BUG-EDIT-AUTHZ 未修(编辑生效但客户端被告知无权限),待后端修复后转强断言");
-    } else {
-      throw e;
-    }
-  }
-
+  // 消息不可编辑(2026-12-24 拍板):发送后仅可撤回;只验证撤回链路
   await alice.revokeMessage(gid, g1.seq);
   await waitFor(() => bob.store.messages(gid).some((x) => x.seq === g1.seq && x.tombstone), 5000, "对端收到撤回");
   const tomb = bob.store.messages(gid).find((x) => x.seq === g1.seq)!;
@@ -346,7 +330,7 @@ async function main(): Promise<void> {
     `会话 ${svc2.listConvs().length} 个,消息 ${svc2.messages(convId).length} 条`);
   await svc2.dispose();
 
-  // ---------------------------------------------------------------- 变更同步(离线期间的编辑)
+  // ---------------------------------------------------------------- 变更同步(离线期间的撤回)
   const kv3 = new MemoryKv();
   const svcC = await ChatService.open({
     transport: mkTransport,
@@ -362,10 +346,10 @@ async function main(): Promise<void> {
   const beforeBody = svcC.store.messages(convId).find((m) => m.seq === targetSeq)?.body;
   const cursorBefore = svcC.store.getConv(convId)?.cursor;
 
-  // 断线(模拟:先断掉这条连接,Edit 只发生在服务端)
+  // 断线(模拟:先断掉这条连接,撤回只发生在服务端)
   svcC.client.stop();
   await waitFor(() => svcC.client.currentState !== "online", 5000, "svcC 离线");
-  await alice.editMessage(convId, targetSeq, "变更同步-离线期间改的");
+  await alice.revokeMessage(convId, targetSeq);
   await sleep(300);
 
   // 重新连上:上线事件会触发 syncAllChanges(不靠 PULL 也能拿到原地改动)
@@ -373,13 +357,13 @@ async function main(): Promise<void> {
   await svcC.client.authenticate();
   await sleep(200);
   await waitFor(
-    () => svcC.store.messages(convId).find((m) => m.seq === targetSeq)?.body === "变更同步-离线期间改的",
+    () => svcC.store.messages(convId).find((m) => m.seq === targetSeq)?.tombstone === true,
     10000,
-    "变更同步把编辑补回本地",
+    "变更同步把撤回补回本地",
   );
   const afterRow = svcC.store.messages(convId).find((m) => m.seq === targetSeq);
-  check("变更同步:离线期间的编辑在上线后补回(不经 PULL)", afterRow?.body === "变更同步-离线期间改的",
-    `${beforeBody} → ${afterRow?.body}`);
+  check("变更同步:离线期间的撤回在上线后补回(不经 PULL)", afterRow?.tombstone === true && afterRow?.body === undefined,
+    `${beforeBody} → tombstone=${afterRow?.tombstone}`);
   check("变更同步:不推进 PULL 游标(只补原地改动)",
     svcC.store.getConv(convId)?.cursor === cursorBefore, `${cursorBefore}`);
   await svcC.dispose();

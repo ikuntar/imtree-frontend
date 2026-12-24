@@ -25,3 +25,11 @@ export function asPrincipal(id: string, kind: "user" | "agent" = "user"): string
 export function sameUser(a: string | undefined, b: string | undefined): boolean {
   return Boolean(a) && bareUserId(a) === bareUserId(b);
 }
+
+/**
+ * 用户名是否命中保留给用户 ID 的格式(32 位十六进制,大小写均拒)。
+ * 注册与管理员建号都拒绝它(API §1.1 / §1.6;否则登录标识路由会把名字当成用户 ID)。
+ */
+export function isReservedUserIdName(name: string): boolean {
+  return /^[0-9a-f]{32}$/i.test(name.trim());
+}

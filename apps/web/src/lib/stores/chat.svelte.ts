@@ -1,5 +1,5 @@
 /**
- * stores/chat.svelte.ts:聊天领域 store(会话列表/消息发送/群管理/编辑撤回)。
+ * stores/chat.svelte.ts:聊天领域 store(会话列表/消息发送/群管理/撤回)。
  *
  * 从 state.svelte.ts 拆出;AppState 门面保持 app.convs / app.send() 等 API 不变。
  * boot/login/连接生命周期仍留在 AppState(它们装配 svc 并驱动本 store)。
@@ -168,7 +168,7 @@ export class ChatStore {
     }
   }
 
-  // ---------------------------------------------------------------- 新建 / 群管理 / 编辑撤回
+  // ---------------------------------------------------------------- 新建 / 群管理 / 撤回
 
   /** 找人(真链走 /v1/users?q=;demo 里给一份固定名单,便于看界面)。 */
   async search(q: string): Promise<void> {
@@ -317,20 +317,6 @@ export class ChatStore {
       conv.messages = conv.messages.map((x) =>
         x.seq === m.seq ? { ...x, body: "这条消息已撤回", tombstone: true } : x,
       );
-    } catch (e) {
-      this.app.error = e instanceof Error ? e.message : String(e);
-    }
-  }
-
-  /** 编辑(服务端限定作者;body 是整体替换)。 */
-  async editMessage(m: UiMessage, body: string): Promise<void> {
-    const conv = this.active;
-    if (!conv) return;
-    const text = body.trim();
-    if (!text) return;
-    try {
-      if (this.app.svc) await this.app.svc.edit(conv.id, m.seq, text);
-      conv.messages = conv.messages.map((x) => (x.seq === m.seq ? { ...x, body: text } : x));
     } catch (e) {
       this.app.error = e instanceof Error ? e.message : String(e);
     }

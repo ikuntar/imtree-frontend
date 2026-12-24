@@ -12,6 +12,7 @@ import { HTTP_ERRORS, policyFor } from "../src/errors.ts";
 import { ChatService } from "../src/service.ts";
 import { MemoryKv } from "../src/kv.ts";
 import { Type } from "../src/frame.ts";
+import { isReservedUserIdName } from "../src/user.ts";
 import { FakeServer } from "./fake.ts";
 
 const HOUR = 3600_000;
@@ -124,6 +125,7 @@ test("HTTP 新增邮箱登录/改密/改邮箱端点:路径、方法与载荷", 
     });
     return json({
       email_code_enabled: true,
+      email_login_enabled: true,
       status: "ok",
       cooldown_secs: 60,
       user_id: "u1",
@@ -135,6 +137,7 @@ test("HTTP 新增邮箱登录/改密/改邮箱端点:路径、方法与载荷", 
 
   const caps = await http.authCapabilities();
   assert.equal(caps.email_code_enabled, true);
+  assert.equal(caps.email_login_enabled, true);
   assert.equal(calls[0]!.method, "GET");
   assert.equal(calls[0]!.url, "https://h/v1/auth/capabilities");
 
@@ -366,4 +369,15 @@ test("service.register 透传 email/emailCode;账号邮箱端点与 changeEmail 
   });
 
   await svc.dispose();
+});
+
+test("保留给用户 ID 的用户名:32 位十六进制(大小写均拒),其余允许", () => {
+  assert.equal(isReservedUserIdName("a".repeat(32)), true);
+  assert.equal(isReservedUserIdName("0123456789abcdef".repeat(2)), true);
+  assert.equal(isReservedUserIdName("0123456789ABCDEF".repeat(2)), true);
+  assert.equal(isReservedUserIdName("  " + "f".repeat(32) + "  "), true, "去首尾空白后判定");
+  assert.equal(isReservedUserIdName("a".repeat(31)), false);
+  assert.equal(isReservedUserIdName("a".repeat(33)), false);
+  assert.equal(isReservedUserIdName("g".repeat(32)), false);
+  assert.equal(isReservedUserIdName("alice"), false);
 });

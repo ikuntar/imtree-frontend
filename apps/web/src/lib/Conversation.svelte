@@ -64,9 +64,6 @@
     e.preventDefault();
     void app.attachFile(img);
   }
-  /** 正在编辑的消息 seq(null=不在编辑)。 */
-  let editing = $state<number | null>(null);
-  let editText = $state("");
   /** 撤回两步确认中的消息 seq(null=未进入确认)。 */
   let confirmRevokeSeq = $state<number | null>(null);
 
@@ -110,7 +107,6 @@
     const id = app.activeId;
     if (id === lastActiveId) return;
     lastActiveId = id;
-    editing = null;
     confirmRevokeSeq = null;
     filesOpen = false;
     resOpen = false;
@@ -195,7 +191,7 @@
 
   function onGlobalKey(e: KeyboardEvent): void {
     if (e.key !== "Escape") return;
-    if (document.querySelector("dialog[open]") || editing !== null) return;
+    if (document.querySelector("dialog[open]")) return;
     if (!filesOpen && !resOpen) return;
     e.preventDefault();
     filesOpen = false;
@@ -212,23 +208,6 @@
   async function confirmRevoke(m: UiMessage): Promise<void> {
     confirmRevokeSeq = null;
     await app.revokeMessage(m);
-  }
-
-  function focusEdit(node: HTMLTextAreaElement): void {
-    node.focus();
-    node.setSelectionRange(node.value.length, node.value.length);
-  }
-
-  function startEdit(m: UiMessage): void {
-    confirmRevokeSeq = null;
-    editing = m.seq;
-    editText = m.body;
-  }
-
-  async function saveEdit(m: UiMessage): Promise<void> {
-    const text = editText;
-    editing = null;
-    await app.editMessage(m, text);
   }
 
   const connectionLabel = $derived(
@@ -346,37 +325,11 @@
           <span class="msg__who">{app.displayName(row.m.senderId)}</span>
         {/if}
 
-        {#if editing === row.m.seq}
-          <div class="msg__edit">
-            <textarea
-              bind:value={editText}
-              use:focusEdit
-              rows="2"
-              aria-label="编辑消息"
-              onkeydown={(e) => {
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  editing = null;
-                } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-                  if (e.ctrlKey || e.metaKey || e.altKey) return;
-                  e.preventDefault();
-                  void saveEdit(row.m);
-                }
-              }}
-            ></textarea>
-            <div class="msg__editrow">
-              <button class="btn btn--text" type="button" onclick={() => (editing = null)}>取消</button>
-              <button class="btn btn--sm" type="button" onclick={() => saveEdit(row.m)}>保存</button>
-            </div>
-          </div>
-        {:else}
-          {#if row.m.attachments?.length}
-            <Attachments items={row.m.attachments} onsave={(id, name, sha256) => app.saveAttachment(id, name, sha256)} />
-          {/if}
-          {#if row.m.body}
-            <div class="msg__body">{row.m.body}</div>
-          {/if}
+        {#if row.m.attachments?.length}
+          <Attachments items={row.m.attachments} onsave={(id, name, sha256) => app.saveAttachment(id, name, sha256)} />
+        {/if}
+        {#if row.m.body}
+          <div class="msg__body">{row.m.body}</div>
         {/if}
 
         <div class="msg__meta">
@@ -395,9 +348,6 @@
                   : "已发"}
               </span>
             {/if}
-          {/if}
-          {#if row.m.mine && !row.m.tombstone && row.m.state !== "queued" && row.m.state !== "failed" && editing !== row.m.seq}
-            <button class="msg__act" type="button" onclick={() => startEdit(row.m)}>编辑</button>
           {/if}
           {#if canRevoke(row.m)}
             {#if confirmRevokeSeq === row.m.seq}

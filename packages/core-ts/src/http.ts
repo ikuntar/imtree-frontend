@@ -205,6 +205,73 @@ export interface AdminAuditResp {
   limit: number;
 }
 
+/** 邮件发送用量(当日 UTC;remaining_today=-1 表示 daily_limit=0 不限)。 */
+export interface AdminMailUsage {
+  day_utc: string;
+  sent_today: number;
+  failed_today: number;
+  daily_limit: number;
+  remaining_today: number;
+  soft_degraded: boolean;
+}
+
+/** GET /v1/admin/mail(永不回传明文密码)。 */
+export interface AdminMailConfig {
+  /** 生效配置来源:db > env > config > default。 */
+  source: string;
+  enabled: boolean;
+  provider: string;
+  host: string;
+  port: number;
+  tls_mode: string;
+  username: string;
+  password_set: boolean;
+  /** true = settings.key 丢失/损坏,旧密文解不开,需要重新保存密码。 */
+  password_decrypt_error: boolean;
+  from: string;
+  from_name: string;
+  timeout_secs: number;
+  daily_limit: number;
+  daily_soft_ratio_pct: number;
+  per_email_daily_limit: number;
+  per_invite_send_limit: number;
+  mx_check: boolean;
+  login_code_enabled: boolean;
+  updated_by?: string;
+  updated_at?: number;
+  usage?: AdminMailUsage;
+}
+
+/** PUT /v1/admin/mail 请求体。`password` 留空=保留当前生效密码;`clear_password` 与非空 password 互斥。 */
+export interface AdminMailPut {
+  provider: string;
+  host?: string;
+  port?: number;
+  tls_mode?: string;
+  username?: string;
+  password?: string;
+  clear_password?: boolean;
+  from?: string;
+  from_name?: string;
+  timeout_secs?: number;
+  daily_limit?: number;
+  daily_soft_ratio_pct?: number;
+  per_email_daily_limit?: number;
+  per_invite_send_limit?: number;
+  mx_check?: boolean;
+  login_code_enabled?: boolean;
+}
+
+/** POST /v1/admin/mail/test 诊断结果(stage 取值 connect|tls|auth|mail_from|rcpt_to|data|quit|config|unknown)。 */
+export interface AdminMailTestResult {
+  ok: boolean;
+  to: string;
+  provider: string;
+  elapsed_ms: number;
+  stage?: string;
+  error?: string;
+}
+
 export interface HttpOptions {
   /** 形如 `https://host:8443`(不带尾斜杠)。 */
   baseUrl: string;
@@ -280,6 +347,10 @@ export class ImtreeHttp {
 
   post<T = Record<string, unknown>>(path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
     return this.request<T>("POST", path, body ?? {}, opts);
+  }
+
+  put<T = Record<string, unknown>>(path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
+    return this.request<T>("PUT", path, body ?? {}, opts);
   }
 
   del<T = Record<string, unknown>>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -436,7 +507,7 @@ export class ImtreeHttp {
     return this.post(`/v1/convs/${encodeURIComponent(convId)}/dissolve`, {});
   }
 
-  /** GET /v1/convs/{id}/changes —— 原地变更同步(离线期间的编辑/撤回靠它拿回来)。 */
+  /** GET /v1/convs/{id}/changes —— 原地变更同步(离线期间的撤回靠它拿回来;消息不可编辑)。 */
   convChanges(
     convId: string,
     sinceRev: number,
@@ -617,7 +688,7 @@ export class ImtreeHttp {
   }
 
   /** GET /v1/auth/capabilities —— 登录能力开关(只读)。 */
-  authCapabilities(): Promise<{ email_code_enabled: boolean }> {
+  authCapabilities(): Promise<{ email_code_enabled: boolean; email_login_enabled?: boolean }> {
     return this.get("/v1/auth/capabilities");
   }
 
@@ -751,6 +822,26 @@ export class ImtreeHttp {
       {},
       { noRetry: true },
     );
+  }
+
+  /** GET /v1/admin/mail —— 邮件服务配置与当日用量(永不回传明文密码)。 */
+  adminMail(): Promise<AdminMailConfig> {
+    return this.get("/v1/admin/mail");
+  }
+
+  /** PUT /v1/admin/mail —— 保存动态配置并热生效(无需重启)。 */
+  adminPutMail(body: AdminMailPut): Promise<AdminMailConfig> {
+    return this.put("/v1/admin/mail", body, { noRetry: true });
+  }
+
+  /** DELETE /v1/admin/mail —— 删除 DB 动态配置,回落到 env/config/默认值。 */
+  adminResetMail(): Promise<AdminMailConfig> {
+    return this.del("/v1/admin/mail", { noRetry: true });
+  }
+
+  /** POST /v1/admin/mail/test —— 同步发测试信并返回阶段诊断(失败也回 200 JSON)。 */
+  adminTestMail(to?: string): Promise<AdminMailTestResult> {
+    return this.post("/v1/admin/mail/test", to ? { to } : {}, { noRetry: true, timeoutMs: 60_000 });
   }
 
   /** POST /v1/logout(只作废当前会话)。 */

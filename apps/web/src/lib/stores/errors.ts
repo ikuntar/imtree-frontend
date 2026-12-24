@@ -152,6 +152,8 @@ export function friendlyAdminError(e: unknown): string {
   if (code === "ERR_CONFLICT" || /已存在|CONFLICT/.test(msg)) return "这个用户名已经被占用了。";
   if (code === "ERR_SCOPE_DENIED" || /最后一个管理员|自己/.test(msg)) return msg;
   if (/已核销|已使用|redeemed/.test(msg)) return "这枚邀请已经用掉了,撤不回来。";
+  if (code === "ERR_MAIL_UNAVAILABLE" || /ERR_MAIL_UNAVAILABLE/.test(msg))
+    return "邮件通道未启用或当前不可用:先保存可用的 SMTP 配置,或检查当日配额与邮箱验证码登录开关。";
   if (code === "ERR_RATE_LIMITED" || /\b429\b/.test(msg)) return "操作太频繁了,稍后再试(邀请有每周配额)。";
   if (code === "ERR_NOT_FOUND") return "目标不存在(可能已被删除)。";
   return msg;

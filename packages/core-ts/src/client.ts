@@ -458,15 +458,6 @@ export class ImtreeClient {
     await this.request(Type.GRP_LEAVE, { conv_id: convId }, Type.ACK, 10000);
   }
 
-  /**
-   * 编辑消息(原地更新,不产生新 seq)。
-   * 帧形态按 §4.3:**带目标 seq、省略 client_msg_id**;body 是整体替换,不是 diff。
-   */
-  async editMessage(convId: string, seq: number, body: string, head: Record<string, unknown> = {}): Promise<void> {
-    await this.request(Type.MSG, { conv_id: convId, kind: "edit", seq, body, head }, Type.MSG_ACK, 15000);
-    this.store.putMessages(convId, [{ conv_id: convId, seq, kind: "edit", body, head }]);
-  }
-
   /** 撤回消息:新 UUID + head.reply=目标 seq;服务端把原行改成墓碑,不占新 seq。 */
   async revokeMessage(convId: string, seq: number): Promise<SendResult> {
     const clientMsgId = globalThis.crypto.randomUUID();

@@ -1,5 +1,5 @@
 /**
- * store.test.ts:本地存储语义(幂等写入 / 编辑原地更新 / 墓碑 / 快照 / 落盘重启)。
+ * store.test.ts:本地存储语义(幂等写入 / 消息不可编辑 / 墓碑 / 快照 / 落盘重启)。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,16 +28,16 @@ test("同 seq 重复投递幂等:不产生第二行,也不覆盖正文", () => {
   assert.equal(rows[0]!.body, "原文");
 });
 
-test("编辑 = 原地更新正文/head,消息类型不变、不新增行", () => {
+test("消息不可编辑:同 seq 的重复投递即便内容不同也不得覆盖正文", () => {
   const s = new MemoryStore();
-  s.putMessages("c1", [{ ...m(3, "改前"), head: { reply: 1 } }]);
-  s.putMessages("c1", [{ conv_id: "c1", seq: 3, kind: "edit", body: "改后", head: { edited_at: 1792660000000 } }]);
+  s.putMessages("c1", [{ ...m(3, "原文"), head: { reply: 1 } }]);
+  s.putMessages("c1", [{ ...m(3, "改后"), head: { edited_at: 1792660000000 } }]);
   const rows = s.messages("c1");
-  assert.equal(rows.length, 1, "编辑不得新增行");
-  assert.equal(rows[0]!.body, "改后");
-  assert.equal(rows[0]!.kind, "text", "存储层保留原消息类型(不把 edit 当消息类型)");
-  assert.equal((rows[0]!.head as Record<string, unknown>).edited_at, 1792660000000);
-  assert.equal((rows[0]!.head as Record<string, unknown>).reply, 1, "原有 head 键保留");
+  assert.equal(rows.length, 1, "不得新增行");
+  assert.equal(rows[0]!.body, "原文", "消息不可变:非墓碑更新一律忽略");
+  assert.equal(rows[0]!.kind, "text");
+  assert.equal((rows[0]!.head as Record<string, unknown>).reply, 1, "原有 head 保留");
+  assert.equal((rows[0]!.head as Record<string, unknown>).edited_at, undefined, "不接受 edit 补丁");
 });
 
 test("撤回 = 墓碑:清正文,保留 seq 与发送者,游标可越过", () => {
@@ -75,22 +75,13 @@ test("快照往返:恢复后消息/游标一致", () => {
   assert.deepEqual(s2.messages("c1").map((x) => x.body), ["五", "六"]);
 });
 
-test("补拉带回的已编辑正文(kind 仍为 text,edited_at 更新)必须覆盖本地旧正文", () => {
+test("历史 edited_at 字段不产生覆盖语义(编辑已移除)", () => {
   const s = new MemoryStore();
   s.putMessages("c1", [m(1, "原文", { head: {} })]);
-  // 补拉结果:后端把编辑后的正文放在同一 seq 上,kind 还是 text
-  s.putMessages("c1", [m(1, "改后", { head: { edited_at: 1792660000000, edit_count: 1 } })]);
+  s.putMessages("c1", [m(1, "旧实现里的改后", { head: { edited_at: 1792660000000, edit_count: 1 } })]);
   const rows = s.messages("c1");
   assert.equal(rows.length, 1);
-  assert.equal(rows[0]!.body, "改后", "旧实现会丢弃被编辑的正文");
-  assert.equal((rows[0]!.head as Record<string, unknown>).edited_at, 1792660000000);
-});
-
-test("edited_at 更旧的重复行不得覆盖本地较新正文", () => {
-  const s = new MemoryStore();
-  s.putMessages("c1", [m(1, "第二版", { head: { edited_at: 200 } })]);
-  s.putMessages("c1", [m(1, "第一版", { head: { edited_at: 100 } })]);
-  assert.equal(s.messages("c1")[0]!.body, "第二版");
+  assert.equal(rows[0]!.body, "原文", "没有墓碑语义的同 seq 行一律忽略");
 });
 
 test("墓碑是终态:之后到达的旧正文不得让消息复活", () => {

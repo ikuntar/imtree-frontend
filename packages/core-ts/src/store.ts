@@ -3,10 +3,10 @@
  *
  * 只存"协议真相"需要的部分:消息(以 seq 为键)、每个会话的补拉游标、已读水位。
  *
- * 两条硬语义:
- *  1. **seq 是唯一键**:同 seq 重复投递必须幂等(不产生第二行);
- *  2. **原地更新**:编辑(kind=edit)/撤回(墓碑)都是对既有 seq 的更新,不新增行、不占新 seq
- *     (§4.3 单真相系统的红利)。因此 putMessages 对已存在的 seq 只在"带更新语义"时覆盖。
+ * 两条硬语义(2026-12-24 起消息不可编辑,只有撤回是原地更新):
+ *  1. **seq 是唯一键**:同 seq 重复投递必须幂等(不产生第二行、不覆盖正文);
+ *  2. **原地更新**:撤回(墓碑)是对既有 seq 的改写,不新增行、不占新 seq
+ *     (§4.3 单真相系统的红利);墓碑是终态,之后到达的旧正文不得复活它。
  */
 
 export interface StoredMessage {
@@ -31,7 +31,7 @@ export interface ConvState {
   maxSeq: number;
   /**
    * 本地已应用到的**会话变更计数**(`GET /v1/convs` 的 `rev`,第三批 #2)。
-   * 与 meta.rev 比对即知"有没有编辑/撤回/改名/成员变动"要拉,不必重拉最近 N 条。
+   * 与 meta.rev 比对即知"有没有撤回/改名/成员变动"要拉,不必重拉最近 N 条。
    */
   revCursor?: number;
 }
@@ -52,7 +52,7 @@ export interface ConvMeta {
   members_read: Record<string, number>;
   /** 最后一条非墓碑消息时间(epoch **毫秒**;服务端字段,仅作分页序,本地排序另算)。 */
   updated_ts: number;
-  /** 变更计数(编辑/撤回/改名/成员变动都会 +1);本地存它当"要不要拉 changes"的游标。 */
+  /** 变更计数(撤回/改名/成员变动都会 +1;编辑已移除);本地存它当"要不要拉 changes"的游标。 */
   rev?: number;
   /** 我在该会话的角色(v1 只有 owner/member)。 */
   myRole?: "owner" | "admin" | "member";
@@ -63,7 +63,7 @@ export interface ConvMeta {
 export interface Store {
   getConv(convId: string): ConvState | undefined;
   putConv(state: ConvState): void;
-  /** 写入消息:新 seq 追加;已存在 seq 仅当带"更新语义"(edit/revoke 墓碑/更新 edited_at)时覆盖。 */
+  /** 写入消息:新 seq 追加;已存在 seq 仅当是"撤回墓碑"时覆盖(消息不可编辑)。 */
   putMessages(convId: string, msgs: StoredMessage[]): void;
   messages(convId: string, fromSeq?: number, toSeq?: number): StoredMessage[];
   /** 本地按"最后一条消息的 msg_ts(毫秒)+ seq"排序(不依赖服务端 updated_ts)。 */
@@ -86,34 +86,22 @@ export interface StoreSnapshot {
   metas?: ConvMeta[];
 }
 
-/** 带"更新语义"的判定:编辑/撤回是要覆盖既有行的,其余重复投递一律忽略。 */
+/** 带"更新语义"的判定:只有撤回墓碑覆盖既有行;其余重复投递一律忽略(消息不可变)。 */
 export function isUpdate(kind: string, tombstone?: boolean): boolean {
-  return kind === "edit" || kind === "revoke" || Boolean(tombstone);
-}
-
-/** 取出消息的编辑时刻(毫秒;没有则 0)。 */
-function editedAt(m: StoredMessage): number {
-  const v = m.head?.edited_at;
-  return typeof v === "number" ? v : 0;
+  return kind === "revoke" || Boolean(tombstone);
 }
 
 /**
  * 重复 seq 是否应当覆盖既有行。
- *
- * 背景(PLAN M1-④):补拉带回的"已被编辑的正文"其 `kind` 仍是原类型(`text`),
- * 只有 `head.edited_at` 变了。所以判定不能只看 kind:
- *  - 墓碑(revoke/tombstone)恒覆盖,且覆盖后不接受任何非墓碑回填(防僵尸复活);
- *  - 带 `head.edited_at` 且比本地大 → 覆盖(补拉拿回编辑后的正文);
- *  - 在线推送的 `kind=edit`(补丁)照旧覆盖。
+ *  - 墓碑(revoke/tombstone)恒覆盖;
+ *  - 墓碑是终态:覆盖后不接受任何非墓碑回填(防旧正文复活);
+ *  - 其余同 seq 重复投递(消息不可编辑)一律忽略。
  */
 export function shouldApplyUpdate(prev: StoredMessage | undefined, next: StoredMessage): boolean {
   if (!prev) return true;
   const nextTomb = next.kind === "revoke" || Boolean(next.tombstone);
-  const prevTomb = prev.kind === "revoke" || Boolean(prev.tombstone);
   if (nextTomb) return true;
-  if (prevTomb) return false; // 墓碑是终态:不许旧正文复活
-  if (next.kind === "edit") return true;
-  return editedAt(next) > editedAt(prev);
+  return false;
 }
 
 export class MemoryStore implements Store {
@@ -142,25 +130,8 @@ export class MemoryStore implements Store {
         box.set(m.seq, m);
         continue;
       }
-      if (m.kind === "revoke" || m.tombstone) {
-        // 撤回 = 墓碑:清正文/附件,保留 seq 与发送者(游标照常越过)
-        box.set(m.seq, { ...prev, kind: "revoke", body: undefined, head: undefined, tombstone: true });
-      } else if (m.kind === "edit") {
-        // 编辑是"补丁":改正文/head,消息类型仍是原文类型(显示层不把编辑当成一种消息)
-        box.set(m.seq, {
-          ...prev,
-          body: m.body,
-          head: { ...(prev.head ?? {}), ...(m.head ?? {}) },
-        });
-      } else {
-        // 补拉带回的"已编辑正文":kind 仍是 text,但 edited_at 更新 → 整行覆盖正文
-        box.set(m.seq, {
-          ...prev,
-          body: m.body,
-          head: { ...(prev.head ?? {}), ...(m.head ?? {}) },
-          msg_ts: m.msg_ts ?? prev.msg_ts,
-        });
-      }
+      // 只有墓碑能覆盖既有行(撤回 = 终态:清正文/附件,保留 seq 与发送者,游标照常越过)
+      box.set(m.seq, { ...prev, kind: "revoke", body: undefined, head: undefined, tombstone: true });
     }
   }
 

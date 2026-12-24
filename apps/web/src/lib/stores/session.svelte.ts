@@ -625,7 +625,7 @@ export class SessionStore {
   }
 
   /** 免登录能力探测/发码(登录页用,不带任何 token)。 */
-  fetchAuthCapabilities(server: string): Promise<{ email_code_enabled: boolean }> {
+  fetchAuthCapabilities(server: string): Promise<{ email_code_enabled: boolean; email_login_enabled?: boolean }> {
     const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
     return http.authCapabilities();
   }

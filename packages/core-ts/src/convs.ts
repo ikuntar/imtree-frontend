@@ -25,9 +25,9 @@ export interface ConvListItem {
   members: string[];
   /** 我在该会话的角色(第三批 #5):v1 只会出现 owner/member。 */
   myRole: "owner" | "admin" | "member";
-  /** 被管理员冻结(只读):发新消息/加人/踢人/改名会被拒,编辑撤回仍可。 */
+  /** 被管理员冻结(只读):发新消息/加人/踢人/改名会被拒,撤回仍可(消息不可编辑)。 */
   frozen: boolean;
-  /** 会话变更计数(第三批 #2):编辑/撤回/改名/成员变动都会 +1;与本地游标比对决定是否要拉 changes。 */
+  /** 会话变更计数(第三批 #2):撤回/改名/成员变动都会 +1(编辑已移除);与本地游标比对决定是否要拉 changes。 */
   rev: number;
   /** 未读条数 = max_seq − last_read_seq(服务端不另设未读接口)。 */
   unread: number;

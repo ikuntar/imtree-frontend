@@ -285,7 +285,7 @@ test("刷新页面不丢待发消息(服务重启后队列按原 client_msg_id �
   await svc2.dispose();
 });
 
-test("变更同步:按 rev 拉 changes,把离线的编辑/撤回补回本地", async () => {
+test("变更同步:按 rev 拉 changes,把离线的撤回补回本地", async () => {
   const convId = "c-1";
   let changesCalls = 0;
   const withChanges: FetchLike = async (url, init) => {
@@ -299,17 +299,6 @@ test("变更同步:按 rev 拉 changes,把离线的编辑/撤回补回本地", a
         has_more: false,
         changes: [
           { seq: 1, rev: 6, kind: "revoke", sender_id: "u-bob", body: "", created_at: 1000, updated_at: 2000 },
-          {
-            seq: 2,
-            rev: 7,
-            kind: "text",
-            sender_id: "u-bob",
-            body: "改后正文",
-            created_at: 1100,
-            edited_at: 2100,
-            edit_count: 1,
-            updated_at: 2100,
-          },
         ],
       });
     }
@@ -327,11 +316,11 @@ test("变更同步:按 rev 拉 changes,把离线的编辑/撤回补回本地", a
   svc.store.putMeta({ ...meta, rev: 7 });
 
   const applied = await svc.syncChanges(convId);
-  assert.equal(applied, 2);
+  assert.equal(applied, 1);
   const rows = svc.store.messages(convId);
   assert.equal(rows.find((r) => r.seq === 1)?.tombstone, true, "撤回变成墓碑");
   assert.equal(rows.find((r) => r.seq === 1)?.body, undefined);
-  assert.equal(rows.find((r) => r.seq === 2)?.body, "改后正文", "编辑后的正文被覆盖");
+  assert.equal(rows.find((r) => r.seq === 2)?.body, "原文二", "其它消息不受影响");
   assert.equal(svc.store.getConv(convId)?.revCursor, 7, "游标推进到服务端 rev");
 
   const before = changesCalls;

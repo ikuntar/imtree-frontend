@@ -10,7 +10,7 @@
  *
  * 对界面只暴露「状态 + 命令」:
  *   订阅 subscribe(fn) / 状态 state / 会话 listConvs() / 消息 messages(conv)
- *   命令 login / openConv / sendText / markRead / edit / revoke / createP2P / createGroup / renameGroup
+ *   命令 login / openConv / sendText / markRead / revoke / createP2P / createGroup / renameGroup
  */
 
 import { ImtreeClient, NoCredentialsError, RefreshReplayedError } from "./client.ts";
@@ -18,7 +18,7 @@ import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
 import { HttpError, ImtreeHttp, secToMs, toEpochMs } from "./http.ts";
 import { FileUploader } from "./files.ts";
 import type { UploadProgress, UploadResult, UploadSource } from "./files.ts";
-import type { ConvFilesParams, FetchLike, GrantRow } from "./http.ts";
+import type { AdminMailConfig, AdminMailPut, AdminMailTestResult, ConvFilesParams, FetchLike, GrantRow } from "./http.ts";
 import { ConvDirectory } from "./convs.ts";
 import type { ConvListItem } from "./convs.ts";
 import { PersistentStore } from "./store-persist.ts";
@@ -29,20 +29,16 @@ import type { KvBackend } from "./kv.ts";
 import type { Transport } from "./transport.ts";
 import { bareUserId } from "./user.ts";
 
-/** changes 的一行 → 本地消息行(kind=revoke 就是墓碑;created_at 是毫秒)。 */
+/** changes 的一行 → 本地消息行(kind=revoke 就是墓碑;created_at 是毫秒)。消息不可编辑,changes 只同步撤回。 */
 function toStoredFromChange(convId: string, row: Record<string, unknown>): StoredMessage {
   const kind = String(row.kind ?? "text");
   const tombstone = kind === "revoke";
-  const head: Record<string, unknown> = {};
-  if (typeof row.edited_at === "number") head.edited_at = row.edited_at;
-  if (typeof row.edit_count === "number") head.edit_count = row.edit_count;
   return {
     conv_id: convId,
     seq: Number(row.seq),
     sender_id: row.sender_id === undefined ? undefined : String(row.sender_id),
     kind: tombstone ? "revoke" : kind,
     body: tombstone ? undefined : row.body === undefined ? undefined : String(row.body),
-    head: Object.keys(head).length > 0 ? head : undefined,
     msg_ts: typeof row.created_at === "number" ? row.created_at : undefined,
     tombstone: tombstone || undefined,
   };
@@ -173,7 +169,7 @@ export class ChatService {
       this.emit({ kind: "state", state: ev.state! });
       if (ev.state === "online") {
         this.wakeOnlineWaiters();
-        // 断线期间的编辑/撤回/改名/成员变动都要认领:
+        // 断线期间的撤回/改名/成员变动都要认领(消息不可编辑):
         // 先刷列表拿到最新 rev(否则本地 meta.rev 是旧的,changes 永远不会触发),再同步差异
         if (this.self) void this.refreshConvs().catch(() => {});
       }
@@ -301,9 +297,9 @@ export class ChatService {
   }
 
   /**
-   * 变更同步(第三批 #2):把「离线期间的编辑/撤回/改名/成员变动」按 `rev` 精确补回来。
+   * 变更同步(第三批 #2):把「离线期间的撤回/改名/成员变动」按 `rev` 精确补回来(消息不可编辑,2026-12-24 起只同步撤回)。
    *
-   * 为什么要它:PULL 只按 seq 区间补新消息,而编辑/撤回是**原地改写旧 seq**、不产生新 seq ——
+   * 为什么要它:PULL 只按 seq 区间补新消息,而撤回是**原地改写旧 seq**、不产生新 seq ——
    * 离线期间别人撤回的那条,单纯 PULL 永远看不到。`GET /v1/convs/{id}/changes?since_rev=`
    * 按会话变更计数返回"变过的行",本地按 seq 覆盖即可(幂等)。
    * 首次见到某会话(没有本地游标)时直接把游标对齐到服务端 rev,不做历史回填。
@@ -391,10 +387,6 @@ export class ChatService {
       meta.members_read[this.self?.userId ?? ""] = seq;
       this.store.putMeta(meta);
     }
-  }
-
-  async edit(convId: string, seq: number, body: string): Promise<void> {
-    await this.client.editMessage(convId, seq, body);
   }
 
   async revoke(convId: string, seq: number): Promise<void> {
@@ -508,6 +500,23 @@ export class ChatService {
       ...r,
       entries: (r.entries ?? []).map((e) => ({ ...e, ts: secToMs(e.ts) })),
     };
+  }
+
+  /** 邮件服务配置(管理面热配;密码永不回传)。 */
+  adminMailConfig(): Promise<AdminMailConfig> {
+    return this.http.adminMail();
+  }
+
+  adminSaveMail(body: AdminMailPut): Promise<AdminMailConfig> {
+    return this.http.adminPutMail(body);
+  }
+
+  adminResetMailConfig(): Promise<AdminMailConfig> {
+    return this.http.adminResetMail();
+  }
+
+  adminTestMail(to?: string): Promise<AdminMailTestResult> {
+    return this.http.adminTestMail(to);
   }
 
   // ---------------------------------------------------------------- 服务控制面(M4)

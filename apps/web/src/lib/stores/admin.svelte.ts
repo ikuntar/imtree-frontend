@@ -8,6 +8,9 @@ import type {
   AdminAuditResp,
   AdminConvRow,
   AdminInviteRow,
+  AdminMailConfig,
+  AdminMailPut,
+  AdminMailTestResult,
   AdminUserDetail,
   AdminUserRow,
 } from "@imtree/core/browser";
@@ -45,6 +48,11 @@ export class AdminStore {
   inviteCode = $state<{ id: string; code: string } | null>(null);
   /** 刚重置出的口令(明文只留内存)。 */
   resetPwd = $state<{ id: string; name: string; password: string; generated: boolean } | null>(null);
+  /** 管理台·邮件:当前生效配置(null=还没读到)。 */
+  adminMail = $state<AdminMailConfig | null>(null);
+  /** 最近一次测试发信诊断结果(null=本次未测)。 */
+  adminMailTest = $state<AdminMailTestResult | null>(null);
+  adminMailBusy = $state(false);
   /** 取一次角色(失败不影响主流程:管理入口只是不出现)。 */
   async loadRole(): Promise<void> {
     if (!this.app.svc) return;
@@ -234,6 +242,67 @@ export class AdminStore {
       });
     } catch (e) {
       this.app.error = friendlyAdminError(e);
+    }
+  }
+
+  /** 邮件配置(管理面热配;密码永不回传)。失败只报错,不伪造空配置。 */
+  async loadAdminMail(): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      this.adminMail = await this.app.svc.adminMailConfig();
+      this.adminMailTest = null;
+    } catch (e) {
+      this.adminMail = null;
+      this.app.error = friendlyAdminError(e);
+    }
+  }
+
+  /** 保存动态配置并热生效;成功后用服务端回包刷新 `adminMail`。 */
+  async saveAdminMail(body: AdminMailPut): Promise<boolean> {
+    if (!this.app.svc) return false;
+    this.adminMailBusy = true;
+    try {
+      this.adminMail = await this.app.svc.adminSaveMail(body);
+      this.app.error = null;
+      this.app.notice = "邮件配置已保存,已热生效(无需重启)。";
+      return true;
+    } catch (e) {
+      this.app.error = friendlyAdminError(e);
+      return false;
+    } finally {
+      this.adminMailBusy = false;
+    }
+  }
+
+  /** 删除 DB 动态配置,回落到 env/config/默认值。 */
+  async resetAdminMail(): Promise<boolean> {
+    if (!this.app.svc) return false;
+    this.adminMailBusy = true;
+    try {
+      this.adminMail = await this.app.svc.adminResetMailConfig();
+      this.app.error = null;
+      this.app.notice = "已删除动态配置,回落到启动配置。";
+      return true;
+    } catch (e) {
+      this.app.error = friendlyAdminError(e);
+      return false;
+    } finally {
+      this.adminMailBusy = false;
+    }
+  }
+
+  /** 发一封测试邮件(失败也回 200 诊断 JSON,展示 stage/error,不抛错)。 */
+  async testAdminMail(to: string): Promise<void> {
+    if (!this.app.svc) return;
+    this.adminMailTest = null;
+    this.adminMailBusy = true;
+    try {
+      this.adminMailTest = await this.app.svc.adminTestMail(to.trim() || undefined);
+      this.app.error = null;
+    } catch (e) {
+      this.app.error = friendlyAdminError(e);
+    } finally {
+      this.adminMailBusy = false;
     }
   }
 

@@ -1001,35 +1001,6 @@ dialog.dlg:not([open]) {
   }
 }
 
-.msg__edit {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 240px;
-}
-
-.msg__edit textarea {
-  min-height: 56px;
-  padding: 8px 10px;
-  border: 1px solid var(--hue-line);
-  border-radius: var(--radius-card);
-  background: var(--surface);
-  font-size: var(--fs-body);
-  resize: vertical;
-  outline: none;
-}
-
-.msg__edit textarea:focus {
-  border-color: var(--hue);
-  box-shadow: 0 0 0 3px var(--hue-wash);
-}
-
-.msg__editrow {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
-
 .chat__jump {
   position: absolute;
   left: 50%;
@@ -2008,6 +1979,36 @@ dialog.dlg:not([open]) {
   margin: 0;
   font-size: var(--fs-small);
   color: var(--faint);
+}
+
+.admin__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.admin__check input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  accent-color: var(--hue);
+}
+
+.acct__fields .field {
+  margin-bottom: 0;
+}
+
+.acct__fields .field > span {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+
+.field select.input {
+  width: 100%;
 }
 
 .chain {

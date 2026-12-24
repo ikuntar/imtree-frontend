@@ -12,7 +12,7 @@
  */
 
 import { ChatService, IdbKv, WebSocketTransport } from "@imtree/core/browser";
-import type { AdminUserRow, ServiceEvent } from "@imtree/core/browser";
+import type { AdminMailPut, AdminUserRow, ServiceEvent } from "@imtree/core/browser";
 
 import { demoConvs } from "./demo.ts";
 import type { UiMessage } from "./demo.ts";
@@ -95,7 +95,7 @@ export class AppState {
   ) : Promise<void> { return this.session.register(server, inviteCode, username, password, logicalServer, email, emailCode); }
   login(server: string, username: string, password: string, logicalServer?: string) : Promise<void> { return this.session.login(server, username, password, logicalServer); }
   loginWithEmailCode(server: string, email: string, code: string, logicalServer?: string) : Promise<void> { return this.session.loginWithEmailCode(server, email, code, logicalServer); }
-  fetchAuthCapabilities(server: string) : Promise<{ email_code_enabled: boolean }> { return this.session.fetchAuthCapabilities(server); }
+  fetchAuthCapabilities(server: string) : Promise<{ email_code_enabled: boolean; email_login_enabled?: boolean }> { return this.session.fetchAuthCapabilities(server); }
   sendLoginEmailCode(server: string, email: string) : Promise<{ status: string; cooldown_secs: number }> { return this.session.sendLoginEmailCode(server, email); }
   sendRegisterEmailCode(server: string, email: string, inviteCode: string) : Promise<{ status: string; cooldown_secs: number }> { return this.session.sendRegisterEmailCode(server, email, inviteCode); }
   logout() : Promise<void> { return this.session.logout(); }
@@ -126,7 +126,6 @@ export class AppState {
   dissolveGroup() : Promise<void> { return this.chat.dissolveGroup(); }
   leaveGroup() : Promise<void> { return this.chat.leaveGroup(); }
   revokeMessage(m: UiMessage) : Promise<void> { return this.chat.revokeMessage(m); }
-  editMessage(m: UiMessage, body: string) : Promise<void> { return this.chat.editMessage(m, body); }
   retryFailed(m: UiMessage) : Promise<void> { return this.chat.retryFailed(m); }
   displayName(senderId: string) : string { return this.chat.displayName(senderId); }
 
@@ -247,6 +246,15 @@ export class AppState {
   loadAdminConvs(reset = true) : Promise<void> { return this.admin.loadAdminConvs(reset); }
   loadMoreAdminConvs() : Promise<void> { return this.admin.loadMoreAdminConvs(); }
   freezeConv(convId: string, freeze: boolean) : Promise<void> { return this.admin.freezeConv(convId, freeze); }
+  get adminMail() { return this.admin.adminMail; }
+  set adminMail(v) { this.admin.adminMail = v; }
+  get adminMailTest() { return this.admin.adminMailTest; }
+  set adminMailTest(v) { this.admin.adminMailTest = v; }
+  get adminMailBusy() { return this.admin.adminMailBusy; }
+  loadAdminMail() : Promise<void> { return this.admin.loadAdminMail(); }
+  saveAdminMail(body: AdminMailPut) : Promise<boolean> { return this.admin.saveAdminMail(body); }
+  resetAdminMail() : Promise<boolean> { return this.admin.resetAdminMail(); }
+  testAdminMail(to: string) : Promise<void> { return this.admin.testAdminMail(to); }
   loadAudit() : Promise<void> { return this.admin.loadAudit(); }
 }
 

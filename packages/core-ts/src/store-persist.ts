@@ -102,7 +102,7 @@ export class PersistentStore implements Store {
   putMessages(convId: string, msgs: StoredMessage[]): void {
     this.inner.putMessages(convId, msgs);
     for (const m of msgs) {
-      // 合并后的真实行(可能被 edited_at/墓碑覆盖过)才是要落盘的
+      // 合并后的真实行(可能被撤回墓碑覆盖过)才是要落盘的
       const row = this.inner.messages(convId, m.seq - 1, m.seq)[0];
       if (row) this.dirtyMsgs.add(msgKey(convId, row.seq));
     }

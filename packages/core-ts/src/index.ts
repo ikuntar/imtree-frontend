@@ -42,7 +42,7 @@ export type { TcpTransportOptions } from "./transport.ts";
 export { WebSocketTransport } from "./ws.ts";
 export type { WsTransportOptions } from "./ws.ts";
 export type { AuthOk, ClientEvent, ClientOptions, ClientState, PullResult, SendResult } from "./client.ts";
-export { bareUserId, asPrincipal, sameUser } from "./user.ts";
+export { bareUserId, asPrincipal, sameUser, isReservedUserIdName } from "./user.ts";
 export { FileUploader, planChunks, UploadError, fmtSize, DEFAULT_CHUNK_SIZE, MAX_FILE_SIZE, HARD_CAP } from "./files.ts";
 export type { UploadSource, UploadResult, UploadProgress, UploadLedger, ChunkPlan } from "./files.ts";
 export { Sha256, sha256Hex, sha256Blob } from "./sha256.ts";
