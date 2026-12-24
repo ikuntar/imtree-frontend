@@ -1,6 +1,6 @@
 # imtree 客户端顶层设计
 
-状态:v3(2026-12-24)· 契约快照取自后端 `83f7cd0`(见 `交付说明.md`);G/E 系列诉求已全部处置,不再逐条追
+状态:v3(2026-12-24)· 契约快照取自后端 `82883e7`(见 `交付说明.md`);G/E 系列诉求已全部处置,不再逐条追
 契约来源:`docs/`(后端文档包,只读快照,**不在此处改**)。本文只写前端自己的决定(结构/不变量/假设)。
 开发路线与验收:`PLAN-FRONTEND.md`(M0–M8);任务勾选:`TASKS.md`;给后端的请求:`BACKEND-REQUESTS-batch3.md`;
 界面规范(风格/布局/状态/文案口径):`UI-SPEC.md`。
@@ -507,3 +507,15 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 - `grants.kind` 区分长期策略(auth=acl, exp=0)与短时凭证;`revoked_reason` 回答"为什么失效"。
 - 已知缺口:属主解绑后自己也会从 `/v1/shares` 消失(`ListSharesForUser` 没有 owner 分支),
   已登记交接文档 §11;前端在解绑前加了二次确认。
+
+## 14. 桌面端/移动端在软件内配置本机资源（2026-12-24 需求，待后端）
+
+用户口径：桌面端和 Android App 要能在软件内声明本机服务与共享目录，而不是只在节点配置文件里写。现状后端只有节点侧声明（`SVC_REG`/`node.json`/`config.node`）与消费端；`82883e7` 只补了 LAN 转发入口，不是配置入口。完整交接（现状证据/API 草案/验收线/风险）见 `BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md`。
+
+前端目标形态（待后端 P0-1/P0-2 落地后实现）：
+
+- 入口只在桌面壳 / Android 壳：「我的」页新增「本机资源」卡片（Web 不渲染：浏览器不能当节点，D6 边界不变）；含节点启停/状态、本机服务表（service_id/名称/协议/本机 host:port/bind_conv/LAN relay opt-in）、共享目录表（name/本机目录/bind_conv）。
+- 节点身份：登录态自助 enroll（CSR，私钥存 DPAPI/Keystore），节点证书与绑定账号一致；登出/停用清证书并停节点。
+- 声明通道：本地配置直接喂给壳内节点核心（方案 A `pkg/nodecore` 优先），经既有 `SVC_REG` 注册；不在云端在线编辑节点表（v1 不做）。
+- 不做：Web 端注册；浏览器直连节点；UDP/`/proxy/` 走 LAN relay。
+- 依赖：`BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md` P0-1（节点自助签发/吊销端点）与 P0-2（公共包 vs 分发二进制拍板）。

@@ -24,7 +24,7 @@
 - 局域网资源节点:只做资源共享代理和转发;宿主共享目录;出站长连接(隧道)接入;不存消息
 - 客户端:网页(控制面 + HTTP/云盘数据面)、小客户端(通用数据面)、WireGuard 轮廓(手机/整机)
 
-局部性原则:用户与资源同局域网 → 局域网直传不经云端;否则经云端转发(流式,不落盘)。
+局部性原则:用户与资源同局域网 → 优先经节点 LAN 转发入口(2026-12-24:云端鉴权、数据不过云)或既有 opt-in 直传,否则经云端转发(流式,不落盘)。
 局域网断网:内部共享照常(设计内行为),对外不可用。
 
 ## 4. 文件双模式
@@ -104,6 +104,7 @@ system_settings(key,value_json,updated_by,updated_at) · mail_send_log(id,day_ut
 | Web 七层代理 | Web 前端不承载 `/proxy/*`(纯网页用户无转发能力);转发/挂载只存在于装了原生引擎的机器;/proxy 保持 Bearer 头供脚本与原生客户端 |
 | 引擎库化(2026-10-21/22 拍板) | `internal/clid` → `pkg/imtreeclient`(StateStore/运行期映射/结构化事件/daemon 守护模式);**module 路径不改**(2026-10-22 定档:自用,前端 go.work+replace,tag 锁版本;需外地 go get 时再做全局改名)。pkg 在仓库根下可 import `internal/*`,故 frame/auth/pki 不迁移 |
 | 撤回权限(2026-10-21 拍板,G-14;2026-12-24 编辑移除) | 撤回=作者或管理员;**作者撤回窗口 120 秒**,管理员不受窗口限制(治理动作落审计);**消息不可编辑**(发送后仅可撤回,原「编辑仅作者」已废止);机制沿用 PROTOCOL §4.3 墓碑原地更新 |
+| LAN 节点转发(2026-12-24 拍板) | 同局域网客户端优先走**节点 LAN 转发入口**,不直接暴露服务端口:`STREAM_OPEN(lan_relay=true)` 云端照常 `canConnect`/scope/服务存活判定;节点启用了 `lan_relay` 时云端**不开云端流、不占并发槽**,回 ACK `{transport:"lan_relay", relay_addr, ticket, node_id, expires_at}`(一次性内存 ticket,TTL 15s,绑定 uid/设备/节点/服务);客户端与节点 TLS1.3(根 CA + ServerName=`node_id`,节点持 ServerAuth-only CN/DNS SAN=node_id 证书)握手后发 ticket,节点经已有节点证书隧道 `LAN_AUTH_REQ(0x92)` 给云端原子消费并**重新**验服务/属主/canConnect 后回 `LAN_AUTH_RESP(0x93)`;节点仅拨 `services[service_id]` 的本地 TCP(非 UDP)并双向透传;任何 LAN 失败且未转发业务字节则回落普通 `STREAM_OPEN` 云端 relay(永久兜底),已开始数据不中途迁移。节点入口默认关闭,显式配置 `lan_relay`;数据不过云故无云端逐字节限速/实时断流,节点按本地并发上限执行,云端在 LAN_AUTH_REQ 核验时留开流审计(不报字节用量);旧 `svc_lan_map` 直连是另一 opt-in 模式,不复用字段语义 |
 | 服务绑群(2026-10-22 拍板,协议 v1.1) | 服务可绑定会话(`SvcEntry.bind_conv`,可选字段,旧节点字节不变);该会话成员即可连接(SVC_LIST/STREAM_OPEN/代理同口径,退群即失效);绑定会话不存在时注册照常成功、绑定丢弃 |
 | 内置资源节点(2026-12-23 默认;2026-12-24 归属修正) | 同机部署在 imtreed `config.json` 增 `node` 节:进程内起 `noded.NodeCore`,自动签发节点客户端证书(CN=node.id),经本机 `node_addr` mTLS + 标准 `SVC_REG` 注册(复用 `internal/noded`/`internal/services`/`internal/sharewebdav`,不直写注册表);**节点身份=证书(AUTH method=node_cert,主体 node:<id>),不建节点账号/口令**;资源属主=真实账号(`node.owner` id/用户名,缺省首个活跃 admin),经 `SVC_REG.owner` 解析落 `services.registered_by`/`shares.owner_id`/`nodes.owner_id`(migration v17);`services`/`shares`/`webdav`(默认仅回环)按节点配置语义;`svc_lan_map` 按服务 opt-in 直传(不配=relay,同机中继仅本机回环一跳);同局域网直传仍须本地服务真的监听 LAN 地址且显式 opt-in;远程局域网主机仍用独立 `imtree-node`+`node.json`(同样用 `owner` 与节点证书,不用节点账号),不做云端在线编辑节点本机路径/证书 |
 | 用户名唯一(2026-10-21 拍板,G-17) | `users.name` 加 UNIQUE;建号/邀请核销重名 → 409 `ERR_CONFLICT`;存量库重名时拒绝启动并点名(改名后重启) |

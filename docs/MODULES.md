@@ -27,7 +27,7 @@
 | internal/store | SQLite 数据层(单写队列 WAL):12 表 CRUD、幂等窗、GC 判据、grants/shares/nodes |
 | internal/files | 云盘:分片上传/断点续传/sha256/配额/GC/水位/缩略图(256/1024 JPEG) |
 | internal/sharewebdav | 共享目录 WebDAV(Class 1 无锁;原子写+symlink 拦截;默认仅回环) |
-| internal/noded | 资源节点核心:节点证书 AUTH(node_cert)、服务注册、TCP 桥/UDP 伪连接转发、本地服务桥、退避重连 |
+| internal/noded | 资源节点核心:节点证书 AUTH(node_cert)、服务注册、TCP 桥/UDP 伪连接转发、本地服务桥、退避重连;可选 LAN 转发入口(TLS1.3 + ticket + 经隧道回云端核验,2026-12-24) |
 | internal/embeddednode | 内置资源节点装配(imtreed 同进程):拉起 NodeCore + 内置 WebDAV;同机回环 mTLS 自注册,资源属主真实账号,不直写注册表 |
 | internal/services | 服务注册表(内存):service_id→节点/属主/在线(授权判定的资源属主来源) |
 | internal/adapters | 胶水层:api 的 Store/Auth 接口 → store/auth 实现(身份前缀归一) |
@@ -39,7 +39,7 @@
 | internal/auth | 账号/口令(argon2id)/邀请/L1 核销/L2 JWT(EdDSA)/设备绑定(DPoP 式)/agent token/吊销族 |
 | internal/pki | 自产 CA 与叶证书签发、令牌密钥环(双钥重叠轮换) |
 | internal/httpx | HTTP 横切中间件:CORS(白名单/预检/暴露头),Flusher/Hijacker 透传保流式与 WS 升级 |
-| pkg/imtreeclient | 引擎公共包(前端桌面壳/Android/Linux 复用):L1 登录、直传短路探测(失败回落 ERR_DIRECT_FAILED)、WebDAV 挂载/.reg、trust-ca;状态持久化 StateStore、稳定 device_id、运行期映射 Map/Unmap/Status、结构化事件 OnEvent、daemon 守护模式(unix socket / Windows 命名管道);2026-10-21 由 internal/clid 迁出 |
+| pkg/imtreeclient | 引擎公共包(前端桌面壳/Android/Linux 复用):L1 登录、直传短路探测(失败回落 ERR_DIRECT_FAILED)、LAN 节点转发(STREAM_OPEN lan_relay=true→TLS/ticket 握手→失败回落云端 relay,2026-12-24)、WebDAV 挂载/.reg、trust-ca;状态持久化 StateStore、稳定 device_id、运行期映射 Map/Unmap/Status、结构化事件 OnEvent、daemon 守护模式(unix socket / Windows 命名管道);2026-10-21 由 internal/clid 迁出 |
 | internal/audit | 审计哈希链(tamper-evident):Append/Query/Verify/Rotate(180 天热+归档) |
 
 ## 横切与运维

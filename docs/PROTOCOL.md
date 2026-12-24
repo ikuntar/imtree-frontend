@@ -73,10 +73,12 @@ offset  size  field     说明
 | 0x80 | DATA | C↔S | 二进制 | 服务流字节流(仅在对应 yamux 数据流上出现,§6) |
 | 0x90 | SVC_REG | node→S | JSON | 节点服务注册 |
 | 0x91 | SVC_LIST | S→C | JSON | 服务发现(§6.3 信封) |
+| 0x92 | LAN_AUTH_REQ | node→S | JSON | 节点 LAN 转发入口请求云端核验一次性 ticket(§6.4) |
+| 0x93 | LAN_AUTH_RESP | S→node | JSON | 云端对 LAN_AUTH_REQ 的核验应答(§6.4,rid 回填) |
 | 0xF0 | PING | 双向 | JSON | 心跳(隧道与会话共用) |
 | 0xF1 | PONG | 双向 | JSON | 心跳应答(回填 PING 的 rid) |
 
-未列 type 值:接收方必须忽略(不报错、不断连),供二期帧占用低段 0x24-0x2F、0x92-0x9F、0xF2-0xFF(0x21-0x23 已用于 GRP_*,2026-10-16)。
+未列 type 值:接收方必须忽略(不报错、不断连),供后续帧占用低段 0x24-0x2F、0x94-0x9F、0xF2-0xFF(0x21-0x23 已用于 GRP_*,0x92/0x93 已用于 LAN relay,2026-12-24)。
 
 未知值三档规则(勘误 2026-10-16,对齐实现现状):①未知**帧型**→忽略且不回、计数、不断连(上条);②未知 **enum 值**——MSG.kind 严格白名单,未知即 `ERR_BAD_FRAME` 断连;NOTE.type 未知值→忽略该帧并 ACK(不断连)。二者不一致为 v1 现状,v1.1 统一为「忽略该帧+回 ERR_UNSUPPORTED_VALUE,不断连」;③结构性非法(缺必填字段/类型不符)→拒帧回 ERR,MSG/REVOKE 类报文路径断连。
 
@@ -149,7 +151,7 @@ offset  size  field     说明
 **群主不能直接退群**(2026-10-29):owner 退群会让群进入无主态(没人能加人/改名/解散),故回
 `ERR_SCOPE_DENIED`,出路是解散群(HTTP `POST /v1/convs/{id}/dissolve`)或未来实现转让群主。
 
-**STREAM_OPEN**(C→S):`{stream_id*: string, service_id*: string, proto_hint: "tcp"|"udp", window_bytes: int(示意 65536)}`。应答为 ACK;随后字节走该流对应 yamux 数据流上的 DATA。
+**STREAM_OPEN**(C→S):`{stream_id*: string, service_id*: string, proto_hint: "tcp"|"udp", window_bytes: int(示意 65536), lan_relay?: bool}`。缺省/`lan_relay=false` 与 v1 完全一致;应答为 ACK,随后字节走该流对应 yamux 数据流上的 DATA。`lan_relay=true` 且节点注册了 LAN 转发入口(非 UDP)时,云端完成同一授权后不回云端流,改回 ACK `detail={service_id, transport:"lan_relay", node_id, relay_addr, ticket, expires_at}`(ticket 一次性、TTL 15s),客户端按 §6.4 直连节点入口;无入口/UDP 时照旧回 `transport:"relay"` 并开云端流。
 
 **DATA**(二进制,0x80):载荷 = 裸字节。规则:仅出现在已 ACK 的 STREAM_OPEN 所绑定的数据流上;网关原样透传,不缓存改写;分片由传输层(yamux 窗口)负责,帧级不分片。
 
@@ -157,9 +159,12 @@ offset  size  field     说明
 
 **CLOSE**(C↔S):`{stream_id*: string, reason: string, error_code: string(可选,取 §7 码)}`。
 
-**ACK**(S→C):`{rid_ref*: int, ok*: bool, detail: object(可空)}`——通用确认,PULL/NOTE/STREAM_OPEN/CLOSE/SVC_REG 均以此应答;失败一律转 ERR。
+**ACK**(S→C):`{rid_ref*: int, ok*: bool, detail: object(可空)}`——通用确认,PULL/NOTE/STREAM_OPEN/CLOSE/SVC_REG 均以此应答;失败一律转 ERR。STREAM_OPEN 的 detail 含 `service_id` 与 `transport`(`relay`|`lan_relay`);`lan_relay` 形态见上。
 
-**SVC_REG**(node→S):`{node_id*: string, owner?: string, services*: [服务条目,字段同 SVC_LIST 的 services 项(§6.3),不含 node.online 实时位], shares?: [共享目录声明(只增字段)]}`。应答 ACK;注册冲突回 ERR_SVC_CONFLICT;属主解析失败回 ERR_SCOPE_DENIED(见 §6.1)。
+**LAN_AUTH_REQ**(node→S):`{ticket*: string}`——节点 LAN 转发入口收到客户端 ticket 后经已有节点隧道发给云端核验;仅节点证书会话可发。
+**LAN_AUTH_RESP**(S→node):`{ok*: bool, service_id?: string, code?: string, message?: string}`——云端核验票据(一次性/未过期/绑定节点)并重新 `canConnect`/服务存活后应答;ok=true 时 `service_id` 为允许转发的目标,节点只可拨自己 Services 中该 id 的本地地址。
+
+**SVC_REG**(node→S):`{node_id*: string, owner?: string, lan_relay?: string(host:port,节点 LAN 转发入口通告;只增), services*: [服务条目,字段同 SVC_LIST 的 services 项(§6.3),不含 node.online 实时位], shares?: [共享目录声明(只增字段)]}`。应答 ACK;注册冲突回 ERR_SVC_CONFLICT;属主解析失败回 ERR_SCOPE_DENIED(见 §6.1)。
 
 **SVC_LIST**(S→C,可由 PULL 型控制帧或 HTTP 拉取;信封冻结):`{svc_schema*: int(=1), services*: [...]}`——完整字段见 §6.3。
 
@@ -292,6 +297,8 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
 > **v1.1 可选字段 `owner`(只增,2026-12-24):资源跟随真实账号,不跟随节点账号**。`SVC_REG.owner`=资源属主真实账号(user id 或用户名,也接受 `user:<id>`);服务端解析为**存活的非停用用户**后,把 `services.registered_by` / `shares.owner_id` / `nodes.owner_id` 以及内存注册表 `Entry.Owner` 全部落该属主(`user:<uid>`)。`node_cert` 会话节点**必填**(缺失/不存在/停用→`ERR_SCOPE_DENIED`);旧 `password` 节点会话可省略并回退会话用户为属主(兼容历史节点)。`owner` 仅决定资源归属,不改变节点证书身份校验(`CN` 仍须等于 `node_id`)。**边界**:节点证书证明“哪台机器在注册”,`owner` 是节点声明而非云端绑定(不覆盖他人既有资源:服务 id 属主冲突仍由持久化归属校验拦下);故节点证书签发须由管理员控制,泄露/滥发节点证书=可声明任一活跃账号归属新资源。
 >
 > **`SVC_REG.shares`(只增)**:节点声明的共享目录元数据 `[{name, path?, bind_conv?}]`,落 `shares` 行并归上述 `owner`。`svc_schema` 不变(=1)。
+>
+> **`SVC_REG.lan_relay`(只增,2026-12-24)**:节点启用了 LAN 转发入口时通告其 host:port(opt-in,默认空=无入口)。云端将其写入内存注册表该节点所有服务条目的 `node.relay`(SVC_LIST 随条目下发;持久化表不新增列)。旧节点不发=行为不变。
 
 ### 6.2 流路径
 1. 客户端 `STREAM_OPEN(stream_id, service_id)` → 网关验 grant/scope(`svc:connect`)+会话 ACL;
@@ -326,6 +333,15 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
 原则(逐条冻结):id 稳定 name 可弃;机器执行字段全在 spec 区且**缺省=最安全**(缺 limits=按全局默认、缺 direct_hint=relay、未知 proto=不可用);desc 等描述字段永不参与鉴权;经现有会话帧拉取,带 **svc_schema 兼容窗**:客户端必须忽略未知字段、对未知 enum 值取最安全缺省;schema 不兼容变更才升 svc_schema 号。well-known HTTP 发现二期且必带鉴权。
 
 > **v1.1 可选字段说明**:`bind_conv` 是**只增字段**,不升 `svc_schema`。语义与 §6.1 同:空/缺省 = 不绑会话(信封字节与 v1 一致);非空 = 仅该会话成员可连接。客户端可原样透传用于「按群分享」展示,但**机器不得据此自行放行**——授权裁决在网关(`STREAM_OPEN`),SVC_LIST 只回调用者已可连接的服务。
+> **`node.relay`(只增,2026-12-24)**:节点注册了 LAN 转发入口时,SVC_LIST 条目的 `node` 对象可带 `relay`(host:port,来自 `SVC_REG.lan_relay`);为空/缺省=节点无入口。它只是发现/提示字段,放行仍以 `STREAM_OPEN(lan_relay=true)` 的云端票据为准。
+
+### 6.4 LAN 节点转发(opt-in,不替代云端 relay)
+节点可另开 LAN 转发入口(默认关闭;显式 `lan_relay` 配置,独立 TLS 1.3 监听,ServerAuth-only 证书 CN 与 DNS SAN 均为 `node_id`),本地服务仍可只绑回环地址。流程:
+1. 客户端 `STREAM_OPEN(lan_relay=true)` → 云端鉴权通过且有节点入口 → ACK `lan_relay` + 一次性 ticket(绑定 uid/设备/节点/服务,TTL 15s,内存表,不落库) + `relay_addr`;云端不占云端流槽、不发 STREAM_OPEN 给节点。
+2. 客户端以根 CA 校验节点证书(ServerName=`node_id`)建立 TLS 1.3,发送一行 JSON `{"v":1,"ticket":"..."}\n`;节点经已有节点证书隧道发 `LAN_AUTH_REQ(ticket)` 给云端。
+3. 云端原子消费 ticket(错节点不得消耗他人票据),重新检查服务归属/存活/`canConnect` 后回 `LAN_AUTH_RESP(ok,service_id)`;节点只允许 `Services[service_id]` 的本地 TCP(非 UDP)地址,拨通后回一行 `{"ok":true}\n`,随后双向透传原始 TCP 字节。
+4. 任一 LAN 连接/TLS/握手/云端拒绝失败且客户端尚未转发业务字节 → 客户端回退普通 `STREAM_OPEN` 走云端 relay(永久兜底);已开始的流转发中断只关连接,不做中途迁移。
+5. 边界:ticket 不落日志/审计详情,为 TLS 信道内一次性 bearer(当前不绑定客户端临时密钥;防重放靠一次性+15s TTL);LAN 数据不享云端逐字节限速/实时审计,节点按本地并发上限执行,云端在 LAN_AUTH_REQ 核验时留开流审计(不报字节用量);云端不可达时无法核验新 LAN 连接,已有连接按 ACL 变更语义保留;UDP 与 `/proxy/` 不走本模式。旧 `svc_lan_map` 服务直连是另一 opt-in 模式,两者语义不复用。
 
 ## 7. 错误码表(统一 `ERR_*` 命名)
 

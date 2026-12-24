@@ -251,3 +251,12 @@
 - [x] 契约快照同步到后端 `83f7cd0`（`docs/` 共享文档 + `交付说明.md`；保留前端自有的 `WINDOWS-MOUNT.md` §7）；`DESIGN-FRONTEND.md` 补 §12.7 与编辑移除口径
 - [x] 开发/测试脚本适配后端浏览器 HTTPS 自签叶（每进程 ECDSA，不挂根 CA）：`gateway.py` 的 HTTPS 探针改为仅回环不校验证书（帧口仍 pin 根 CA）；`e2e-core.py` 的 ws 分支改 `NODE_TLS_REJECT_UNAUTHORIZED=0`;`e2e-web.mjs` 追加邮件页 4 项断言
 - [x] 验证（后端 `83f7cd0` + 脏文件 1）：`npm test`（91/91）、`npm run typecheck`、`npm run web:build`；`e2e-core.py both` TCP/WS 各 36/36（含离线撤回变更同步）；`e2e-web.mjs` 44/44；`gateway.py start --with-node` 节点证书+owner 注册通过（services/shares 属主=alice）；实测 `/v1/auth/capabilities` 两字段与 `/v1/admin/mail` GET/PUT/test/DELETE 全通
+
+## 等后端：桌面端/移动端软件内配置服务与共享目录（2026-12-24，交接 `BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md`）
+
+现状：后端 `82883e7` 只新增 LAN 节点转发入口（数据面），没有服务/共享目录声明或节点身份 HTTP 入口；前端当前只能消费、授权、绑定。
+- [ ] 后端 P0-1：节点自助 enroll / 列表 / 续期 / 吊销 HTTP 端点（CSR 签发，私钥不出 App；服务端绑定 node_id→owner，`SVC_REG.owner` 强制校验；审计/限速）
+- [ ] 后端 P0-2：可嵌入节点核心公共包（方案 A `pkg/nodecore` 推荐；或方案 B App 分发 `imtree-node` 二进制）—— `internal/noded` 目前不能被前端模块 import
+- [ ] 前端 P0-3：桌面/Android 壳内嵌节点 + 「本机资源」配置页（本机服务 host:port、共享目录 picker、启停、LAN relay 显式开关；证书存 DPAPI/Keystore）
+- [ ] 后端 P1：证书自动续期/吊销界面、LAN relay ServerAuth 证书签发、管理台节点列表与审计动作 `node_enroll`/`node_renew`/`node_revoke`
+- [ ] 后端回执：`BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md` §8 六个拍板问题（方案 A/B、CSR、node_id、owner 强制、LAN 证书、错误码）
