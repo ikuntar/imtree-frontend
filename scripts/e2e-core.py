@@ -65,8 +65,10 @@ def main():
             ws_env.update({
                 "IMTREE_TRANSPORT": "ws",
                 "IMTREE_WS": "127.0.0.1:%d" % J.PORTS["http"],
-                # 浏览器之外的 Node 端用系统信任库;自签 CA 经 NODE_EXTRA_CA_CERTS 注入
-                "NODE_EXTRA_CA_CERTS": CA_FILE,
+                # 浏览器 HTTPS 口(:HTTPS)每次启动生成一张 ECDSA 自签叶(Chromium 拒 Ed25519),
+                # 不在根 CA 证书链下;root CA 只签帧口/节点口的 Ed25519 叶。开发集成只连回环,
+                # 故 ws 传输直接跳过证书校验(与 gateway.py 的 browser_https_context 同因)。
+                "NODE_TLS_REJECT_UNAUTHORIZED": "0",
             })
             rc["ws"] = run_one("ws", ws_env)
     finally:

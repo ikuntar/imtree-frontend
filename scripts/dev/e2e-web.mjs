@@ -511,6 +511,32 @@ try {
   const auditFilterOk = await adminPage.evaluate(() => Boolean(window.__app?.adminAudit) && window.__app?.error === null);
   check("管理台审计动作下拉可查询", auditFilterOk);
 
+  // 管理台「邮件」标签页:读到配置 → 保存 log 通道(关邮箱验证码登录)热生效 → 测试发信 → 恢复启动配置
+  await adminPage.locator(".admin__tabs button", { hasText: "邮件" }).click();
+  await adminPage.locator(".acct__block", { hasText: "当前生效配置" }).waitFor({ timeout: 10000 });
+  check("管理台邮件页签可打开并读到配置", (await adminPage.locator(".acct__block").count()) >= 2);
+  const mailField = (label) => adminPage.locator(".acct__fields .field").filter({ hasText: label });
+  await mailField("通道").locator("select").selectOption("log");
+  await mailField("发件人 from").locator("input").fill("e2e@example.com");
+  await adminPage.locator(".admin__check", { hasText: "允许邮箱验证码登录" }).locator("input").uncheck();
+  await adminPage.getByRole("button", { name: "保存并热生效" }).click();
+  await adminPage.waitForFunction(() => document.body.innerText.includes("邮件配置已保存"), null, { timeout: 10000 });
+  const savedMail = await adminPage.evaluate(() => ({
+    provider: window.__app?.adminMail?.provider,
+    login: window.__app?.adminMail?.login_code_enabled,
+    source: window.__app?.adminMail?.source,
+  }));
+  check("保存邮件配置热生效并回读状态", savedMail.provider === "log" && savedMail.login === false && savedMail.source === "db", JSON.stringify(savedMail));
+  await adminPage.locator('input[aria-label="测试收件邮箱"]').fill("e2e@example.com");
+  await adminPage.getByRole("button", { name: "发送测试邮件" }).click();
+  await adminPage.waitForFunction(() => window.__app?.adminMailTest?.ok === true, null, { timeout: 10000 });
+  check("测试发信返回成功诊断", true);
+  await adminPage.getByRole("button", { name: "恢复启动配置" }).click();
+  await adminPage.getByRole("button", { name: "确认恢复?" }).click();
+  await adminPage.waitForFunction(() => document.body.innerText.includes("已删除动态配置"), null, { timeout: 10000 });
+  const resetMail = await adminPage.evaluate(() => ({ enabled: window.__app?.adminMail?.enabled, source: window.__app?.adminMail?.source }));
+  check("恢复启动配置后回落到未启用", resetMail.enabled === false && resetMail.source === "disabled", JSON.stringify(resetMail));
+
   await ctxC.close();
 } finally {
   await browser.close();

@@ -59,7 +59,7 @@ log "启动节点(node-dev,webdav→127.0.0.1:8081,relay)"
   IMTREE_CLOUD_ADDR=127.0.0.1:8445 \
   IMTREE_CA="$ROOT/workspace/dev-data/pki/root_ca.crt" \
   IMTREE_NODE_ID=node-dev \
-  IMTREE_NODE_USER=alice IMTREE_NODE_PASS=alicepw \
+  IMTREE_NODE_OWNER=alice \
   IMTREE_SVC_MAP="node-dev:webdav=127.0.0.1:8081,node-dev:ssh=127.0.0.1:22" \
   IMTREE_NODE_CERT="$ROOT/workspace/dev-data/pki/node-dev.crt" \
   IMTREE_NODE_KEY="$ROOT/workspace/dev-data/pki/node-dev.key" \

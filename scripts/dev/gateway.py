@@ -86,11 +86,10 @@ def hash_argon2id(password: str) -> str:
 
 # 起 node 前清掉可能污染 -config 的进程环境变量(节点取值优先级:flag > env > 文件)。
 NODE_ENV_KEYS = (
-    "IMTREE_CLOUD_ADDR", "IMTREE_CA", "IMTREE_NODE_ID", "IMTREE_NODE_USER",
-    "IMTREE_NODE_PASS", "IMTREE_SVC_MAP", "IMTREE_SVC_LAN_MAP", "IMTREE_NODE_CERT",
-    "IMTREE_NODE_KEY", "IMTREE_NODE_SHARES", "IMTREE_NODE_CONFIG", "IMTREE_SVC_BINDS",
-    "IMTREE_WEBDAV_ROOT", "IMTREE_WEBDAV_ADDR", "IMTREE_WEBDAV_READONLY",
-    "IMTREE_WEBDAV_ALLOW_NONLOOPBACK", "IMTREE_NODE_LAN",
+    "IMTREE_CLOUD_ADDR", "IMTREE_CA", "IMTREE_NODE_ID", "IMTREE_NODE_OWNER", "IMTREE_SVC_MAP",
+    "IMTREE_SVC_LAN_MAP", "IMTREE_NODE_CERT", "IMTREE_NODE_KEY", "IMTREE_NODE_SHARES",
+    "IMTREE_NODE_CONFIG", "IMTREE_SVC_BINDS", "IMTREE_WEBDAV_ROOT", "IMTREE_WEBDAV_ADDR",
+    "IMTREE_WEBDAV_READONLY", "IMTREE_WEBDAV_ALLOW_NONLOOPBACK", "IMTREE_NODE_LAN",
 )
 
 
@@ -278,6 +277,16 @@ class FrameClient:
         return json.loads(pl)
 
 
+def browser_https_context() -> ssl.SSLContext:
+    """浏览器 HTTPS 口(:8443)每次启动生成一张 ECDSA 自签叶(Chromium 拒 Ed25519),
+    未落盘、无法预知,所以开发探针只连 127.0.0.1 且不校验证书。
+    帧口(:8444,Ed25519 + 根 CA 签叶)仍用 root_ca.crt 校验(见 FrameClient)。"""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 def seed_conversation() -> None:
     """种一段真对话:alice↔bob 的 p2p + 三条消息(幂等:已有会话就跳过)。"""
     import http.client
@@ -289,8 +298,7 @@ def seed_conversation() -> None:
     b = FrameClient("dev-seed-b")
     b.auth("bob", creds["bob"])
 
-    ctx = ssl.create_default_context(cafile=str(DATA / "pki" / "root_ca.crt"))
-    ctx.check_hostname = False
+    ctx = browser_https_context()
     conn = http.client.HTTPSConnection("127.0.0.1", HTTP_PORT, context=ctx, timeout=8)
     conn.request("GET", "/v1/convs?limit=10", headers={"Authorization": "Bearer " + token})
     existing = json.loads(conn.getresponse().read().decode())
@@ -391,13 +399,12 @@ def start_echo(share_root: pathlib.Path) -> int:
 
 def write_node_config(echo_port: int, crt: pathlib.Path, key: pathlib.Path,
                       share_root: pathlib.Path) -> pathlib.Path:
-    creds = load_dev_creds()
     cfg = {
         "cloud_addr": f"127.0.0.1:{NODE_PORT}",
         "ca": str(DATA / "pki" / "root_ca.crt"),
         "node_id": "node-dev",
-        "user": "alice",
-        "pass": creds["alice"],
+        # 节点身份 = mTLS 证书(CN=node-dev),资源属主 = 真实账号(2026-12-24 起不再有节点账号/口令)
+        "owner": "alice",
         "cert": str(crt),
         "key": str(key),
         "svc_map": f"node:demo-http=127.0.0.1:{echo_port}",
@@ -407,7 +414,7 @@ def write_node_config(echo_port: int, crt: pathlib.Path, key: pathlib.Path,
     }
     path = DATA / "node-dev.json"
     path.write_text(json.dumps(cfg, indent=2))
-    path.chmod(0o600)  # 内含 alice 口令,开发机上也收紧
+    path.chmod(0o600)
     log(f"节点配置:{path}")
     return path
 
@@ -426,8 +433,7 @@ def start_node_process(node_bin: pathlib.Path, cfg_path: pathlib.Path) -> None:
 def http_get_json(path: str, token: str) -> dict:
     import http.client
 
-    ctx = ssl.create_default_context(cafile=str(DATA / "pki" / "root_ca.crt"))
-    ctx.check_hostname = False
+    ctx = browser_https_context()
     conn = http.client.HTTPSConnection("127.0.0.1", HTTP_PORT, context=ctx, timeout=8)
     try:
         conn.request("GET", path, headers={"Authorization": "Bearer " + token})
