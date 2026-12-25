@@ -505,11 +505,35 @@ try {
   const detailText = await adminPage.locator("dialog[open]").innerText();
   check("管理台用户详情弹窗可打开", /会话数/.test(detailText) && /存储/.test(detailText), detailText.replace(/\s+/g, " ").slice(0, 60));
   await adminPage.locator('dialog[open] button[aria-label="关闭"]').click();
+  // 服务页「本机资源」与我的页「我的节点」
+  await alice.locator('.rail__item[aria-label="服务"]').click();
+  await alice.locator(".svcs__tabs button", { hasText: "本机资源" }).click();
+  await alice.locator(".acct__block", { hasText: "本机资源节点" }).waitFor({ timeout: 10000 });
+  const localNodeText = await alice.locator(".svcs").innerText();
+  check("服务页「本机资源」页签可见并提示浏览器限制", localNodeText.includes("我的自助节点") && localNodeText.includes("网页浏览器不能作为资源节点"));
+  await alice.locator('.rail__item[aria-label="我的"]').click();
+  await alice.locator(".acct__block", { hasText: "我的节点" }).waitFor({ timeout: 10000 });
+  check("我的页「我的节点」区块可见", true);
+
+  // 管理台「审计」动作下拉包含节点自助注册相关动作
   await adminPage.locator(".admin__tabs button", { hasText: "审计" }).click();
   await adminPage.locator('.admin select[aria-label="按动作筛选审计记录"]').selectOption("login_fail");
   await adminPage.waitForTimeout(800);
   const auditFilterOk = await adminPage.evaluate(() => Boolean(window.__app?.adminAudit) && window.__app?.error === null);
   check("管理台审计动作下拉可查询", auditFilterOk);
+  const auditOpts = await adminPage.locator('.admin select[aria-label="按动作筛选审计记录"] option').allInnerTexts();
+  check(
+    "管理台审计动作包含 node_enroll/node_renew/node_revoke",
+    auditOpts.some((t) => t.includes("node_enroll")) &&
+      auditOpts.some((t) => t.includes("node_renew")) &&
+      auditOpts.some((t) => t.includes("node_revoke")),
+  );
+
+  // 管理台「节点」标签页
+  await adminPage.locator(".admin__tabs button", { hasText: "节点" }).click();
+  await adminPage.waitForTimeout(500);
+  const nodesTabOk = await adminPage.locator(".admin .flist, .admin .admin__hint").first().isVisible();
+  check("管理台「节点」页签可打开", nodesTabOk);
 
   // 管理台「邮件」标签页:读到配置 → 保存 log 通道(关邮箱验证码登录)热生效 → 测试发信 → 恢复启动配置
   await adminPage.locator(".admin__tabs button", { hasText: "邮件" }).click();

@@ -13,6 +13,7 @@ import type {
   AdminMailTestResult,
   AdminUserDetail,
   AdminUserRow,
+  NodeRow,
 } from "@imtree/core/browser";
 import type { AppState } from "../state.svelte.ts";
 import { friendlyAdminError } from "./errors.ts";
@@ -53,6 +54,8 @@ export class AdminStore {
   /** 最近一次测试发信诊断结果(null=本次未测)。 */
   adminMailTest = $state<AdminMailTestResult | null>(null);
   adminMailBusy = $state(false);
+  /** 管理台·节点:全量自助节点列表(GET /v1/nodes?all=1)。 */
+  adminNodes = $state<NodeRow[]>([]);
   /** 取一次角色(失败不影响主流程:管理入口只是不出现)。 */
   async loadRole(): Promise<void> {
     if (!this.app.svc) return;
@@ -309,5 +312,25 @@ export class AdminStore {
   /** 作废在途的会话列表请求(登出时调用,避免回写)。 */
   bumpConvSeq(): void {
     this.adminConvSeq++;
+  }
+
+  async loadAdminNodes(): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      this.adminNodes = await this.app.svc.listNodes({ all: true });
+    } catch (e) {
+      this.app.error = friendlyAdminError(e);
+    }
+  }
+
+  async adminRevokeNode(id: string): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      await this.app.svc.revokeNode(id);
+      this.app.notice = `已吊销节点 ${id}。`;
+      await this.loadAdminNodes();
+    } catch (e) {
+      this.app.error = friendlyAdminError(e);
+    }
   }
 }

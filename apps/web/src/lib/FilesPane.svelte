@@ -44,7 +44,7 @@
       if (!app.demo && (app.shares.length === 0 || app.services.length === 0)) await app.loadServiceData();
       const { specs } = await buildMountSpecs(app.shares, app.services, (sid) => shell.MapService(sid, 0));
       if (specs.length === 0) {
-        mountErr = "没有可浏览的共享目录:需要节点注册 `<node>:webdav` 服务,且目录对你有可见性。";
+        mountErr = "没有可浏览的共享目录:需要节点注册 `share:<node>:<name>` 或 `<node>:webdav` 服务,且目录对你有可见性。";
         return;
       }
       mountRoot = await shell.StartMount(specs);

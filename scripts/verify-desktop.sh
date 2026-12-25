@@ -56,6 +56,11 @@ if [ -s "$SYMS" ] && grep -q "imtree/pkg/imtreeclient" "$SYMS"; then
 else
   bad "exe 里找不到 imtreeclient 符号 —— 引擎可能没链进去"
 fi
+if [ -s "$SYMS" ] && grep -q "imtree/pkg/nodecore" "$SYMS"; then
+  ok "exe 内含节点符号(nodecore)"
+else
+  bad "exe 里找不到 nodecore 符号 —— 本机资源节点可能没链进去"
+fi
 rm -f "$SYMS"
 
 if grep -q '"frontend:build": ""' "$ROOT/apps/desktop/wails.json"; then

@@ -37,6 +37,7 @@ import (
 
 	"imtree/pkg/imtreeclient"
 	"imtreefrontend/desktop/internal/engine"
+	"imtreefrontend/desktop/internal/localnode"
 	"imtreefrontend/desktop/internal/proxy"
 	"imtreefrontend/desktop/internal/secretstore"
 )
@@ -48,6 +49,8 @@ var webDist embed.FS
 
 func main() {
 	statePath := flag.String("state", "", "引擎状态文件(device_id/私钥/refresh)")
+	nodeStatePath := flag.String("node-state", "", "本机资源节点状态文件(默认与 --state 同目录 node.json)")
+	shareBase := flag.String("share-base", "", "Android 默认共享目录根路径(默认与 --state 同目录 shared)")
 	deviceName := flag.String("device-name", "Android 手机", "引擎在账号里显示的设备名")
 	parentPID := flag.Int("parent-pid", 0, "宿主进程 pid:它消失后本进程 1s 内自行退出")
 	listenAddr := flag.String("listen", "127.0.0.1:47821", "本机回环监听地址(固定端口保证 WebView origin 稳定)")
@@ -72,12 +75,23 @@ func main() {
 		tok = hex.EncodeToString(rb)
 	}
 
+	nState := strings.TrimSpace(*nodeStatePath)
+	if nState == "" && strings.TrimSpace(*statePath) != "" {
+		nState = filepath.Join(filepath.Dir(*statePath), "node.json")
+	}
+	sBase := strings.TrimSpace(*shareBase)
+	if sBase == "" && strings.TrimSpace(*statePath) != "" {
+		sBase = filepath.Join(filepath.Dir(*statePath), "shared")
+	}
+
 	c := &control{
 		mgr:        engine.New(func(engine.Event) {}), // 界面每 2s 轮询状态,事件只用于桌面壳
 		fwdMgr:     engine.New(func(engine.Event) {}), // 仅转发模式独立引擎,与主账号隔离
+		nodeMgr:    localnode.New(secretstore.NewPlatformBlobStore(nState, localnode.StateAAD), nil),
 		assets:     assets,
 		caDefault:  devRootCA,
 		statePath:  *statePath,
+		shareBase:  sBase,
 		stateStore: secretstore.NewPlatformStore(*statePath),
 		deviceName: *deviceName,
 		token:      tok,
@@ -110,10 +124,12 @@ func watchParent(ppid int) {
 type control struct {
 	mgr        *engine.Manager
 	fwdMgr     *engine.Manager
+	nodeMgr    *localnode.Manager
 	srv        *proxy.Server
 	assets     fs.FS
 	caDefault  []byte
 	statePath  string
+	shareBase  string
 	stateStore imtreeclient.StateStore
 	deviceName string
 	token      string
@@ -282,6 +298,10 @@ func (c *control) register(mux *http.ServeMux) {
 		c.mu.Lock()
 		c.mgr.Stop()
 		c.mu.Unlock()
+		var nodeErr error
+		if c.nodeMgr != nil {
+			nodeErr = c.nodeMgr.Reset()
+		}
 		if c.srv != nil {
 			c.srv.ClearBackend()
 		}
@@ -290,7 +310,119 @@ func (c *control) register(mux *http.ServeMux) {
 				return nil, err
 			}
 		}
+		if nodeErr != nil {
+			return nil, nodeErr
+		}
 		return map[string]any{"cleaned": true}, nil
+	}))
+
+	// ---- 本机嵌入式资源节点（pkg/nodecore） ----
+	mux.HandleFunc("/__shell/DefaultNodeCloud", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var a struct {
+			Host string `json:"host"`
+		}
+		if err := decode(w, r, &a); err != nil {
+			return nil, err
+		}
+		return proxy.DefaultCloudAddr(a.Host, "8445"), nil
+	}))
+	mux.HandleFunc("/__shell/NodeStatus", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr == nil {
+			return localnode.Status{}, nil
+		}
+		return c.nodeMgr.Status(), nil
+	}))
+	mux.HandleFunc("/__shell/NodePrepareCSR", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var a struct {
+			WantLan bool `json:"wantLan"`
+		}
+		if err := decode(w, r, &a); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr == nil {
+			return nil, errors.New("本机节点未初始化")
+		}
+		return c.nodeMgr.PrepareCSR(a.WantLan)
+	}))
+	mux.HandleFunc("/__shell/NodeCompleteEnroll", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var a struct {
+			Result    localnode.EnrollResult `json:"result"`
+			CloudAddr string                 `json:"cloudAddr"`
+		}
+		if err := decode(w, r, &a); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr == nil {
+			return nil, errors.New("本机节点未初始化")
+		}
+		return c.nodeMgr.CompleteEnroll(a.Result, a.CloudAddr)
+	}))
+	mux.HandleFunc("/__shell/NodeCompleteRenew", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var a struct {
+			Result localnode.EnrollResult `json:"result"`
+		}
+		if err := decode(w, r, &a); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr == nil {
+			return nil, errors.New("本机节点未初始化")
+		}
+		return c.nodeMgr.CompleteRenew(a.Result)
+	}))
+	mux.HandleFunc("/__shell/NodeSaveConfig", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var cfg localnode.ConfigUpdate
+		if err := decode(w, r, &cfg); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr == nil {
+			return nil, errors.New("本机节点未初始化")
+		}
+		return c.nodeMgr.SaveConfig(cfg)
+	}))
+	mux.HandleFunc("/__shell/NodeStart", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var a struct {
+			CloudAddr string `json:"cloudAddr"`
+		}
+		if err := decode(w, r, &a); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr == nil {
+			return nil, errors.New("本机节点未初始化")
+		}
+		return c.nodeMgr.Start(a.CloudAddr)
+	}))
+	mux.HandleFunc("/__shell/NodeStop", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr != nil {
+			c.nodeMgr.Stop()
+		}
+		return nil, nil
+	}))
+	mux.HandleFunc("/__shell/NodeReset", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
+			return nil, err
+		}
+		if c.nodeMgr == nil {
+			return nil, nil
+		}
+		return nil, c.nodeMgr.Reset()
+	}))
+	mux.HandleFunc("/__shell/PickDirectory", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := decode(w, r, &struct{}{}); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(c.shareBase) == "" {
+			return "", errors.New("未配置应用共享目录根路径")
+		}
+		if err := os.MkdirAll(c.shareBase, 0o700); err != nil {
+			return "", fmt.Errorf("创建应用共享目录失败: %w", err)
+		}
+		return c.shareBase, nil
 	}))
 
 	mux.HandleFunc("/__shell/CheckMappingPort", wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {

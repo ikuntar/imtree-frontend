@@ -9,32 +9,63 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"imtree/pkg/imtreeclient"
 )
 
-// NewPlatformStore 在非 Windows 平台:
-//  1. 优先读取 IMTREE_STATE_KEY(Android Keystore 解包传入的 32B hex)并立即从环境清除;
-//  2. 其次尝试 Linux secret-tool(GNOME Keyring / Secret Service);
-//  3. 无密钥环环境(headless/CI)回退 FileStore(0600)。
+var (
+	platformKeyOnce sync.Once
+	cachedKey       []byte
+)
+
+// platformKey 进程内只解析一次:优先读取并清除 IMTREE_STATE_KEY(Android Keystore),
+// 其次尝试 Linux secret-tool(GNOME Keyring / Secret Service)。缓存后多个 store
+// (engine.json / node.json)共享同一份 32B 密钥,避免二次调用读到被清空的环境变量。
+func platformKey() []byte {
+	platformKeyOnce.Do(func() {
+		if raw := strings.TrimSpace(os.Getenv("IMTREE_STATE_KEY")); raw != "" {
+			_ = os.Unsetenv("IMTREE_STATE_KEY")
+			if key, err := hex.DecodeString(raw); err == nil && len(key) == 32 {
+				cachedKey = key
+				return
+			}
+		}
+		if key := linuxKeyringKey(); len(key) == 32 {
+			cachedKey = key
+		}
+	})
+	return cachedKey
+}
+
+// NewPlatformStore 在非 Windows 平台使用缓存的平台密钥加密 engine.json;无密钥环回退 0600 文件。
 func NewPlatformStore(path string) imtreeclient.StateStore {
 	if path == "" {
 		return nil
 	}
-	if raw := strings.TrimSpace(os.Getenv("IMTREE_STATE_KEY")); raw != "" {
-		_ = os.Unsetenv("IMTREE_STATE_KEY")
-		if key, err := hex.DecodeString(raw); err == nil && len(key) == 32 {
-			if st, err := NewAESGCMStore(path, key); err == nil {
-				return st
-			}
-		}
-	}
-	if key := linuxKeyringKey(); len(key) == 32 {
+	if key := platformKey(); len(key) == 32 {
 		if st, err := NewAESGCMStore(path, key); err == nil {
 			return st
 		}
 	}
 	return imtreeclient.FileStore{Path: path}
+}
+
+// NewPlatformBlobStore 在非 Windows 平台复用同一份缓存的平台密钥加密任意状态文件;
+// 无密钥环环境(headless/CI)回退 0600 原子写文件。
+func NewPlatformBlobStore(path, aad string) BlobStore {
+	if path == "" {
+		return nil
+	}
+	if aad == "" {
+		aad = stateAAD
+	}
+	if key := platformKey(); len(key) == 32 {
+		if st, err := NewAESGCMBlobStore(path, key, aad); err == nil {
+			return st
+		}
+	}
+	return &fileBlobStore{path: path}
 }
 
 func linuxKeyringKey() []byte {

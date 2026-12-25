@@ -13,7 +13,7 @@
   import { app } from "./state.svelte.ts";
   import { clockTime, fileSize, shortTime } from "./format.ts";
 
-  let tab = $state<"users" | "invites" | "convs" | "audit" | "mail">("users");
+  let tab = $state<"users" | "invites" | "convs" | "nodes" | "audit" | "mail">("users");
   let query = $state("");
   let userStatus = $state<"all" | "active" | "disabled">("all");
   let userRole = $state<"all" | "admin" | "member">("all");
@@ -88,6 +88,7 @@
     if (tab === "users") void app.loadAdminUsers();
     else if (tab === "invites") void app.loadInvites();
     else if (tab === "convs") void app.loadAdminConvs();
+    else if (tab === "nodes") void app.loadAdminNodes();
     else if (tab === "audit") void app.loadAudit();
     else void refreshMail();
   });
@@ -256,6 +257,10 @@
     { value: "l1_issue", label: "签发配对口令" },
     { value: "node_register", label: "节点注册" },
     { value: "node_remove", label: "节点移除" },
+    { value: "node_enroll", label: "节点自助注册" },
+    { value: "node_renew", label: "节点证书续期" },
+    { value: "node_revoke", label: "节点吊销" },
+    { value: "lan_relay", label: "局域网转发" },
     { value: "stream_open", label: "打开数据流" },
     { value: "rotate", label: "轮换密钥" },
     { value: "delete", label: "删除" },
@@ -285,6 +290,7 @@
     <button class="seg__i" class:seg__i--on={tab === "users"} type="button" role="tab" aria-selected={tab === "users"} onclick={() => { tab = "users"; confirmAct = null; }}>用户</button>
     <button class="seg__i" class:seg__i--on={tab === "invites"} type="button" role="tab" aria-selected={tab === "invites"} onclick={() => { tab = "invites"; confirmAct = null; }}>邀请</button>
     <button class="seg__i" class:seg__i--on={tab === "convs"} type="button" role="tab" aria-selected={tab === "convs"} onclick={() => { tab = "convs"; confirmAct = null; }}>会话</button>
+    <button class="seg__i" class:seg__i--on={tab === "nodes"} type="button" role="tab" aria-selected={tab === "nodes"} onclick={() => { tab = "nodes"; confirmAct = null; }}>节点</button>
     <button class="seg__i" class:seg__i--on={tab === "audit"} type="button" role="tab" aria-selected={tab === "audit"} onclick={() => { tab = "audit"; confirmAct = null; }}>审计</button>
     <button class="seg__i" class:seg__i--on={tab === "mail"} type="button" role="tab" aria-selected={tab === "mail"} onclick={() => { tab = "mail"; confirmAct = null; }}>邮件</button>
   </div>
@@ -475,6 +481,39 @@
       <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.loadMoreAdminConvs()}>加载更多</button>
     {/if}
     <p class="admin__hint">这里只读 + 冻结/解冻;解散是群主的事,管理员不解散别人的群。</p>
+  {:else if tab === "nodes"}
+    <div class="admin__bar">
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.loadAdminNodes()}>刷新</button>
+    </div>
+    <ul class="flist">
+      {#each app.adminNodes as n (n.id)}
+        <li class="frow" class:frow--dim={!n.online}>
+          <div class="frow__meta">
+            <span class="frow__name">
+              {n.name || n.id}
+              <span class="badge">{n.online ? "在线" : "离线"}</span>
+            </span>
+            <span class="frow__sub">
+              <span class="mono">{n.id}</span> · 属主 {n.owner.replace(/^user:/, "")}
+              · {n.last_seen ? `最后活跃 ${shortTime(n.last_seen)}` : "从未活跃"}
+              · 证书到期 {n.cert_expires_at ? shortTime(n.cert_expires_at) : "—"}
+              {#if n.lan_cert_expires_at}· LAN 证书到期 {shortTime(n.lan_cert_expires_at)}{/if}
+            </span>
+          </div>
+          <div class="frow__act">
+            <button class="link link--danger" type="button" onclick={() => runConfirmed(`node:${n.id}`, () => app.adminRevokeNode(n.id))}>
+              {confirmAct === `node:${n.id}` ? "确认?" : "吊销"}
+            </button>
+            {#if confirmAct === `node:${n.id}`}
+              <button class="link" type="button" onclick={() => (confirmAct = null)}>取消</button>
+            {/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+    {#if app.adminNodes.length === 0}
+      <p class="admin__hint">当前没有活跃的自助注册节点。</p>
+    {/if}
   {:else if tab === "mail"}
     {#if app.adminMail}
       {@const m = app.adminMail}

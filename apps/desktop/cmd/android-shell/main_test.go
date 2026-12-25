@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"imtreefrontend/desktop/internal/engine"
+	"imtreefrontend/desktop/internal/localnode"
 	"imtreefrontend/desktop/internal/proxy"
+	"imtreefrontend/desktop/internal/secretstore"
 )
 
 func TestShellCapabilityTokenAndBackendGuard(t *testing.T) {
@@ -191,5 +193,94 @@ func TestLogoutCleanupCheckPortMaxBytesAndForwardSecurity(t *testing.T) {
 	}
 	if !isCertTrustError(x509.UnknownAuthorityError{}) {
 		t.Fatal("isCertTrustError 应匹配 x509.UnknownAuthorityError")
+	}
+}
+
+func TestLocalNodeShellEndpointsAndLogoutCleanup(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := dir + "/engine.json"
+	nodeFile := dir + "/node.json"
+	shareBase := dir + "/shared"
+	if err := os.WriteFile(nodeFile, []byte(`{"stub":"will-be-removed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &control{
+		mgr:       engine.New(nil),
+		fwdMgr:    engine.New(nil),
+		nodeMgr:   localnode.New(secretstore.NewPlatformBlobStore(nodeFile, localnode.StateAAD), nil),
+		statePath: stateFile,
+		shareBase: shareBase,
+		token:     "tok-node-test",
+	}
+	srv, err := proxy.StartWith(nil, "https://127.0.0.1:8443", nil, c.register)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c.srv = srv
+
+	// 1) 无令牌调 NodeStatus → 403
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/__shell/NodeStatus", strings.NewReader(`{}`))
+	req.Header.Set("X-Imtree-Shell", "1")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("无令牌调 NodeStatus 应 403,实际 %d", res.StatusCode)
+	}
+
+	post := func(path, body string) reply {
+		t.Helper()
+		r, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		r.Header.Set("X-Imtree-Shell", "1")
+		r.Header.Set("X-Imtree-Shell-Token", c.token)
+		r.Header.Set("Origin", srv.URL)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out reply
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// 2) DefaultNodeCloud 返回 8445
+	dc := post("/__shell/DefaultNodeCloud", `{"host":"https://example.com:8443"}`)
+	if !dc.OK || dc.Value != "example.com:8445" {
+		t.Fatalf("DefaultNodeCloud 返回异常: %+v", dc)
+	}
+
+	// 3) PickDirectory 自动创建 shareBase
+	pd := post("/__shell/PickDirectory", `{}`)
+	if !pd.OK || pd.Value != shareBase {
+		t.Fatalf("PickDirectory 返回异常: %+v", pd)
+	}
+	if fi, err := os.Stat(shareBase); err != nil || !fi.IsDir() {
+		t.Fatalf("PickDirectory 应创建目录: %v", err)
+	}
+
+	// 4) NodePrepareCSR 生成 PEM CSR
+	csr := post("/__shell/NodePrepareCSR", `{"wantLan":true}`)
+	if !csr.OK {
+		t.Fatalf("NodePrepareCSR 失败: %+v", csr)
+	}
+	m, _ := csr.Value.(map[string]any)
+	if !strings.Contains(m["csrPem"].(string), "BEGIN CERTIFICATE REQUEST") ||
+		!strings.Contains(m["lanCsrPem"].(string), "BEGIN CERTIFICATE REQUEST") {
+		t.Fatalf("CSR PEM 格式异常: %+v", m)
+	}
+
+	// 5) LogoutCleanup 删除 node.json
+	lo := post("/__shell/LogoutCleanup", `{}`)
+	if !lo.OK {
+		t.Fatalf("LogoutCleanup 失败: %+v", lo)
+	}
+	if _, err := os.Stat(nodeFile); !os.IsNotExist(err) {
+		t.Fatal("LogoutCleanup 后 node.json 应已删除")
 	}
 }

@@ -3,7 +3,7 @@
  *
  * 从 state.svelte.ts 拆出;AppState 门面保持 app.services / app.loadServices() 等 API 不变。
  */
-import type { GrantRow, TempShareRow, TempShareCreated } from "@imtree/core/browser";
+import type { GrantRow, NodeRow, TempShareRow, TempShareCreated } from "@imtree/core/browser";
 import type { UiConv } from "../demo.ts";
 import type { AppState } from "../state.svelte.ts";
 import { friendlyServiceError } from "./errors.ts";
@@ -27,7 +27,10 @@ export class ServicesStore {
     this.app = app;
   }
 
-  servicesTab = $state<"services" | "grants" | "engine">("services");
+  servicesTab = $state<"services" | "grants" | "engine" | "node">("services");
+  /** 本人的自助节点清单(GET /v1/nodes)。 */
+  nodes = $state<NodeRow[]>([]);
+  nodesLoading = $state(false);
   /** 用户登录时填的后端地址推导出的"帧口地址"(host:8444),给桌面壳的引擎做默认值。
    *  壳里界面跑在 wails.localhost 上,直接用 location.hostname 会得到 wails.localhost:8444(连不上)。 */
   engineCloud = $state("");
@@ -190,10 +193,55 @@ export class ServicesStore {
     this.tempFor = null;
   }
 
-  /** 服务控制面的一次性刷新(挂载/解绑后调):服务清单 + 目录 + 授权。 */
+  async loadNodes(): Promise<void> {
+    if (!this.app.svc) return;
+    this.nodesLoading = true;
+    try {
+      this.nodes = await this.app.svc.listNodes();
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+    } finally {
+      this.nodesLoading = false;
+    }
+  }
+
+  async revokeNode(id: string): Promise<boolean> {
+    if (!this.app.svc) return false;
+    try {
+      await this.app.svc.revokeNode(id);
+      await Promise.all([this.loadNodes(), this.loadServices(), this.loadSharesQuiet()]);
+      this.app.notice = "已吊销节点并清理其服务与共享目录。";
+      return true;
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+      return false;
+    }
+  }
+
+  private async loadSharesQuiet(): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      const shares = await this.app.svc.listShares();
+      this.shares = shares.map((s) => ({
+        id: s.id,
+        nodeId: s.node_id,
+        node: s.node ?? s.node_id,
+        name: s.name || s.id.replace(/^share:[^:]*:/, ""),
+        path: s.path ?? "",
+        bindConv: s.bind_conv ?? "",
+        online: Boolean(s.online),
+        reason: (s.visible_reason ?? (s.bind_conv ? "bind_conv" : "public")) as "public" | "bind_conv" | "grant" | "owner",
+        via: s.via ?? "",
+      }));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 服务控制面的一次性刷新(挂载/解绑后调):服务清单 + 目录 + 授权 + 节点。 */
   async loadServiceData(): Promise<void> {
     if (!this.app.svc) return;
-    // loadAccount() 内部会刷 grants(设备/目录/授权同批取),不再重复请求
+    // loadAccount() 内部会刷 grants/nodes(设备/目录/授权/节点同批取),不再重复请求
     await Promise.all([this.loadServices(), this.loadAccount()]);
   }
 
@@ -208,7 +256,7 @@ export class ServicesStore {
         principal: kind === "conv" ? `conv:${target}` : target,
         expSeconds: kind === "conv" ? 0 : 7200,
       });
-      await this.loadGrants();
+      await Promise.all([this.loadGrants(), this.loadNodes()]);
       this.app.dialog = null;
       this.grantFor = null;
     } catch (e) {
@@ -262,7 +310,7 @@ export class ServicesStore {
         reason: (s.visible_reason ?? (s.bind_conv ? "bind_conv" : "public")) as "public" | "bind_conv" | "grant" | "owner",
         via: s.via ?? "",
       }));
-      await this.loadGrants();
+      await Promise.all([this.loadGrants(), this.loadNodes()]);
     } catch (e) {
       this.app.error = friendlyServiceError(e);
     }

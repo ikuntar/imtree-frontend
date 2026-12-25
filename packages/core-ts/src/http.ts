@@ -115,6 +115,62 @@ export interface TempShareCreated {
   server?: string;
 }
 
+/** GET /v1/nodes 原始条目(后端返回 unix 秒 + RFC3339 到期时间)。 */
+export interface NodeApiRow {
+  id: string;
+  name: string;
+  owner: string;
+  online: boolean;
+  tunnel_status: string;
+  last_seen: number;
+  cert_expires_at: string;
+  lan_cert_expires_at?: string;
+  created_at: number;
+}
+
+/** 经 ChatService 归一后的自助节点条目(所有时间字段统一为 epoch 毫秒)。 */
+export interface NodeRow {
+  id: string;
+  name: string;
+  owner: string;
+  online: boolean;
+  tunnel_status: string;
+  last_seen: number;
+  cert_expires_at: number;
+  lan_cert_expires_at?: number;
+  created_at: number;
+}
+
+export interface NodeEnrollRequest {
+  name?: string;
+  csr_pem: string;
+  lan_csr_pem?: string;
+}
+
+export interface NodeRenewRequest {
+  csr_pem: string;
+  lan_csr_pem?: string;
+}
+
+export interface NodeCertResponse {
+  node_id: string;
+  name?: string;
+  owner: string;
+  cert_pem: string;
+  ca_pem: string;
+  cert_serial: string;
+  cert_expires_at: string;
+  lan_cert_pem?: string;
+  lan_cert_serial?: string;
+  lan_cert_expires_at?: string;
+}
+
+export interface NodeRevokeResponse {
+  id: string;
+  revoked: boolean;
+  kicked: boolean;
+}
+
 /** GET /v1/convs/{id}/files 的一行(附件索引;`msg_ts` 为 epoch 毫秒)。 */
 export interface ConvFileItem {
   file_id: string;
@@ -621,13 +677,34 @@ export class ImtreeHttp {
       mode: string;
       bind_conv?: string;
       online: boolean;
-      /** `public` | `bind_conv` | `grant` —— 为什么我能看见它。 */
-      visible_reason?: "public" | "bind_conv" | "grant";
+      /** `public` | `bind_conv` | `grant` | `owner` —— 为什么我能看见它。 */
+      visible_reason?: "public" | "bind_conv" | "grant" | "owner";
       /** `conv:<id>` / `grant:<id>` / 空串。 */
       via?: string;
     }>;
   }> {
     return this.get("/v1/shares");
+  }
+
+  /** GET /v1/nodes —— 本人自助节点列表(admin 可传 all=true 查看全部)。 */
+  nodes(opts: { all?: boolean } = {}): Promise<{ nodes: NodeApiRow[] }> {
+    const qs = opts.all ? "?all=1" : "";
+    return this.get(`/v1/nodes${qs}`);
+  }
+
+  /** POST /v1/nodes/enroll —— 提交 Ed25519 CSR 签发自助节点叶证书(可选 LAN ServerAuth 叶)。 */
+  enrollNode(body: NodeEnrollRequest): Promise<NodeCertResponse> {
+    return this.post("/v1/nodes/enroll", body, { noRetry: true });
+  }
+
+  /** POST /v1/nodes/{id}/renew —— 续期自助节点叶证书(旧证书序列号立即失效)。 */
+  renewNode(id: string, body: NodeRenewRequest): Promise<NodeCertResponse> {
+    return this.post(`/v1/nodes/${encodeURIComponent(id)}/renew`, body, { noRetry: true });
+  }
+
+  /** DELETE /v1/nodes/{id} —— 软吊销自助节点并级联清理服务/共享/授权。 */
+  revokeNode(id: string): Promise<NodeRevokeResponse> {
+    return this.del(`/v1/nodes/${encodeURIComponent(id)}`);
   }
 
   /** GET /v1/convs/{id}/resources —— 本会话的服务与目录(服务端求并集,前端不再自己拼)。 */

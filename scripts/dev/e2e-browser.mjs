@@ -106,11 +106,11 @@ await page.evaluate(() => {
 await page.locator(".shell").waitFor({ timeout: 15000 });
 await page.waitForTimeout(800);
 
-// 注入一个共享目录 + 一个 webdav 服务(真实环境由后端给)
+// 注入一个共享目录 + 对应 share:<node>:<name> 独立目录服务(pkg/nodecore 新契约)
 await page.evaluate(() => {
   const a = window.__app;
   a.shares = [{ id: "share:node-x:docs", nodeId: "node-x", node: "node-x", name: "docs", path: "/srv/docs", bindConv: "", online: true, reason: "owner", via: "" }];
-  a.services = [{ serviceId: "node-x:webdav", nodeId: "node-x", nodeOnline: true, name: "webdav", proto: "tcp", directHint: "relay", lan: "", source: "owner", via: "" }];
+  a.services = [{ serviceId: "share:node-x:docs", nodeId: "node-x", nodeOnline: true, name: "docs", proto: "tcp", directHint: "relay", lan: "", source: "owner", via: "" }];
 });
 
 await page.locator('.rail__item[aria-label="文件"]').click();

@@ -75,9 +75,11 @@
   }
   let busy = $state(false);
   let confirmLogout = $state(false);
-  /** 吊销设备 / 撤销授权都要点两次(误点一次不可逆)。 */
+  /** 吊销设备 / 吊销节点 / 撤销授权都要点两次(误点一次不可逆)。 */
   let confirmDevice = $state<string | null>(null);
+  let confirmNode = $state<string | null>(null);
   let confirmGrant = $state<string | null>(null);
+  let localNodeId = $state("");
   /** 每个目录行选择的"挂到哪个会话"(会话 id)。 */
   let bindTarget = $state<Record<string, string>>({});
   /** 待确认解绑的目录 id(解绑后属主暂时也看不见它,见后端 #17,所以先确认)。 */
@@ -92,6 +94,8 @@
     MountDrive(drive: string): Promise<void>;
     UnmountDrive(drive: string): Promise<void>;
     WebClientReady(): Promise<boolean>;
+    NodeStatus?(): Promise<{ nodeId: string }>;
+    NodeReset?(): Promise<void>;
   };
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
   /** 只有壳同时提供挂载/聚合接口时才显示盘符控件(旧壳/手机壳没有)。 */
@@ -171,7 +175,9 @@
       await shell.StopMount?.().catch(() => {});
       const toUnmap = new Set([
         ...mountedServiceIds,
-        ...app.services.filter((s) => s.serviceId.endsWith(":webdav")).map((s) => s.serviceId),
+        ...app.services
+          .filter((s) => s.serviceId.endsWith(":webdav") || s.serviceId.startsWith("share:"))
+          .map((s) => s.serviceId),
       ]);
       for (const sid of toUnmap) {
         await shell.UnmapService?.(sid).catch(() => {});
@@ -186,8 +192,22 @@
   }
 
   $effect(() => {
-    if (!app.demo && app.screen === "me") void app.loadAccount();
+    if (!app.demo && app.screen === "me") {
+      void app.loadAccount();
+      if (typeof shell?.NodeStatus === "function") {
+        void shell.NodeStatus().then((st) => (localNodeId = st?.nodeId ?? "")).catch(() => {});
+      }
+    }
   });
+
+  async function revokeMyNode(id: string): Promise<void> {
+    confirmNode = null;
+    await app.revokeNode(id);
+    if (localNodeId && localNodeId === id && typeof shell?.NodeReset === "function") {
+      await shell.NodeReset().catch(() => {});
+      localNodeId = "";
+    }
+  }
 
   function convName(id: string): string {
     const bare = id.replace(/^conv:/, "");
@@ -416,6 +436,42 @@
                 <button class="link" type="button" onclick={() => (confirmDevice = null)}>取消</button>
               {:else}
                 <button class="link link--danger" type="button" onclick={() => (confirmDevice = d.id)}>吊销</button>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <section class="acct__block">
+    <h2>我的节点</h2>
+    {#if app.nodes.length === 0}
+      <p class="acct__hint">还没有自助注册的资源节点。可在桌面端/手机端「服务 → 本机资源」中注册。</p>
+    {:else}
+      <ul class="flist">
+        {#each app.nodes as n (n.id)}
+          <li class="frow" class:frow--dim={!n.online}>
+            <div class="frow__ic" aria-hidden="true">{localNodeId === n.id ? "本" : "节"}</div>
+            <div class="frow__meta">
+              <span class="frow__name">
+                {n.name || n.id}
+                {#if localNodeId === n.id}<span class="badge badge--own">本机</span>{/if}
+                <span class="badge">{n.online ? "在线" : "离线"}</span>
+              </span>
+              <span class="frow__sub">
+                <span class="mono">{n.id}</span>
+                · {n.last_seen ? `最后活跃 ${shortTime(n.last_seen)}` : "从未活跃"}
+                · 证书到期 {n.cert_expires_at ? shortTime(n.cert_expires_at) : "—"}
+                {#if n.lan_cert_expires_at}· LAN 证书到期 {shortTime(n.lan_cert_expires_at)}{/if}
+              </span>
+            </div>
+            <div class="frow__act">
+              {#if confirmNode === n.id}
+                <button class="link link--danger" type="button" onclick={() => void revokeMyNode(n.id)}>确认吊销</button>
+                <button class="link" type="button" onclick={() => (confirmNode = null)}>取消</button>
+              {:else}
+                <button class="link link--danger" type="button" onclick={() => (confirmNode = n.id)}>吊销</button>
               {/if}
             </div>
           </li>

@@ -136,6 +136,11 @@ export class AppState {
   set engineCloud(v) { this.servicesStore.engineCloud = v; }
   get services() { return this.servicesStore.services; }
   set services(v) { this.servicesStore.services = v; }
+  get nodes() { return this.servicesStore.nodes; }
+  set nodes(v) { this.servicesStore.nodes = v; }
+  get nodesLoading() { return this.servicesStore.nodesLoading; }
+  loadNodes() : Promise<void> { return this.servicesStore.loadNodes(); }
+  revokeNode(id: string) : Promise<boolean> { return this.servicesStore.revokeNode(id); }
   get servicesLoading() { return this.servicesStore.servicesLoading; }
   set servicesLoading(v) { this.servicesStore.servicesLoading = v; }
   get grants() { return this.servicesStore.grants; }
@@ -251,6 +256,10 @@ export class AppState {
   get adminMailTest() { return this.admin.adminMailTest; }
   set adminMailTest(v) { this.admin.adminMailTest = v; }
   get adminMailBusy() { return this.admin.adminMailBusy; }
+  get adminNodes() { return this.admin.adminNodes; }
+  set adminNodes(v) { this.admin.adminNodes = v; }
+  loadAdminNodes() : Promise<void> { return this.admin.loadAdminNodes(); }
+  adminRevokeNode(id: string) : Promise<void> { return this.admin.adminRevokeNode(id); }
   loadAdminMail() : Promise<void> { return this.admin.loadAdminMail(); }
   saveAdminMail(body: AdminMailPut) : Promise<boolean> { return this.admin.saveAdminMail(body); }
   resetAdminMail() : Promise<boolean> { return this.admin.resetAdminMail(); }

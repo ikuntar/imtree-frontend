@@ -18,7 +18,19 @@ import type { AuthOk, ClientEvent, ClientState, SendResult } from "./client.ts";
 import { HttpError, ImtreeHttp, secToMs, toEpochMs } from "./http.ts";
 import { FileUploader } from "./files.ts";
 import type { UploadProgress, UploadResult, UploadSource } from "./files.ts";
-import type { AdminMailConfig, AdminMailPut, AdminMailTestResult, ConvFilesParams, FetchLike, GrantRow } from "./http.ts";
+import type {
+  AdminMailConfig,
+  AdminMailPut,
+  AdminMailTestResult,
+  ConvFilesParams,
+  FetchLike,
+  GrantRow,
+  NodeCertResponse,
+  NodeEnrollRequest,
+  NodeRenewRequest,
+  NodeRevokeResponse,
+  NodeRow,
+} from "./http.ts";
 import { ConvDirectory } from "./convs.ts";
 import type { ConvListItem } from "./convs.ts";
 import { PersistentStore } from "./store-persist.ts";
@@ -596,6 +608,37 @@ export class ChatService {
   async listShares() {
     const r = await this.http.shares();
     return r.shares ?? [];
+  }
+
+  /** 自助节点列表(admin 可传 all=true 查看全部;时间字段统一归一为毫秒)。 */
+  async listNodes(opts: { all?: boolean } = {}): Promise<NodeRow[]> {
+    const r = await this.http.nodes(opts);
+    return (r.nodes ?? []).map((n) => ({
+      id: n.id,
+      name: n.name,
+      owner: n.owner,
+      online: Boolean(n.online),
+      tunnel_status: n.tunnel_status,
+      last_seen: secToMs(n.last_seen),
+      cert_expires_at: toEpochMs(n.cert_expires_at),
+      lan_cert_expires_at: n.lan_cert_expires_at ? toEpochMs(n.lan_cert_expires_at) : undefined,
+      created_at: secToMs(n.created_at),
+    }));
+  }
+
+  /** 注册本机自助节点(CSR 由 Go 壳生成;保留 cert_expires_at 原始 RFC3339 串)。 */
+  enrollNode(body: NodeEnrollRequest): Promise<NodeCertResponse> {
+    return this.http.enrollNode(body);
+  }
+
+  /** 续期自助节点证书(旧序列号立即失效;保留原始 RFC3339 串)。 */
+  renewNode(id: string, body: NodeRenewRequest): Promise<NodeCertResponse> {
+    return this.http.renewNode(id, body);
+  }
+
+  /** 软吊销自助节点并清理关联服务/共享/授权。 */
+  revokeNode(id: string): Promise<NodeRevokeResponse> {
+    return this.http.revokeNode(id);
   }
 
   /** 本会话可见的服务与目录(服务端聚合,权限由后端裁决)。 */

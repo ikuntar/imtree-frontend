@@ -582,6 +582,10 @@ class MainActivity : Activity() {
                         shellPost(url, tok, "/__shell/ForwardStop", "{}")
                         val stResp = shellPost(url, tok, "/__shell/EngineStatus", "{}")
                         mainRunning = JSONObject(stResp).optJSONObject("value")?.optBoolean("running", false) == true
+                        if (!mainRunning) {
+                            val nodeResp = shellPost(url, tok, "/__shell/NodeStatus", "{}")
+                            mainRunning = JSONObject(nodeResp).optJSONObject("value")?.optBoolean("running", false) == true
+                        }
                     }
                 } catch (_: Exception) {
                 }

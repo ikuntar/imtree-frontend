@@ -508,14 +508,21 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
 - 已知缺口:属主解绑后自己也会从 `/v1/shares` 消失(`ListSharesForUser` 没有 owner 分支),
   已登记交接文档 §11;前端在解绑前加了二次确认。
 
-## 14. 桌面端/移动端在软件内配置本机资源（2026-12-24 需求，待后端）
+## 14. 桌面端/移动端在软件内配置本机资源（2026-12-25 已落地，后端快照 `f82194d`）
 
-用户口径：桌面端和 Android App 要能在软件内声明本机服务与共享目录，而不是只在节点配置文件里写。现状后端只有节点侧声明（`SVC_REG`/`node.json`/`config.node`）与消费端；`82883e7` 只补了 LAN 转发入口，不是配置入口。完整交接（现状证据/API 草案/验收线/风险）见 `BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md`。
+后端已在 `f82194d`（`feat: 支持应用内嵌节点自助注册与前缀绑定校验`）按交接方案 A 交付全部 P0/P1 接口与公共包 `imtree/pkg/nodecore`；前端已完成核心 API、加密持久化、嵌入式节点管理器、双壳接线及 Web UI。
 
-前端目标形态（待后端 P0-1/P0-2 落地后实现）：
+### 14.1 实际落地形态
 
-- 入口只在桌面壳 / Android 壳：「我的」页新增「本机资源」卡片（Web 不渲染：浏览器不能当节点，D6 边界不变）；含节点启停/状态、本机服务表（service_id/名称/协议/本机 host:port/bind_conv/LAN relay opt-in）、共享目录表（name/本机目录/bind_conv）。
-- 节点身份：登录态自助 enroll（CSR，私钥存 DPAPI/Keystore），节点证书与绑定账号一致；登出/停用清证书并停节点。
-- 声明通道：本地配置直接喂给壳内节点核心（方案 A `pkg/nodecore` 优先），经既有 `SVC_REG` 注册；不在云端在线编辑节点表（v1 不做）。
-- 不做：Web 端注册；浏览器直连节点；UDP/`/proxy/` 走 LAN relay。
-- 依赖：`BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md` P0-1（节点自助签发/吊销端点）与 P0-2（公共包 vs 分发二进制拍板）。
+- **界面入口**（复用 `achromatic-ledger` 样式令牌）：
+  - `服务 → 本机资源`（`apps/web/src/lib/LocalNode.svelte`）：桌面壳/Android 壳内提供节点注册/启停/续期/注销（两步确认）、云端节点口（`:8445`）与登录后自动启动（不足 30 天静默续期）、本机服务表（短标识自动拼 `<node_id>:<key>`、协议 `http`/`tcp`/`udp`、本机 `host:port`、可选绑群）、共享目录表（名称、绝对路径 + 桌面目录选择/Android 应用共享目录、只读开关、可选绑群）、LAN Relay 显式开关（默认关、风险提示、缺证自动补签）、我的自助节点列表；纯浏览器下提示网页不可作节点，仅展示/吊销远端节点。
+  - `我的 → 我的节点`（`AccountPane.svelte`）：与设备列表并列展示在线态、最后活跃、证书/LAN 证书到期日，本机节点标「本机」且吊销时同步 `NodeReset()`。
+  - `管理台 → 节点` 与审计（`AdminPane.svelte`）：管理员可调 `GET /v1/nodes?all=1` 查看全量节点并两步确认强制吊销；审计动作筛选补齐 `node_enroll`、`node_renew`、`node_revoke`、`lan_relay`。
+- **私钥不出 Go 与共享加密密钥**：
+  - `apps/desktop/internal/localnode` 在 Go 内生成 Ed25519 密钥对与 PKCS#10 CSR，`CompleteEnroll`/`CompleteRenew` 强校验服务端签发证书公钥与内存待用私钥匹配后，经 `secretstore.BlobStore`（`AAD=imtree-local-node-v1`，Windows DPAPI / Linux Secret Service / Android Keystore AES-256-GCM）加密写入 `node.json`。
+  - `secretstore/platform_other.go` 使用 `sync.Once` 进程级缓存 `IMTREE_STATE_KEY`（首次读取后立即 `os.Unsetenv`），保证 `engine.json` 与 `node.json` 共用同一密钥且二次初始化不退回明文。
+- **双壳接线与生命周期**：
+  - 桌面壳（`apps/desktop/app.go`）：暴露 `Node*`、`DefaultNodeCloud`、`PickDirectory` 绑定，`startup` 推送初始 `node:status`，`shutdown` 停节点保留状态，`LogoutCleanup` 调 `Reset()` 停节点并删除 `node.json`。
+  - Android 壳（`apps/desktop/cmd/android-shell` + `shell-shim.js` + `ShellProcess.kt` + `MainActivity.kt`）：增加 `--node-state`/`--share-base` 与同令牌校验的 `/__shell/Node*`、`/__shell/DefaultNodeCloud`、`/__shell/PickDirectory`；`onDestroy` 仅转发退出判定同时检查 `EngineStatus` 与 `NodeStatus`，避免误杀运行中的本机资源节点。
+- **共享目录挂载兼容**：`buildMountSpecs` 优先匹配 `pkg/nodecore` 独立目录服务 `share:<nodeId>:<name>`，再回退旧节点 `<nodeId>:webdav`；`AccountPane.unmountAll()` 同步解绑 `share:*` 服务。
+- **仍保留的边界**：Web 浏览器不能作为资源节点（D6 不变）；LAN Relay 默认关闭且仅 TCP/HTTP；Android 系统级目录选择器（SAF `DocumentsProvider`）仍为待办，当前支持应用共享目录或应用可读绝对路径。

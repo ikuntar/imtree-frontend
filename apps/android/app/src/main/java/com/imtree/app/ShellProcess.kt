@@ -61,9 +61,12 @@ object ShellProcess {
                 Log.w(TAG, "Android Keystore 初始化失败: ${e.message}")
                 ""
             }
+            val shareBase = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "shared")
             val pb = ProcessBuilder(
                 bin.absolutePath,
                 "--state", File(ctx.filesDir, "engine.json").absolutePath,
+                "--node-state", File(ctx.filesDir, "node.json").absolutePath,
+                "--share-base", shareBase.absolutePath,
                 "--device-name", deviceName(),
                 "--listen", DEFAULT_LISTEN,
                 "--parent-pid", android.os.Process.myPid().toString(),

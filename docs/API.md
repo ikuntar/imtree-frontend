@@ -92,6 +92,10 @@
 | POST | `/v1/convs/{id}/name` | L2(群 owner/群 admin) | [EXT] |
 | GET | `/v1/convs/{id}/files` | L2(会话成员) | [EXT] |
 | GET | `/v1/services` | L2 | [EXT] |
+| GET | `/v1/nodes` | L2(本人;admin 可 `?all=1`) | [EXT] |
+| POST | `/v1/nodes/enroll` | L2 | [EXT] |
+| POST | `/v1/nodes/{id}/renew` | L2(本人或 admin) | [EXT] |
+| DELETE | `/v1/nodes/{id}` | L2(本人或 admin) | [EXT] |
 | POST | `/v1/convs` | L2 | [EXT] |
 | GET | `/v1/me` | L2 | [EXT] |
 | GET | `/v1/users` | L2 | [EXT] |
@@ -106,6 +110,8 @@
 | ANY | `/proxy/{service_id}/{path...}` | L2 | [EXT] |
 | GET | `/ws` | 升级后 AUTH 帧 | [P§2.1] |
 | GET | `/healthz` | 无 | [EXT] |
+
+**应用自助节点(2026-12-24 拍板,修正版)**:`POST /v1/nodes/enroll`(L2)请求 `{name?, csr_pem, lan_csr_pem?}`,服务端**统一分配** `node_id="app-"+16位小写hex`(≤59 字节,禁客户端指定,防抢内置/静态节点),校验 Ed25519 CSR 后签 ClientAuth-only 叶(CN=node_id,397 天);可选 `lan_csr_pem` 另签 ServerAuth-only 叶(CN/DNS SAN=node_id);私钥只在 App 本机生成,服务端不存不回传。响应 `{node_id,name,owner:"user:<uid>",cert_pem,ca_pem,cert_serial(hex),cert_expires_at(RFC3339),lan_cert_pem?,lan_cert_serial?,lan_cert_expires_at?}`。`POST /v1/nodes/{id}/renew` 同上 CSR 流程(旧证书序列号立即失效并踢旧节点会话);`DELETE /v1/nodes/{id}` 仅软吊销(保留 `nodes` 墓碑,不物理删行),同事务软摘除 `services`、删 `shares`、撤销关联 `grants`/`temp_shares`,提交后踢节点隧道、注销内存服务并清 `lan_tickets`(按 `node_id`),审计 `node_enroll`/`node_renew`/`node_revoke`;停用用户级联吊销其 `enrollment_source='self'` 节点(不误伤内置/静态节点)。`GET /v1/nodes` 只列本人自助节点(admin `?all=1` 可全量):`{nodes:[{id,name,owner,online,tunnel_status,last_seen,cert_expires_at,lan_cert_expires_at?,created_at}]}`(时间为 unix 秒,`cert_*_expires_at` 为 RFC3339)。每个用户活跃自助节点上限 8;enroll/renew 按用户+IP 双键限速;所有错误复用现有码(`ERR_BAD_REQUEST` 超限、`ERR_CONFLICT` 冲突、`ERR_SCOPE_DENIED` 越权、`ERR_RATE_LIMITED`)。
 
 ### 0.7 字段时间单位表
 

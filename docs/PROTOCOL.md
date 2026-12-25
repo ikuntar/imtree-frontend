@@ -198,7 +198,7 @@ offset  size  field     说明
 ### 3.3 节点证书与 PKI
 - 节点接入:`AUTH(method=node_cert, device_id="node:<证书CN>")`——出站长连接,持云端签发的节点证书;节点口(:8445)握手 `RequireAndVerifyClientCert` 校验证书链(客户端 pin 根 SPKI);通过后节点隧道(yamux)建立,心跳保活,断线自动重连。节点会话主体=`node:<node_id>`,**不建立/不依赖节点用户账号或口令**;`SVC_REG.owner` 另行声明资源属主真实账号(§6.1)。
 - 根 CA:Ed25519、10 年、离线保存;**客户端 pin 根 CA 的 SPKI SHA-256(非叶证书)**,叶证书自由轮换。
-- 叶证书(服务器/节点):Ed25519、397 天,到期前 30 天自动换发;节点吊销=主动不续签(不做 CRL 分发)。
+- 叶证书(服务器/节点):Ed25519、397 天,到期前 30 天自动换发;admin 离线节点吊销=主动不续签(不做 CRL 分发)。**应用自助节点(2026-12-24)**:登录用户经 `POST /v1/nodes/enroll` 提交本机生成 Ed25519 私钥对应的 CSR(私钥不出 App;Android 10 Keystore 无原生 Ed25519,由 App 用 DPAPI/Keystore AES 信封加密保存),服务端统一分配 `app-<16位小写hex>` 节点 ID(≤59 字节,禁抢内置/静态节点),签 ClientAuth-only 叶并落 `nodes`(`enrollment_source='self'`, `enrolled_by`, `owner_id`, 小写 hex `cert_serial`);可选 `lan_csr_pem` 另签 ServerAuth-only 叶(DNS SAN=node_id)。续期替换 `cert_serial` 后旧证立即失效;`DELETE /v1/nodes/{id}` 只软吊销(`revoked_at`)并同事务清理服务/共享/授权,不物理删行;`AUTH(method=node_cert)` 对自助节点强校验 `revoked_at IS NULL`、`cert_serial` 等于当前叶序列号、属主未停用,且节点口 :8445 只接受 `node_cert` 认证;旧静态/内置节点不受序列号白名单影响。
 - 假节点注册为明示攻击面:节点注册必证书+必审计(审计分级见 PARAMS Q9);`node:` 主体与 `user:`/`agent:` 分离,资源归属由真实账号 `owner` 决定。
 
 ### 3.4 会话生命周期
@@ -294,7 +294,7 @@ initiate ──▶ uploading ──(complete+sha256 校验通过)──▶ ready
 
 > **v1.1 可选字段 `bind_conv`(只增,向后兼容)**:`SVC_REG.services[]` 条目可带 `bind_conv`(会话 id),把该服务的 ACL 绑到一个会话。空/缺省 = 不绑会话,行为与 v1 **完全一致**;非空且调用者是该会话成员 → 允许连接,这是与「属主」「有效 `svc:connect` 授权」并列的**第三条放行规则**(G-5 的 `conv_share` 来源)。服务端落库前用**会话表**校验该 id 存在:不存在则忽略该绑定并记日志,**不因此拒绝注册**(注册可用性优先);成员资格**每次连接时动态判定**,退群立即失效(存量连接不断,§6.2 ACL 变更语义)。`svc_schema` 不变(=1),旧节点不发该字段、旧客户端忽略未知字段即可。节点侧配置:`node_service_binds`(`{"node:webdav":"c-xxxx"}`),或环境变量 `IMTREE_SVC_BINDS` 的同形 JSON。
 
-> **v1.1 可选字段 `owner`(只增,2026-12-24):资源跟随真实账号,不跟随节点账号**。`SVC_REG.owner`=资源属主真实账号(user id 或用户名,也接受 `user:<id>`);服务端解析为**存活的非停用用户**后,把 `services.registered_by` / `shares.owner_id` / `nodes.owner_id` 以及内存注册表 `Entry.Owner` 全部落该属主(`user:<uid>`)。`node_cert` 会话节点**必填**(缺失/不存在/停用→`ERR_SCOPE_DENIED`);旧 `password` 节点会话可省略并回退会话用户为属主(兼容历史节点)。`owner` 仅决定资源归属,不改变节点证书身份校验(`CN` 仍须等于 `node_id`)。**边界**:节点证书证明“哪台机器在注册”,`owner` 是节点声明而非云端绑定(不覆盖他人既有资源:服务 id 属主冲突仍由持久化归属校验拦下);故节点证书签发须由管理员控制,泄露/滥发节点证书=可声明任一活跃账号归属新资源。
+> **v1.1 可选字段 `owner`(只增,2026-12-24):资源跟随真实账号,不跟随节点账号**。`SVC_REG.owner`=资源属主真实账号(user id 或用户名,也接受 `user:<id>`);服务端解析为**存活的非停用用户**后,把 `services.registered_by` / `shares.owner_id` / `nodes.owner_id` 以及内存注册表 `Entry.Owner` 全部落该属主(`user:<uid>`)。`node_cert` 会话节点**必填**(缺失/不存在/停用→`ERR_SCOPE_DENIED`);旧 `password` 节点会话可省略并回退会话用户为属主(兼容历史节点)。`owner` 仅决定资源归属,不改变节点证书身份校验(`CN` 仍须等于 `node_id`)。**边界**:节点证书证明“哪台机器在注册”,`owner` 是节点声明而非云端绑定(不覆盖他人既有资源:服务 id 属主冲突仍由持久化归属校验拦下)。**2026-12-24 自助节点收口**:应用自助节点(`enrollment_source='self'`)由服务端在 enroll 时绑定 `enrolled_by/owner_id`,续期替代序列号;此类节点 `SVC_REG.owner` 解析结果必须等于绑定账号且 `revoked_at IS NULL`、证书序列号是当前值,否则 `ERR_SCOPE_DENIED`+审计;旧管理员签发的静态/内置节点仍走本段显式 owner 声明语义(按信任管理员控制证书)。
 >
 > **`SVC_REG.shares`(只增)**:节点声明的共享目录元数据 `[{name, path?, bind_conv?}]`,落 `shares` 行并归上述 `owner`。`svc_schema` 不变(=1)。
 >

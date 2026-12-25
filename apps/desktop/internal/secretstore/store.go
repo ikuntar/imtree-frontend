@@ -138,6 +138,136 @@ func (s *AESGCMStore) Remove() error {
 	return err
 }
 
+// BlobStore 通用加密字节持久化接口(供本机资源节点等独立状态文件复用)。
+type BlobStore interface {
+	Load() ([]byte, error)
+	Save([]byte) error
+	Remove() error
+}
+
+// AESGCMBlobStore 使用 32 字节密钥和指定 AAD 以 AES-256-GCM 加密落盘任意字节。
+type AESGCMBlobStore struct {
+	path string
+	key  []byte
+	aad  string
+}
+
+// NewAESGCMBlobStore 创建 AES-256-GCM 字节存储(key 必须为 32 字节)。
+func NewAESGCMBlobStore(path string, key []byte, aad string) (*AESGCMBlobStore, error) {
+	if path == "" {
+		return nil, errors.New("secretstore: path 不能为空")
+	}
+	if len(key) != 32 {
+		return nil, fmt.Errorf("secretstore: AES-256 密钥长度必须为 32 字节,收到 %d", len(key))
+	}
+	if aad == "" {
+		return nil, errors.New("secretstore: aad 不能为空")
+	}
+	cp := make([]byte, 32)
+	copy(cp, key)
+	return &AESGCMBlobStore{path: path, key: cp, aad: aad}, nil
+}
+
+func (s *AESGCMBlobStore) Load() ([]byte, error) {
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil || env.Alg == "" {
+		return nil, errors.New("secretstore: 无效的加密信封")
+	}
+	if env.Alg != "aes-256-gcm" {
+		return nil, fmt.Errorf("secretstore: 不支持的加密算法 %q", env.Alg)
+	}
+	nonce, err := base64.StdEncoding.DecodeString(env.Nonce)
+	if err != nil {
+		return nil, fmt.Errorf("secretstore: nonce 解码失败: %w", err)
+	}
+	ct, err := base64.StdEncoding.DecodeString(env.Data)
+	if err != nil {
+		return nil, fmt.Errorf("secretstore: 密文解码失败: %w", err)
+	}
+	blk, err := aes.NewCipher(s.key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := gcm.Open(nil, nonce, ct, []byte(s.aad))
+	if err != nil {
+		return nil, fmt.Errorf("secretstore: 解密失败: %w", err)
+	}
+	return pt, nil
+}
+
+func (s *AESGCMBlobStore) Save(data []byte) error {
+	blk, err := aes.NewCipher(s.key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	ct := gcm.Seal(nil, nonce, data, []byte(s.aad))
+	out, err := json.Marshal(envelope{
+		V:     1,
+		Alg:   "aes-256-gcm",
+		Nonce: base64.StdEncoding.EncodeToString(nonce),
+		Data:  base64.StdEncoding.EncodeToString(ct),
+	})
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(s.path, out)
+}
+
+func (s *AESGCMBlobStore) Remove() error {
+	err := os.Remove(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// fileBlobStore 无系统密钥环环境(headless/CI)下的 0600 原子写兜底。
+type fileBlobStore struct {
+	path string
+}
+
+func (s *fileBlobStore) Load() ([]byte, error) {
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (s *fileBlobStore) Save(data []byte) error {
+	return atomicWriteFile(s.path, data)
+}
+
+func (s *fileBlobStore) Remove() error {
+	err := os.Remove(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func atomicWriteFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

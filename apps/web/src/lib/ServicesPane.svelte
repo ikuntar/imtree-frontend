@@ -8,6 +8,7 @@
    */
   import { app } from "./state.svelte.ts";
   import DesktopEngine from "./DesktopEngine.svelte";
+  import LocalNode from "./LocalNode.svelte";
 
   const SOURCE_LABEL: Record<string, string> = {
     owner: "我的",
@@ -107,6 +108,9 @@
       </button>
       <button class="seg__i" class:seg__i--on={app.servicesTab === "engine"} type="button" role="tab" aria-selected={app.servicesTab === "engine"} onclick={() => (app.servicesTab = "engine")}>
         本机引擎
+      </button>
+      <button class="seg__i" class:seg__i--on={app.servicesTab === "node"} type="button" role="tab" aria-selected={app.servicesTab === "node"} onclick={() => (app.servicesTab = "node")}>
+        本机资源
       </button>
     </div>
     {#if !app.demo}
@@ -232,7 +236,9 @@
         {/each}
       </ul>
     {/if}
-  {:else}
+  {:else if app.servicesTab === "engine"}
     <DesktopEngine />
+  {:else}
+    <LocalNode />
   {/if}
 </div>

@@ -19,9 +19,7 @@
 2. **口令存储 KDF 是占位**:users.pass_hash = sha256(口令) hex(快散列,
    GPU 暴破廉价)。反例:拖库即批量还原弱口令。→ 换 argon2id(adapters
    placeholderVerify 与 adminapi createUser 两处同换,注入点已留)。
-3. **节点鉴权是 password 过渡**(node_cert 未落):agent 账号口令即隧道
-   全权。反例:泄露 nodepw 即可冒节点注册服务、截获定向流。→ node_cert
-   (noded buildAuthFrame 单点替换)+ 节点口令一次性化。
+3. **节点鉴权是 password 过渡**(历史记录:node_cert 已于 2026-12-24 落地为节点口唯一认证,自助节点再叠加证书序列号白名单与属主绑定)。
 
 ### 设计取舍(有意为之,须知情)
 4. L1 码 Proof 只绑公钥指纹(kid),**Sig 签名未验证**:口令本身是持票

@@ -57,6 +57,74 @@ export function kvDbName(logicalServer: string, accountHint?: string): string {
   return `imtree:${simpleHash(logicalServer.trim())}:${simpleHash(acct)}`;
 }
 
+export type LocalNodeServiceCfg = {
+  key: string;
+  name: string;
+  proto: string;
+  localAddr: string;
+  bindConv?: string;
+};
+
+export type LocalNodeShareCfg = {
+  name: string;
+  path: string;
+  bindConv?: string;
+  readOnly: boolean;
+};
+
+export type LocalNodeLanRelayCfg = {
+  enabled: boolean;
+  listen: string;
+  advertise: string;
+};
+
+export type LocalNodeStatus = {
+  enrolled: boolean;
+  running: boolean;
+  connected: boolean;
+  autoStart: boolean;
+  hasLanCert: boolean;
+  needsRenew: boolean;
+  nodeId: string;
+  name: string;
+  owner: string;
+  cloudAddr: string;
+  certSerial: string;
+  certExpiresAt: string;
+  lanCertExpiresAt: string;
+  lastErr: string;
+  suggestedLanIp: string;
+  services: LocalNodeServiceCfg[];
+  shares: LocalNodeShareCfg[];
+  lanRelay: LocalNodeLanRelayCfg;
+};
+
+export type LocalNodeCSRBundle = {
+  csrPem: string;
+  lanCsrPem?: string;
+};
+
+export type LocalNodeEnrollResult = {
+  nodeId: string;
+  name?: string;
+  owner: string;
+  certPem: string;
+  caPem?: string;
+  certSerial: string;
+  certExpiresAt: string;
+  lanCertPem?: string;
+  lanCertSerial?: string;
+  lanCertExpiresAt?: string;
+};
+
+export type LocalNodeConfigUpdate = {
+  cloudAddr: string;
+  autoStart: boolean;
+  services: LocalNodeServiceCfg[];
+  shares: LocalNodeShareCfg[];
+  lanRelay: LocalNodeLanRelayCfg;
+};
+
 /** 桌面/Android 壳通过 Wails 注入的 API(浏览器里没有)。 */
 export type ShellApi = {
   StartProxy: (backend: string, caMode: string, caPath: string) => Promise<string>;
@@ -74,6 +142,16 @@ export type ShellApi = {
     code: string,
     mappings: Record<string, string>,
   ) => Promise<unknown>;
+  DefaultNodeCloud?: (host: string) => Promise<string>;
+  NodeStatus?: () => Promise<LocalNodeStatus>;
+  NodePrepareCSR?: (wantLan: boolean) => Promise<LocalNodeCSRBundle>;
+  NodeCompleteEnroll?: (res: LocalNodeEnrollResult, cloudAddr: string) => Promise<LocalNodeStatus>;
+  NodeCompleteRenew?: (res: LocalNodeEnrollResult) => Promise<LocalNodeStatus>;
+  NodeSaveConfig?: (cfg: LocalNodeConfigUpdate) => Promise<LocalNodeStatus>;
+  NodeStart?: (cloudAddr: string) => Promise<LocalNodeStatus>;
+  NodeStop?: () => Promise<void>;
+  NodeReset?: () => Promise<void>;
+  PickDirectory?: () => Promise<string>;
 };
 
 /** 从服务器 URL 推导默认云端帧地址(支持 IPv4/域名/IPv6 字面量)。 */
@@ -93,10 +171,11 @@ export function deriveCloudAddr(server: string, framePort = "8444"): string {
 
 /**
  * 组装聚合挂载 specs: 同名共享目录在不同节点下自动加节点前缀去重，
- * 并去重同一节点 WebDAV 的 MapService 调用。
+ * 优先匹配 pkg/nodecore 的独立目录服务(`share:<nodeId>:<name>`)，
+ * 再回退旧节点的单 WebDAV 服务(`<nodeId>:webdav`)，并去重同一服务的 MapService 调用。
  */
 export async function buildMountSpecs(
-  shares: Array<{ nodeId: string; name: string }>,
+  shares: Array<{ id?: string; nodeId: string; name: string }>,
   services: Array<{ serviceId: string }>,
   mapFn: (serviceId: string) => Promise<string>,
 ): Promise<{ specs: Array<{ prefix: string; upstream: string }>; missing: string[]; mappedServiceIds: string[] }> {
@@ -110,7 +189,10 @@ export async function buildMountSpecs(
   const missing: string[] = [];
 
   for (const sh of shares) {
-    const svc = services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
+    const shareSvcId = sh.id || `share:${sh.nodeId}:${sh.name}`;
+    const svc =
+      services.find((x) => x.serviceId === shareSvcId || x.serviceId === `share:${sh.nodeId}:${sh.name}`) ??
+      services.find((x) => x.serviceId === `${sh.nodeId}:webdav`);
     if (!svc) {
       missing.push(sh.name);
       continue;
@@ -161,6 +243,9 @@ export function friendlyAdminError(e: unknown): string {
 
 export function friendlyServiceError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
+  if (/节点数已达上限/.test(msg)) return "你注册的自助节点已达上限(最多 8 个)，请先吊销不再使用的节点。";
+  if (/节点已吊销/.test(msg)) return "这个节点已经被吊销，请重新注册本机节点。";
+  if (/ERR_CONFLICT|节点 ID 冲突/.test(msg)) return "节点标识冲突，请重试。";
   if (/ERR_SCOPE_DENIED/.test(msg)) return "没有权限:只有资源属主或管理员能执行此操作。";
   if (/ERR_QUOTA|429/.test(msg)) return "操作太频繁了,稍等一会儿再试。";
   if (/ERR_NOT_FOUND|404/.test(msg)) return "没找到对象(可能已被删除)。";

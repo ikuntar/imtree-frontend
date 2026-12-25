@@ -342,6 +342,69 @@ export class SessionStore {
     }
   }
 
+  /** 壳模式下上线后按配置自动启动本机嵌入式资源节点(若临期则先静默续期;best-effort 不阻断聊天)。 */
+  private async tryAutoStartLocalNode(): Promise<void> {
+    if (!this.shellMode || !this.svc) return;
+    const api = shellApp();
+    if (
+      !api ||
+      typeof api.NodeStatus !== "function" ||
+      typeof api.NodeStart !== "function"
+    ) {
+      return;
+    }
+    try {
+      const st = await api.NodeStatus();
+      if (!st?.enrolled || !st.autoStart || st.running) return;
+      if ((st.services?.length ?? 0) === 0 && (st.shares?.length ?? 0) === 0) return;
+
+      if (
+        st.needsRenew &&
+        typeof api.NodePrepareCSR === "function" &&
+        typeof api.NodeCompleteRenew === "function"
+      ) {
+        try {
+          const csr = await api.NodePrepareCSR(Boolean(st.hasLanCert));
+          const res = await this.svc.renewNode(st.nodeId, {
+            csr_pem: csr.csrPem,
+            ...(csr.lanCsrPem ? { lan_csr_pem: csr.lanCsrPem } : {}),
+          });
+          await api.NodeCompleteRenew({
+            nodeId: res.node_id,
+            name: res.name,
+            owner: res.owner,
+            certPem: res.cert_pem,
+            caPem: res.ca_pem,
+            certSerial: res.cert_serial,
+            certExpiresAt: res.cert_expires_at,
+            lanCertPem: res.lan_cert_pem,
+            lanCertSerial: res.lan_cert_serial,
+            lanCertExpiresAt: res.lan_cert_expires_at,
+          });
+        } catch {
+          /* 续期失败仍尝试启动,界面可见真实状态 */
+        }
+      }
+
+      let cloud = st.cloudAddr || "";
+      if (!cloud) {
+        const raw = localStorage.getItem("imtree.lastServer");
+        if (raw) {
+          try {
+            const last = JSON.parse(raw) as { backend?: string };
+            if (last.backend) cloud = deriveCloudAddr(last.backend, "8445");
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      if (!cloud) return;
+      await api.NodeStart(cloud);
+    } catch {
+      /* 自动启动本机节点失败不阻断聊天主流程 */
+    }
+  }
+
   /** 注册:邀请码建号(免鉴权 HTTP)+ 立刻按用户名口令登录(服务端注册只建号、不发凭证)。 */
   async register(
     server: string,
@@ -441,6 +504,7 @@ export class SessionStore {
     this.connection = "online";
     await this.app.admin.loadRole();
     void this.tryAutoStartEngine({ allowPair: true });
+    void this.tryAutoStartLocalNode();
   }
 
   /** 本地库名:一个「逻辑服务器 + 账号」一个库,账号之间物理隔离。 */
@@ -571,6 +635,7 @@ export class SessionStore {
         this.meEmail = this.svc.self?.email ?? "";
         void this.app.admin.loadRole();
         void this.tryAutoStartEngine({ allowPair: false });
+        void this.tryAutoStartLocalNode();
       }
       return;
     }
@@ -692,12 +757,14 @@ export class SessionStore {
     this.app.grantFor = null;
     this.dialog = null;
     this.app.services = [];
+    this.app.nodes = [];
     this.app.grants = { held: [], issued: [] };
     this.app.shares = [];
     this.app.devices = [];
     this.app.pair = null;
     this.role = "member";
     this.app.adminUsers = [];
+    this.app.adminNodes = [];
     this.app.adminInvites = [];
     this.app.admin.bumpConvSeq(); // 作废在途的会话列表请求,避免登出后回写
     this.app.adminConvs = [];

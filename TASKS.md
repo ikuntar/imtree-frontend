@@ -252,11 +252,13 @@
 - [x] 开发/测试脚本适配后端浏览器 HTTPS 自签叶（每进程 ECDSA，不挂根 CA）：`gateway.py` 的 HTTPS 探针改为仅回环不校验证书（帧口仍 pin 根 CA）；`e2e-core.py` 的 ws 分支改 `NODE_TLS_REJECT_UNAUTHORIZED=0`;`e2e-web.mjs` 追加邮件页 4 项断言
 - [x] 验证（后端 `83f7cd0` + 脏文件 1）：`npm test`（91/91）、`npm run typecheck`、`npm run web:build`；`e2e-core.py both` TCP/WS 各 36/36（含离线撤回变更同步）；`e2e-web.mjs` 44/44；`gateway.py start --with-node` 节点证书+owner 注册通过（services/shares 属主=alice）；实测 `/v1/auth/capabilities` 两字段与 `/v1/admin/mail` GET/PUT/test/DELETE 全通
 
-## 等后端：桌面端/移动端软件内配置服务与共享目录（2026-12-24，交接 `BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md`）
+## 桌面端/移动端软件内配置服务与共享目录（2026-12-25 已落地，后端 `f82194d`，交接 `BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md`）
 
-现状：后端 `82883e7` 只新增 LAN 节点转发入口（数据面），没有服务/共享目录声明或节点身份 HTTP 入口；前端当前只能消费、授权、绑定。
-- [ ] 后端 P0-1：节点自助 enroll / 列表 / 续期 / 吊销 HTTP 端点（CSR 签发，私钥不出 App；服务端绑定 node_id→owner，`SVC_REG.owner` 强制校验；审计/限速）
-- [ ] 后端 P0-2：可嵌入节点核心公共包（方案 A `pkg/nodecore` 推荐；或方案 B App 分发 `imtree-node` 二进制）—— `internal/noded` 目前不能被前端模块 import
-- [ ] 前端 P0-3：桌面/Android 壳内嵌节点 + 「本机资源」配置页（本机服务 host:port、共享目录 picker、启停、LAN relay 显式开关；证书存 DPAPI/Keystore）
-- [ ] 后端 P1：证书自动续期/吊销界面、LAN relay ServerAuth 证书签发、管理台节点列表与审计动作 `node_enroll`/`node_renew`/`node_revoke`
-- [ ] 后端回执：`BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md` §8 六个拍板问题（方案 A/B、CSR、node_id、owner 强制、LAN 证书、错误码）
+后端已在 `f82194d` 按方案 A 交付全部接口与 `imtree/pkg/nodecore`，契约快照与 `交付说明.md` 已同步到 `f82194d`。
+- [x] 后端 P0-1：节点自助 enroll / 列表 / 续期 / 吊销 HTTP 端点（Ed25519 CSR 签发、服务端统一分配 `app-<16hex>`、每用户上限 8、`AUTH`/`SVC_REG`/`LAN_AUTH_REQ` 强绑定属主与证书序列号、软吊销与级联清理、停用用户级联吊销、审计与限速）
+- [x] 后端 P0-2：可嵌入节点核心公共包 `imtree/pkg/nodecore`（方案 A，纯原生类型、内存凭据、多共享目录 WebDAV `share:<node_id>:<name>`、状态回调、LAN Relay）
+- [x] 前端 P0-3：`@imtree/core` 接入 4 个端点与毫秒归一；`secretstore` 扩充 `BlobStore`（`sync.Once` 缓存 `IMTREE_STATE_KEY` 供 `engine.json`/`node.json` 共用）；新增 `apps/desktop/internal/localnode`（CSR 私钥不出 Go、公钥校验、DPAPI/Keystore 加密落盘、热重启）；桌面 Wails 与 Android Go/Kotlin 壳接线；Web 新增 `服务 → 本机资源`（`LocalNode.svelte`）、`buildMountSpecs` 优先匹配 `share:<node>:<name>`、登录后自动启动与临期静默续期
+- [x] 后端与前端 P1：到期前 30 天自动续期、吊销界面、`我的 → 我的节点`（与设备并列）、LAN Relay ServerAuth 证书补签与显式开关风险提示、管理台「节点」页签（`?all=1` + 强制吊销）与审计动作 `node_enroll`/`node_renew`/`node_revoke`/`lan_relay`
+- [x] 后端回执：`BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md` §8 六项已由后端 `f82194d` 定案（方案 A `pkg/nodecore` / Ed25519 CSR / 服务端分配 `app-<16hex>` / `SVC_REG.owner` 强制等于绑定账号 / enroll 与 renew 支持 `lan_csr_pem` 一并签发 / 复用既有错误码）
+- [x] 自动化验收（2026-12-25）：`npm test`（93/93）、`npm run typecheck`、`npm run web:build`；`apps/desktop` `go test ./...` 全绿；Windows `amd64` 与 Android `arm64`（含/不含 `-tags devca`）交叉编译全过；Android `./gradlew compileDebugKotlin compileReleaseKotlin` BUILD SUCCESSFUL；`bash scripts/e2e-localnode.sh`（真实 `imtreed f82194d` 全链路 8/8 PASS：enroll/越权 403/上线/服务与共享可见/Bob 经云端读取字节一致/加密重启免 enroll/热续期补签 LAN 证书/吊销与 Reset）；`npm run e2e:web`（48/48 PASS）、`node scripts/dev/e2e-browser.mjs`（8/8 PASS）；`bash scripts/desktop-build.sh windows/amd64 && bash scripts/verify-desktop.sh`（9/9 PASS，含 `imtree/pkg/nodecore` 符号检查）
+- [ ] 真机手工复测：Windows 桌面端与 Android（LG G8）真机运行「服务 → 本机资源」完成注册、本机服务/共享目录暴露、重启恢复与登出清理（Android 系统级 SAF `DocumentsProvider` 仍为待办）

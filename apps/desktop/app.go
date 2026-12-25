@@ -21,6 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"imtreefrontend/desktop/internal/engine"
+	"imtreefrontend/desktop/internal/localnode"
 	"imtreefrontend/desktop/internal/mount"
 	"imtreefrontend/desktop/internal/proxy"
 	"imtreefrontend/desktop/internal/secretstore"
@@ -36,9 +37,10 @@ var isrgRootPEM []byte
 //
 // 只做"配对/起停引擎/开放映射",转发全在 pkg/imtreeclient(经 internal/engine 封装)。
 type App struct {
-	ctx context.Context
-	mgr *engine.Manager
-	mu  sync.Mutex
+	ctx     context.Context
+	mgr     *engine.Manager
+	nodeMgr *localnode.Manager
+	mu      sync.Mutex
 	// 本地回环反代:界面只连 http://127.0.0.1:<port>,TLS 由 Go 用 pin 的根 CA 处理
 	// (Windows 的证书库不收自签根,直连必失败,而且不能要求用户装证书)
 	proxyURL string
@@ -63,12 +65,19 @@ func NewApp() *App {
 			runtime.EventsEmit(a.ctx, "engine:status", a.mgr.Status())
 		}
 	})
+	a.nodeMgr = localnode.New(secretstore.NewPlatformBlobStore(nodeStatePath(), localnode.StateAAD), func(st localnode.Status) {
+		if a.ctx == nil {
+			return
+		}
+		runtime.EventsEmit(a.ctx, "node:status", st)
+	})
 	return a
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	runtime.EventsEmit(ctx, "engine:status", a.mgr.Status())
+	runtime.EventsEmit(ctx, "node:status", a.nodeMgr.Status())
 }
 
 func (a *App) shutdown(_ context.Context) {
@@ -78,12 +87,13 @@ func (a *App) shutdown(_ context.Context) {
 	if mounted != "" {
 		_ = a.UnmountDrive(mounted)
 	}
+	a.nodeMgr.Stop()
 	a.mgr.Stop()
 	a.StopMount()
 	a.StopProxy()
 }
 
-// LogoutCleanup 登出时回收本机引擎、挂载、反代与持久状态(逐步尽力而为)。
+// LogoutCleanup 登出时回收本机引擎、本机资源节点、挂载、反代与持久状态(逐步尽力而为)。
 func (a *App) LogoutCleanup() error {
 	a.mu.Lock()
 	mounted := a.mountedDrive
@@ -93,11 +103,16 @@ func (a *App) LogoutCleanup() error {
 	}
 	a.StopMount()
 	a.mgr.Stop()
+	nodeErr := a.nodeMgr.Reset()
 	a.StopProxy()
-	if err := os.Remove(statePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	engErr := os.Remove(statePath())
+	if errors.Is(engErr, os.ErrNotExist) {
+		engErr = nil
 	}
-	return nil
+	if nodeErr != nil {
+		return nodeErr
+	}
+	return engErr
 }
 
 // StartProxy 起本地回环反代,返回给界面用的基地址(http://127.0.0.1:<port>)。
@@ -437,8 +452,48 @@ func (a *App) DefaultCloud(httpsHost string) string {
 	return proxy.DefaultCloudAddr(httpsHost, "8444")
 }
 
+// DefaultNodeCloud 给界面的默认节点口地址(8445,mTLS 节点隧道)。
+func (a *App) DefaultNodeCloud(httpsHost string) string {
+	return proxy.DefaultCloudAddr(httpsHost, "8445")
+}
+
+// ---- 本机嵌入式资源节点(pkg/nodecore) ----
+
+func (a *App) NodeStatus() localnode.Status { return a.nodeMgr.Status() }
+
+func (a *App) NodePrepareCSR(wantLan bool) (localnode.CSRBundle, error) {
+	return a.nodeMgr.PrepareCSR(wantLan)
+}
+
+func (a *App) NodeCompleteEnroll(res localnode.EnrollResult, cloudAddr string) (localnode.Status, error) {
+	return a.nodeMgr.CompleteEnroll(res, cloudAddr)
+}
+
+func (a *App) NodeCompleteRenew(res localnode.EnrollResult) (localnode.Status, error) {
+	return a.nodeMgr.CompleteRenew(res)
+}
+
+func (a *App) NodeSaveConfig(cfg localnode.ConfigUpdate) (localnode.Status, error) {
+	return a.nodeMgr.SaveConfig(cfg)
+}
+
+func (a *App) NodeStart(cloudAddr string) (localnode.Status, error) {
+	return a.nodeMgr.Start(cloudAddr)
+}
+
+func (a *App) NodeStop() { a.nodeMgr.Stop() }
+
+func (a *App) NodeReset() error { return a.nodeMgr.Reset() }
+
+// PickDirectory 让用户选择一个本机目录作为共享目录。
+func (a *App) PickDirectory() (string, error) {
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择要共享的本机目录",
+	})
+}
+
 // statePath 引擎状态文件位置(%APPDATA%\imtree\engine.json):
-// 存设备号/私钥/refresh,跨重启稳定。TODO(M6):换成 Windows 凭据库(DPAPI)。
+// 经 secretstore 加密存储(Windows DPAPI / Linux Secret Service)。
 func statePath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil || dir == "" {
@@ -447,4 +502,9 @@ func statePath() string {
 	base := filepath.Join(dir, "imtree")
 	_ = os.MkdirAll(base, 0o700)
 	return filepath.Join(base, "engine.json")
+}
+
+// nodeStatePath 本机资源节点状态文件位置(与 engine.json 同目录 node.json,独立 AAD 加密)。
+func nodeStatePath() string {
+	return filepath.Join(filepath.Dir(statePath()), "node.json")
 }

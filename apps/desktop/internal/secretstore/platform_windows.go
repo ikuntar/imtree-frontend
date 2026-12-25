@@ -36,9 +36,9 @@ func bytesToBlob(b []byte) *windows.DataBlob {
 	}
 }
 
-func dpapiProtect(plain []byte) ([]byte, error) {
+func dpapiProtectWithAAD(plain []byte, aad string) ([]byte, error) {
 	in := bytesToBlob(plain)
-	entropy := bytesToBlob([]byte(stateAAD))
+	entropy := bytesToBlob([]byte(aad))
 	var out windows.DataBlob
 	if err := windows.CryptProtectData(in, nil, entropy, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
 		return nil, fmt.Errorf("secretstore: DPAPI 加密失败: %w", err)
@@ -49,9 +49,9 @@ func dpapiProtect(plain []byte) ([]byte, error) {
 	return res, nil
 }
 
-func dpapiUnprotect(cipherBytes []byte) ([]byte, error) {
+func dpapiUnprotectWithAAD(cipherBytes []byte, aad string) ([]byte, error) {
 	in := bytesToBlob(cipherBytes)
-	entropy := bytesToBlob([]byte(stateAAD))
+	entropy := bytesToBlob([]byte(aad))
 	var out windows.DataBlob
 	if err := windows.CryptUnprotectData(in, nil, entropy, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
 		return nil, fmt.Errorf("secretstore: DPAPI 解密失败: %w", err)
@@ -60,6 +60,76 @@ func dpapiUnprotect(cipherBytes []byte) ([]byte, error) {
 	res := make([]byte, out.Size)
 	copy(res, unsafe.Slice(out.Data, out.Size))
 	return res, nil
+}
+
+func dpapiProtect(plain []byte) ([]byte, error) {
+	return dpapiProtectWithAAD(plain, stateAAD)
+}
+
+func dpapiUnprotect(cipherBytes []byte) ([]byte, error) {
+	return dpapiUnprotectWithAAD(cipherBytes, stateAAD)
+}
+
+type dpapiBlobStore struct {
+	path string
+	aad  string
+}
+
+// NewPlatformBlobStore 在 Windows 上使用 DPAPI(以 aad 为 entropy)加密任意状态文件。
+func NewPlatformBlobStore(path, aad string) BlobStore {
+	if path == "" {
+		return nil
+	}
+	if aad == "" {
+		aad = stateAAD
+	}
+	return &dpapiBlobStore{path: path, aad: aad}
+}
+
+func (s *dpapiBlobStore) Load() ([]byte, error) {
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil || env.Alg == "" {
+		return nil, errors.New("secretstore: 无效的加密信封")
+	}
+	if env.Alg != "dpapi" {
+		return nil, fmt.Errorf("secretstore: 不支持的加密算法 %q", env.Alg)
+	}
+	ct, err := base64.StdEncoding.DecodeString(env.Data)
+	if err != nil {
+		return nil, err
+	}
+	return dpapiUnprotectWithAAD(ct, s.aad)
+}
+
+func (s *dpapiBlobStore) Save(data []byte) error {
+	ct, err := dpapiProtectWithAAD(data, s.aad)
+	if err != nil {
+		return err
+	}
+	out, err := json.Marshal(envelope{
+		V:    1,
+		Alg:  "dpapi",
+		Data: base64.StdEncoding.EncodeToString(ct),
+	})
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(s.path, out)
+}
+
+func (s *dpapiBlobStore) Remove() error {
+	err := os.Remove(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func (s *dpapiStore) Load() (*imtreeclient.State, error) {
