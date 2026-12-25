@@ -29,6 +29,8 @@ export interface TcpTransportOptions {
   caPem?: Uint8Array;
   /** false = 明文 TCP(仅测试用)。 */
   tls?: boolean;
+  /** 显式跳过主机名/IP SAN 校验(默认 false;仅在显式 TOFU 根 CA 且叶证书无 SAN 时按需启用)。 */
+  skipHostnameVerify?: boolean;
   /** 显式跳过 TLS 校验(默认 false，仅本地调试用)。 */
   insecureSkipVerify?: boolean;
 }
@@ -71,8 +73,9 @@ export class NodeTcpTransport implements Transport {
       }
       if (ca) {
         tlsOpts.ca = ca;
-        // 显式自签 CA 模式:信任来自配对根 CA(证书可能只带 IP SAN)
-        tlsOpts.checkServerIdentity = () => undefined;
+        if (this.opts.skipHostnameVerify === true) {
+          tlsOpts.checkServerIdentity = () => undefined;
+        }
       }
       sock = tls.connect(tlsOpts);
     } else {

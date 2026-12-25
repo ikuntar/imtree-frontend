@@ -36,6 +36,8 @@ export const Type = {
   DATA: 0x80,
   SVC_REG: 0x90,
   SVC_LIST: 0x91,
+  LAN_AUTH_REQ: 0x92,
+  LAN_AUTH_RESP: 0x93,
   PING: 0xf0,
   PONG: 0xf1,
 } as const;
@@ -66,9 +68,17 @@ export class FrameError extends Error {
   }
 }
 
-/** JSON 帧类型判定(0x90/0x91 与 0xF0/0xF1 虽在高段,载荷仍是 JSON)。 */
+/** JSON 帧类型判定(0x90-0x93 与 0xF0/0xF1 虽在高段,载荷仍是 JSON)。 */
 export function isJsonType(t: number): boolean {
-  return (t >= 0x01 && t <= 0x3f) || t === 0x90 || t === 0x91 || t === 0xf0 || t === 0xf1;
+  return (
+    (t >= 0x01 && t <= 0x3f) ||
+    t === 0x90 ||
+    t === 0x91 ||
+    t === 0x92 ||
+    t === 0x93 ||
+    t === 0xf0 ||
+    t === 0xf1
+  );
 }
 
 /** 二进制帧:仅 0x80 已启用,0x81-0x8F 预留。 */

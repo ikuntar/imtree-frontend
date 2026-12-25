@@ -237,7 +237,7 @@ test("SEC-09: FrameReader 游标缓冲处理 1000 个小分片", () => {
   assert.equal(got[0]?.header.rid, 42);
 });
 
-test("SEC-05: NodeTcpTransport 默认严格校验 TLS（无 caPem 拒自签证书，传 caPem 允许通过）", async () => {
+test("SEC-05: NodeTcpTransport 默认严格校验 TLS 与 SAN（无 caPem 拒自签，SAN 不符默认拒，显式 skipHostnameVerify 放行）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "imtree-tls-"));
   try {
     const keyPath = join(dir, "key.pem");
@@ -246,15 +246,32 @@ test("SEC-05: NodeTcpTransport 默认严格校验 TLS（无 caPem 拒自签证�
       "req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-keyout", keyPath, "-out", certPath,
       "-days", "1", "-subj", "/CN=127.0.0.1",
+      "-addext", "subjectAltName=IP:127.0.0.1",
     ], { stdio: "ignore" });
     const key = readFileSync(keyPath);
     const cert = readFileSync(certPath);
 
+    const badKeyPath = join(dir, "bad-key.pem");
+    const badCertPath = join(dir, "bad-cert.pem");
+    execFileSync("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+      "-keyout", badKeyPath, "-out", badCertPath,
+      "-days", "1", "-subj", "/CN=127.0.0.2",
+      "-addext", "subjectAltName=IP:127.0.0.2",
+    ], { stdio: "ignore" });
+    const badKey = readFileSync(badKeyPath);
+    const badCert = readFileSync(badCertPath);
+
     const srv = tls.createServer({ key, cert }, (sock) => {
       sock.once("data", () => sock.write(Buffer.from([0x49])));
     });
+    const badSrv = tls.createServer({ key: badKey, cert: badCert }, (sock) => {
+      sock.once("data", () => sock.write(Buffer.from([0x49])));
+    });
     await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => badSrv.listen(0, "127.0.0.1", resolve));
     const port = (srv.address() as { port: number }).port;
+    const badPort = (badSrv.address() as { port: number }).port;
     try {
       const tNoCa = await NodeTcpTransport.create({ host: "127.0.0.1", port });
       await assert.rejects(() => tNoCa.connect(), /self-signed|unable to verify|DEPTH_ZERO/i);
@@ -263,8 +280,22 @@ test("SEC-05: NodeTcpTransport 默认严格校验 TLS（无 caPem 拒自签证�
       const tWithCa = await NodeTcpTransport.create({ host: "127.0.0.1", port, caPem: new Uint8Array(cert) });
       await tWithCa.connect();
       tWithCa.close();
+
+      const tBadSan = await NodeTcpTransport.create({ host: "127.0.0.1", port: badPort, caPem: new Uint8Array(badCert) });
+      await assert.rejects(() => tBadSan.connect(), /IP|altname|ERR_TLS_CERT_ALTNAME_INVALID/i);
+      tBadSan.close();
+
+      const tSkipSan = await NodeTcpTransport.create({
+        host: "127.0.0.1",
+        port: badPort,
+        caPem: new Uint8Array(badCert),
+        skipHostnameVerify: true,
+      });
+      await tSkipSan.connect();
+      tSkipSan.close();
     } finally {
       srv.close();
+      badSrv.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
