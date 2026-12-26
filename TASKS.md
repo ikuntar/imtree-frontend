@@ -287,4 +287,4 @@
 - [x] [L] 图片粘贴/选文件/拖拽统一走 `sendFiles()`：携带 `buildHead()` 并在发送后清空 `replyTo`/`pickedMentions`
 - [x] [L] 桌面 Toast 冷启动解析 `--conv=`/`imtree:conv=`（`TakeInitialConv()` + 前端上线取一次）；Android SAF 授权返回后 `onResume` 续用原目录且保存 `pendingDirReqId`/`pendingDirPosix`；`shell-shim.js` token 动态获取；installer 已 vendor `ChineseSimplified.isl`（Inno Setup 6.5.0+，含英文回退）
 - [x] [待拍板→已定] 本地通知保留发送者+正文摘要（消息已在本机解密；服务端 push 仍严格 wake-only 无正文）；如要锁屏隐私模式另立需求
-- [ ] [需实测] 扫码登录真机全链路 + 壳内 `qr_url` 可达性 + Toast 冷启动 + SAF 授权回跳 + 壳重启 token（自动化已过：`npm test` 99/99、`typecheck`、`web:build`、`go test ./...`、桌面 `desktop-build+verify-desktop` 9/9、Android `compileDebugKotlin`；真机待用户在场）
+- [ ] [需实测] 扫码登录真机全链路 + 壳内 `qr_url` 可达性 + Toast 冷启动 + SAF 授权回跳 + 壳重启 token（自动化已过：`npm test` 101/101、`typecheck`、`web:build`、`e2e:web` 48/48、`go test ./...`、桌面 `desktop-build+verify-desktop` 9/9、Android `compileDebugKotlin`；真机待用户在场）
