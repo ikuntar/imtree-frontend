@@ -526,3 +526,9 @@ Windows 先做;Linux 后补实现即可,不动 UI。Linux 的 WebKitGTK 版本(4
   - Android 壳（`apps/desktop/cmd/android-shell` + `shell-shim.js` + `ShellProcess.kt` + `MainActivity.kt`）：增加 `--node-state`/`--share-base` 与同令牌校验的 `/__shell/Node*`、`/__shell/DefaultNodeCloud`、`/__shell/PickDirectory`；`onDestroy` 仅转发退出判定同时检查 `EngineStatus` 与 `NodeStatus`，避免误杀运行中的本机资源节点。
 - **共享目录挂载兼容**：`buildMountSpecs` 优先匹配 `pkg/nodecore` 独立目录服务 `share:<nodeId>:<name>`，再回退旧节点 `<nodeId>:webdav`；`AccountPane.unmountAll()` 同步解绑 `share:*` 服务。
 - **仍保留的边界**：Web 浏览器不能作为资源节点（D6 不变）；LAN Relay 默认关闭且仅 TCP/HTTP；Android 系统级目录选择器（SAF `DocumentsProvider`）仍为待办，当前支持应用共享目录或应用可读绝对路径。
+
+## 产品级升级（Phase 1–3，2026-12-25）
+- **统一分享与信息架构收口**：新增 `ShareDialog.svelte` 统一承接 `svc:` 与 `share:` 分享；`ServicesPane.svelte` 收口为「可用服务 / 我分享的 / 本机设备」三页签；`FilesPane.svelte` 承接配额条、分页、48h 警告与「保留到云盘 / 发到会话」及共享目录入口。
+- **桌面端常驻与 Android 增强**：Windows 桌面壳新增系统托盘（Win32 `Shell_NotifyIconW`）、关闭最小化到托盘、单实例锁、Toast 通知与开机自启，附 Inno Setup 用户级安装脚本；Android 壳补齐 `imtree-messages` 通知通道、SAF 目录选择（`primary:` POSIX 映射与 API 30+ 引导）、摄像头同源授权及 `imtree://qr` 深链。
+- **高频 IM 与离线冷启动**：支持引用回复、群 `@` 提及、本机 IndexedDB 历史搜索（明确标注范围）、未读分隔线、会话草稿、多附件上传（≤8）与可取消续传、移动端 44px 触控与消息操作弹层；`session.svelte.ts` 恢复 `self_profile`/`user_names` 实现有缓存秒开离线模式。
+- **群治理、扫码临时登录与推送**：`GroupManage.svelte` 支持角色徽章、设/取消管理员与两步转让群主；`Login.svelte` / `QrScannerDialog.svelte` / `QrApproveDialog.svelte` 打通扫码临时登录；`sw.js` 升至 `imtree-v3` 承接 wake-only Web Push；`AdminPane.svelte` 默认进入「概览」页签并支持在线调整用户独立配额。

@@ -262,3 +262,14 @@
 - [x] 后端回执：`BACKEND-HANDOFF-20261224-APP-NODE-CONFIG.md` §8 六项已由后端 `f82194d` 定案（方案 A `pkg/nodecore` / Ed25519 CSR / 服务端分配 `app-<16hex>` / `SVC_REG.owner` 强制等于绑定账号 / enroll 与 renew 支持 `lan_csr_pem` 一并签发 / 复用既有错误码）
 - [x] 自动化验收（2026-12-25）：`npm test`（93/93）、`npm run typecheck`、`npm run web:build`；`apps/desktop` `go test ./...` 全绿；Windows `amd64` 与 Android `arm64`（含/不含 `-tags devca`）交叉编译全过；Android `./gradlew compileDebugKotlin compileReleaseKotlin` BUILD SUCCESSFUL；`bash scripts/e2e-localnode.sh`（真实 `imtreed f82194d` 全链路 8/8 PASS：enroll/越权 403/上线/服务与共享可见/Bob 经云端读取字节一致/加密重启免 enroll/热续期补签 LAN 证书/吊销与 Reset）；`npm run e2e:web`（48/48 PASS）、`node scripts/dev/e2e-browser.mjs`（8/8 PASS）；`bash scripts/desktop-build.sh windows/amd64 && bash scripts/verify-desktop.sh`（9/9 PASS，含 `imtree/pkg/nodecore` 符号检查）
 - [ ] 真机手工复测：Windows 桌面端与 Android（LG G8）真机运行「服务 → 本机资源」完成注册、本机服务/共享目录暴露、重启恢复与登出清理（Android 系统级 SAF `DocumentsProvider` 仍为待办）
+
+## 产品级升级（Phase 1–3，2026-12-25）
+- [x] Phase 1 P0 业务闭环与 IA 收口（云盘 `pinned`/48h GC 豁免/零上传副本、忘记密码 `reset_password`、统一 `ShareDialog`、三页签 `ServicesPane`、`#invite=` 链接）
+- [x] Phase 2.1 Windows 桌面常驻壳（系统托盘、单实例、Toast、开机自启、`installer/imtree.iss`、`AccountPane` 常驻开关）
+- [x] Phase 2.2 Android 本地通知（`MessageNotifier.kt`）、SAF 目录选择器、`CAMERA` 同源授权与 `imtree://qr` 深链、移动端 44px 触控与演示数据补齐
+- [x] Phase 2.3 高频 IM（引用回复、`@` 提及、本机历史搜索、未读分隔线、草稿、多附件≤8+取消续传）、离线冷启动、群角色与转让群主
+- [x] Phase 2.4 扫码临时登录前后端全链路（`poll_secret` 隔离、`session_max_exp` 独立临时设备、`/qr` 落地页）
+- [x] Phase 3.1 零成本 wake-only 离线推送引擎（migration v21、零依赖 RFC 8291/VAPID、SSRF 阻断、5s 合并、410 删除、10 次禁用、吊销联动清理、`sw.js` v3 与 `AccountPane` 管理）
+- [x] Phase 3.2 一键部署与诊断（`web_dir` 仅主 mux 托管、WS 严格同源修复、`imtreed doctor`、`deploy/docker/`）
+- [x] Phase 3.3 管理台系统概览与按用户配额调整（`GET /v1/admin/overview`、`PUT /v1/admin/users/{id}/quota`、`AdminPane` 概览默认页签与配额编辑器）
+- [x] Phase 3.4 文档同步（`API.md`、`PARAMS.md`、`RUNBOOK.md`、`DESIGN-FRONTEND.md`、`TASKS.md`）
