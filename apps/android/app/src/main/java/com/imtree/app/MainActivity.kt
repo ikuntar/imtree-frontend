@@ -12,11 +12,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.text.TextUtils
 import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -52,6 +55,14 @@ class MainActivity : Activity() {
     @Volatile private var shellHistoryCleared = false
     /** 网页上传:WebView 把系统选择器的结果回填到这里(同一时刻只有一个在等)。 */
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    /** SAF 目录选择请求 ID（回调时经 window.__imtreeNativeResolve 传回 JS）。 */
+    @Volatile private var pendingDirReqId: String? = null
+    /** 等待运行时 CAMERA 授权的 WebView 权限请求。 */
+    @Volatile private var pendingCameraPermission: PermissionRequest? = null
+    /** 等待网页加载完成后派发的事件队列（通知点击会话 ID / 扫码深链）。 */
+    @Volatile private var pendingOpenConvId: String? = null
+    @Volatile private var pendingQrLink: String? = null
+    @Volatile private var pageLoaded = false
     /** 仅转发模式:由 imtree://share 深链经用户确认后进入;不加载聊天/文件/管理台。 */
     @Volatile private var forwardMode = false
     @Volatile private var normalUiLoaded = false
@@ -60,9 +71,26 @@ class MainActivity : Activity() {
     @Volatile private var bridgeAdded = false
     private var shellBridge: ShellBridge? = null
 
-    private class ShellBridge(private val ctx: Context) {
+    private class ShellBridge(
+        private val ctx: Context,
+        private val onPickDirectory: (String) -> Unit,
+    ) {
         @JavascriptInterface
         fun token(): String = ShellProcess.currentToken()
+
+        @JavascriptInterface
+        fun notifyMessage(convId: String, title: String, body: String) {
+            try {
+                MessageNotifier.notify(ctx, convId, title, body)
+            } catch (e: Exception) {
+                Log.w("imtree-shell", "notifyMessage 失败: ${e.message}")
+            }
+        }
+
+        @JavascriptInterface
+        fun pickDirectory(reqId: String) {
+            onPickDirectory(reqId)
+        }
 
         // ---- WebView 下载落盘桥 -------------------------------------------------
         // 网页下载是 Blob URL(<a download>),WebView 没有 DownloadListener 时不会落盘。
@@ -215,6 +243,8 @@ class MainActivity : Activity() {
         }
 
         // 先起前台服务(它负责拉起本机壳),再拿地址载入界面。
+        MessageNotifier.ensureChannel(this)
+        handleIncomingMetaIntent(intent)
         val initialShare = parseShareIntent(intent)
         if (initialShare != null) {
             // 立刻清除 Intent 中的敏感 ticket，避免留在系统任务历史/dumpsys 中
@@ -234,6 +264,30 @@ class MainActivity : Activity() {
             // 网页里的上传按钮(<input type=file>):WebView 默认什么都不做,
             // 必须自己拉起系统文件选择器(SAF),否则「发送文件」在 Android 上点了没反应。
             webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    val base = shellUri
+                    val reqOrigin = request.origin
+                    val sameOrigin = base != null &&
+                        reqOrigin != null &&
+                        reqOrigin.scheme == base.scheme &&
+                        reqOrigin.host == base.host &&
+                        reqOrigin.port == base.port
+                    val wantsVideo = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                    if (sameOrigin && wantsVideo) {
+                        runOnUiThread {
+                            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                            } else {
+                                pendingCameraPermission?.deny()
+                                pendingCameraPermission = request
+                                requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+                            }
+                        }
+                    } else {
+                        request.deny()
+                    }
+                }
+
                 override fun onShowFileChooser(
                     view: WebView,
                     callback: ValueCallback<Array<Uri>>,
@@ -276,6 +330,10 @@ class MainActivity : Activity() {
                     ) {
                         shellHistoryCleared = true
                         view.clearHistory()
+                    }
+                    if (base != null && url.startsWith("${base.scheme}://${base.host}:${base.port}")) {
+                        pageLoaded = true
+                        flushPendingEvents()
                     }
                 }
 
@@ -348,9 +406,98 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        handleIncomingMetaIntent(intent)
+        flushPendingEvents()
         val share = parseShareIntent(intent) ?: return
         setIntent(Intent(Intent.ACTION_MAIN))
         promptForwardShare(share, coldStart = false)
+    }
+
+    private fun handleIncomingMetaIntent(intent: Intent?) {
+        if (intent == null) return
+        val convId = intent.getStringExtra(MessageNotifier.EXTRA_CONV_ID)?.trim().orEmpty()
+        if (convId.isNotEmpty()) {
+            pendingOpenConvId = convId
+        }
+        val data = intent.data
+        if (data != null && "imtree".equals(data.scheme, ignoreCase = true) && "qr".equals(data.host, ignoreCase = true)) {
+            pendingQrLink = data.toString()
+        }
+    }
+
+    private fun flushPendingEvents() {
+        if (!pageLoaded || !this::web.isInitialized) return
+        val convId = pendingOpenConvId
+        if (!convId.isNullOrEmpty()) {
+            pendingOpenConvId = null
+            val safe = JSONObject.quote(convId)
+            runOnUiThread {
+                web.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('imtree:open-conv',{detail:$safe}));",
+                    null,
+                )
+            }
+        }
+        val qr = pendingQrLink
+        if (!qr.isNullOrEmpty()) {
+            pendingQrLink = null
+            val safe = JSONObject.quote(qr)
+            runOnUiThread {
+                web.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('imtree:qr-link',{detail:$safe}));",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun launchDirectoryPicker(reqId: String) {
+        runOnUiThread {
+            pendingDirReqId = reqId
+            try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivityForResult(intent, REQ_DIR_PICKER)
+            } catch (e: Exception) {
+                Log.e("imtree-shell", "拉起目录选择器失败: ${e.message}")
+                resolveNative(reqId, "")
+            }
+        }
+    }
+
+    private fun resolveNative(reqId: String, value: String) {
+        val safeId = JSONObject.quote(reqId)
+        val safeVal = JSONObject.quote(value)
+        runOnUiThread {
+            if (this::web.isInitialized) {
+                web.evaluateJavascript(
+                    "window.__imtreeNativeResolve && window.__imtreeNativeResolve($safeId, $safeVal);",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun treeUriToPosixPath(uri: Uri): String {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(uri) ?: return ""
+            val parts = docId.split(":", limit = 2)
+            if (parts[0].equals("primary", ignoreCase = true)) {
+                val rel = parts.getOrNull(1)?.trimStart('/').orEmpty()
+                if (rel.isEmpty()) "/storage/emulated/0" else "/storage/emulated/0/$rel"
+            } else {
+                ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun appShareFallbackDir(): String {
+        val dir = File(getExternalFilesDir(null) ?: filesDir, "shares")
+        dir.mkdirs()
+        return dir.absolutePath
     }
 
     /** 收到 imtree://share 深链后先弹确认框，用户明确确认前绝不兑换 ticket 也不动主引擎。 */
@@ -482,7 +629,7 @@ class MainActivity : Activity() {
 
     private fun installBridge() {
         if (bridgeAdded) return
-        val b = ShellBridge(applicationContext)
+        val b = ShellBridge(applicationContext) { reqId -> launchDirectoryPicker(reqId) }
         shellBridge = b
         web.addJavascriptInterface(b, "__imtreeBridge")
         bridgeAdded = true
@@ -542,6 +689,36 @@ class MainActivity : Activity() {
     /** 系统文件选择器的结果:单选用 data,多选用 clipData。 */
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_DIR_PICKER) {
+            val reqId = pendingDirReqId
+            pendingDirReqId = null
+            if (reqId.isNullOrEmpty()) return
+            if (resultCode != RESULT_OK || data?.data == null) {
+                resolveNative(reqId, "")
+                return
+            }
+            val posix = treeUriToPosixPath(data.data!!)
+            if (posix.isNotEmpty() && File(posix).canRead()) {
+                resolveNative(reqId, posix)
+                return
+            }
+            if (posix.isNotEmpty() && Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                Toast.makeText(this, "需要「所有文件访问权限」才能直接共享该目录，暂用应用目录兜底", Toast.LENGTH_LONG).show()
+                try {
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    )
+                    startActivity(permIntent)
+                } catch (_: Exception) {
+                    // 忽略设备无此设置页
+                }
+            } else {
+                Toast.makeText(this, "暂不支持直接读取该位置，已回退到应用共享目录", Toast.LENGTH_SHORT).show()
+            }
+            resolveNative(reqId, appShareFallbackDir())
+            return
+        }
         if (requestCode == REQ_FILE_CHOOSER) {
             val cb = filePathCallback
             filePathCallback = null
@@ -563,7 +740,22 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode == REQ_CAMERA) {
+            val req = pendingCameraPermission
+            pendingCameraPermission = null
+            if (req != null) {
+                val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                if (granted) req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else req.deny()
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     override fun onDestroy() {
+        pendingCameraPermission?.deny()
+        pendingCameraPermission = null
         // 活动销毁时还挂着回调会让网页卡死(后续上传再也不弹)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
@@ -601,6 +793,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_FILE_CHOOSER = 1001
         private const val REQ_NOTIFICATIONS = 1002
+        private const val REQ_DIR_PICKER = 1003
+        private const val REQ_CAMERA = 1004
 
         /** accept 里只认真正的 MIME(如 image/x);`.png` 这类扩展名不能放进 EXTRA_MIME_TYPES。 */
         private fun isMimeType(s: String): Boolean {

@@ -14,6 +14,24 @@
     nativeBridge && typeof nativeBridge.token === "function"
       ? String(nativeBridge.token())
       : "";
+  // 必须在 delete window.__imtreeBridge 之前提取原生通知与 SAF 目录选择函数。
+  const nativeNotify =
+    nativeBridge && typeof nativeBridge.notifyMessage === "function"
+      ? (convId, title, body) => nativeBridge.notifyMessage(String(convId || ""), String(title || ""), String(body || ""))
+      : null;
+  const nativePickDir =
+    nativeBridge && typeof nativeBridge.pickDirectory === "function"
+      ? (reqId) => nativeBridge.pickDirectory(String(reqId))
+      : null;
+  const pendingNative = new Map();
+  let nativeSeq = 0;
+  window.__imtreeNativeResolve = function (reqId, value) {
+    const entry = pendingNative.get(reqId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    pendingNative.delete(reqId);
+    entry.resolve(typeof value === "string" ? value : "");
+  };
   // 下载落盘桥:只暴露保存方法,不把 token() 留在全局。
   if (nativeBridge && typeof nativeBridge.saveStart === "function") {
     window.__imtreeSave = {
@@ -80,7 +98,36 @@
         NodeStart: (cloudAddr) => call("NodeStart", { cloudAddr }),
         NodeStop: () => call("NodeStop", {}),
         NodeReset: () => call("NodeReset", {}),
-        PickDirectory: () => call("PickDirectory", {}),
+        PickDirectory: () => {
+          if (nativePickDir) {
+            const reqId = "dir-" + (++nativeSeq) + "-" + Date.now();
+            return new Promise((resolve) => {
+              const timer = setTimeout(() => {
+                pendingNative.delete(reqId);
+                resolve("");
+              }, 120000);
+              pendingNative.set(reqId, { resolve, timer });
+              try {
+                nativePickDir(reqId);
+              } catch {
+                clearTimeout(timer);
+                pendingNative.delete(reqId);
+                resolve("");
+              }
+            });
+          }
+          return call("PickDirectory", {});
+        },
+        Notify: (title, body, convId) => {
+          if (nativeNotify) {
+            try {
+              nativeNotify(convId || "", title || "", body || "");
+            } catch {
+              /* ignore */
+            }
+          }
+          return Promise.resolve();
+        },
         // 仅转发模式（imtree://share 深链）：状态/停止由本机壳的临时转发控制面提供。
         ForwardStatus: () => call("ForwardStatus", {}),
         ForwardStop: () => call("ForwardStop", {}),
