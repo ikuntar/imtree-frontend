@@ -10,10 +10,19 @@
 
   const SHELL = "/__shell/";
   const nativeBridge = window.__imtreeBridge;
-  const SHELL_TOKEN =
+  // token 每次调用现取：Android 壳进程重启会换 token（ShellProcess.ensureStarted 重新生成），
+  // 加载时固化会让页面后续所有 /__shell 调用 401。
+  const nativeToken =
     nativeBridge && typeof nativeBridge.token === "function"
-      ? String(nativeBridge.token())
-      : "";
+      ? () => {
+          try {
+            return String(nativeBridge.token() || "");
+          } catch {
+            return "";
+          }
+        }
+      : null;
+  const shellToken = () => (nativeToken ? nativeToken() : "");
   // 必须在 delete window.__imtreeBridge 之前提取原生通知与 SAF 目录选择函数。
   const nativeNotify =
     nativeBridge && typeof nativeBridge.notifyMessage === "function"
@@ -55,7 +64,7 @@
         headers: {
           "Content-Type": "application/json",
           "X-Imtree-Shell": "1",
-          "X-Imtree-Shell-Token": SHELL_TOKEN,
+          "X-Imtree-Shell-Token": shellToken(),
         },
         body: JSON.stringify(args || {}),
       });

@@ -57,6 +57,9 @@ class MainActivity : Activity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     /** SAF 目录选择请求 ID（回调时经 window.__imtreeNativeResolve 传回 JS）。 */
     @Volatile private var pendingDirReqId: String? = null
+    /** 已选目录的 POSIX 路径：等「所有文件访问权限」授权返回后再核对。 */
+    @Volatile private var pendingDirPosix: String? = null
+    @Volatile private var awaitingAllFilesGrant = false
     /** 等待运行时 CAMERA 授权的 WebView 权限请求。 */
     @Volatile private var pendingCameraPermission: PermissionRequest? = null
     /** 等待网页加载完成后派发的事件队列（通知点击会话 ID / 扫码深链）。 */
@@ -234,6 +237,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pendingDirReqId = savedInstanceState.getString(KEY_PENDING_DIR_REQ)
+            pendingDirPosix = savedInstanceState.getString(KEY_PENDING_DIR_POSIX)
+            awaitingAllFilesGrant = savedInstanceState.getBoolean(KEY_AWAITING_ALL_FILES, false)
+        }
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         // Android 13+ 前台服务通知需要运行时权限;不请求的话通知栏不显示。
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -404,6 +412,27 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!awaitingAllFilesGrant) return
+        awaitingAllFilesGrant = false
+        val reqId = pendingDirReqId ?: return
+        val posix = pendingDirPosix
+        pendingDirReqId = null
+        pendingDirPosix = null
+        val usable =
+            Build.VERSION.SDK_INT >= 30 &&
+                Environment.isExternalStorageManager() &&
+                !posix.isNullOrEmpty() &&
+                File(posix).canRead()
+        if (usable) {
+            resolveNative(reqId, posix!!)
+        } else {
+            Toast.makeText(this, "未获得「所有文件访问权限」，已回退到应用共享目录", Toast.LENGTH_SHORT).show()
+            resolveNative(reqId, appShareFallbackDir())
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingMetaIntent(intent)
@@ -454,6 +483,8 @@ class MainActivity : Activity() {
     private fun launchDirectoryPicker(reqId: String) {
         runOnUiThread {
             pendingDirReqId = reqId
+            pendingDirPosix = null
+            awaitingAllFilesGrant = false
             try {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -692,6 +723,8 @@ class MainActivity : Activity() {
         if (requestCode == REQ_DIR_PICKER) {
             val reqId = pendingDirReqId
             pendingDirReqId = null
+            pendingDirPosix = null
+            awaitingAllFilesGrant = false
             if (reqId.isNullOrEmpty()) return
             if (resultCode != RESULT_OK || data?.data == null) {
                 resolveNative(reqId, "")
@@ -703,15 +736,23 @@ class MainActivity : Activity() {
                 return
             }
             if (posix.isNotEmpty() && Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-                Toast.makeText(this, "需要「所有文件访问权限」才能直接共享该目录，暂用应用目录兜底", Toast.LENGTH_LONG).show()
+                // 暂存请求，等用户从「所有文件访问权限」设置页返回后再判定（拿到了就用原目录，否则回退）。
+                pendingDirReqId = reqId
+                pendingDirPosix = posix
+                awaitingAllFilesGrant = true
+                Toast.makeText(this, "授权「所有文件访问权限」后返回即可共享所选目录", Toast.LENGTH_LONG).show()
                 try {
                     val permIntent = Intent(
                         Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                         Uri.parse("package:$packageName"),
                     )
                     startActivity(permIntent)
+                    return
                 } catch (_: Exception) {
-                    // 忽略设备无此设置页
+                    // 忽略设备无此设置页 → 走下面兜底
+                    pendingDirReqId = null
+                    pendingDirPosix = null
+                    awaitingAllFilesGrant = false
                 }
             } else {
                 Toast.makeText(this, "暂不支持直接读取该位置，已回退到应用共享目录", Toast.LENGTH_SHORT).show()
@@ -751,6 +792,13 @@ class MainActivity : Activity() {
             return
         }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingDirReqId?.let { outState.putString(KEY_PENDING_DIR_REQ, it) }
+        pendingDirPosix?.let { outState.putString(KEY_PENDING_DIR_POSIX, it) }
+        outState.putBoolean(KEY_AWAITING_ALL_FILES, awaitingAllFilesGrant)
     }
 
     override fun onDestroy() {
@@ -795,6 +843,9 @@ class MainActivity : Activity() {
         private const val REQ_NOTIFICATIONS = 1002
         private const val REQ_DIR_PICKER = 1003
         private const val REQ_CAMERA = 1004
+        private const val KEY_PENDING_DIR_REQ = "pending_dir_req_id"
+        private const val KEY_PENDING_DIR_POSIX = "pending_dir_posix"
+        private const val KEY_AWAITING_ALL_FILES = "awaiting_all_files_grant"
 
         /** accept 里只认真正的 MIME(如 image/x);`.png` 这类扩展名不能放进 EXTRA_MIME_TYPES。 */
         private fun isMimeType(s: String): Boolean {

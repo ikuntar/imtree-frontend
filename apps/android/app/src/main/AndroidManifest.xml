@@ -32,7 +32,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="imtree" android:host="share" />
             </intent-filter>
-            <!-- 扫码临时登录/应用内扫码深链：imtree://qr#<request_id> -->
+            <!-- 扫码临时登录深链：/qr 落地页跳 imtree://qr?server=…&id=<request_id>（也兼容 imtree://qr#<request_id>） -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
