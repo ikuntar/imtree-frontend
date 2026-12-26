@@ -445,6 +445,7 @@ Query:
   "convs": [
     { "conv_id": "c-…", "type": "grp", "name": "研发群",
       "members": ["u1", "u2"], "members_read": { "u1": 105, "u2": 98 },
+      "members_roles": { "u1": "owner", "u2": "member" },
       "max_seq": 105, "last_read_seq": 98, "updated_ts": 1760000000123,
       "rev": 3, "my_role": "member", "frozen": false }
   ],
@@ -464,7 +465,8 @@ Query:
 - `name` = 群名(G-4);空串 = 未命名。**p2p 会话恒为空串**,仅 grp 有意义。
 - `members_read` = 各成员已读水位(G-6):`user_id → last_read_seq`(与 `members` 同集合);用于「对端已读」显示。头像仍为二期。
 - `rev` = 会话**变更计数**(第三批 #2):消息撤回 +1;**改名与成员变动(加人/踢人/退群)也 +1**(2026-10-29 统一:客户端拿 rev 当"有无变更"的游标时,不能漏掉这些)。客户端存本地游标,与 `since_rev` 对比即知有无变更,不用逐会话探测。(消息编辑已于 2026-12-24 移除。)
-- `my_role` = **我在该会话**的角色(`owner|admin|member`,第三批 #5;v1 只会出现 `owner`/`member` —— 群管理员(`admin`)角色**没有授予接口**,预留给二期,前端不要据此做"有 admin 就能改"的假设);前端据此决定「改名/加人/踢人」按钮显隐,不必先点一次吃 403。
+- `members_roles` = 各成员角色映射(`user_id → owner|admin|member`,与 `members` 同集合,字段只增;仅本人所在会话可见)。
+- `my_role` = **我在该会话**的角色(`owner|admin|member`)。群管理员(`admin`)可由群主经 `POST /v1/convs/{id}/members/{uid}/role` 授予/撤销,权限为**改名/加人/踢出普通成员**;不可解散、不可转让群主、不可改角色、不可踢其他 admin/owner(比 `owner` 少:解散、转让、角色授予、踢 admin)。前端据此决定按钮显隐,不必先点一次吃 403。
 - 已读上报(`NOTE type=read`)的 `seq` 会被**夹到会话当前 `max_seq`**(自报 1e9 不会污染未读计数)。
 - `frozen` = 会话被管理员**冻结**(只读):客户端据此显示「已冻结」并禁掉输入框;发送/加人/踢人/改名会回 `ERR_CONV_FROZEN`,撤回仍允许(消息不可编辑)。
 - 新会话发现:重连或打开列表时重拉;**服务端不推会话事件**。
@@ -541,16 +543,16 @@ Query:
 
 ### 1.18 CORS 与 Origin 白名单 [EXT]
 
-配置项:`http.allowed_origins`(字符串数组;**空数组 = 不启用**)。
+配置项:`allowed_origins`(顶层字符串数组;环境变量 `IMTREE_ALLOWED_ORIGINS`,逗号分隔;**空数组 = 严格同源模式**)。启动校验会把每一项归一化为 `scheme://host[:port]`(小写、去尾斜;含路径/查询/非法项直接启动失败)。
 
 | 配置 | 行为 |
 |---|---|
-| 空(默认) | **不下发任何 CORS 响应头**,且 `/ws` **拒绝带 `Origin` 的浏览器升级**;非浏览器客户端无 `Origin`,不受影响 |
-| `["*"]` | 全放行(回显 `*` 或具体 Origin) |
-| 显式列表 | 仅列表内 Origin 放行;不在列表内按"空配置"处理 |
+| 空(默认) | **不下发 CORS 响应头**;`/ws` 仅放行**严格同源**浏览器升级(`Origin == 当前 scheme://Host` 或 `== public_url` 的 scheme://host),跨站一律拒;非浏览器客户端无 `Origin` 不受影响 |
+| `["*"]` | CORS 与 `/ws` 全放行 |
+| 显式列表 | 仅列表内 Origin 放行(**同源也必须在列表内**——未命中即拒,不回退同源;部署时把前端自身 Origin 加进去) |
 
 - 预检:`OPTIONS` **免鉴权**,命中放行规则时返回 **204**(空体,带 `Access-Control-Allow-*`)。
-- `Access-Control-Allow-Headers`:`Authorization`, `Content-Type`, `If-Match`, `Range`。
+- `Access-Control-Allow-Headers`:`Authorization`, `Content-Type`, `If-Match`, `Range`, `X-QR-Poll-Secret`。
 - `Access-Control-Expose-Headers`:`Retry-After`, `ETag`, `Content-Range`, `Content-Length`(否则浏览器读不到 `Retry-After` 与断点续传所需头)。
 - 桌面壳(Wails)的 WebView Origin 形如 `http://wails.localhost`、`wails://wails`,**必须显式列入** `allowed_origins`;浏览器里打开的网页同理必须列出自身 Origin。
 - 凭证仍只走 `Authorization` 头,不启用 Cookie,故不需要 `Access-Control-Allow-Credentials`。
@@ -910,10 +912,12 @@ ANY /proxy/<service_id>/<upstream-path...>
 ```json
 { "files": [ { "id": "f1", "name": "a.bin", "size": 1024, "mime": "application/octet-stream",
                "status": "ready", "conv_id": "", "created_at": 1792664199455,
-               "file_id": "f1",
+               "file_id": "f1", "pinned": false,
                "hold_until": 0, "thumb_status": "" } ],
   "next_cursor": "" }
 ```
+
+`pinned=true` = 个人云盘常驻(`status='ready' AND pinned=1` 豁免 48h GC;`POST /files/{id}/pin` 设置/取消)。
 
 ### 1.22b 写操作鉴权边界(2026-10-29 修订)
 
@@ -1307,3 +1311,49 @@ Query 参数:
 - `stage` 取值 `connect|tls|auth|mail_from|rcpt_to|data|quit|config|unknown`;`error` 脱敏不含密码。
 
 错误:400;401;403;405;429;503 `ERR_MAIL_UNAVAILABLE`;500。
+
+---
+
+## 产品级升级新增端点（Phase 1–3，2026-12-25；契约补全 2026-12-26）
+
+### 云盘常驻与零上传副本
+- `POST /files/{id}/pin` — 属主;body `{ "pinned": true|false }`(缺省 true);仅 `ready|linked` 可设置(uploading → 409 `ERR_FILE_NOT_READY`;墓碑 → 410 `ERR_FILE_DELETED`;非属主/不存在 → 404)。`ready ∧ pinned=1` 豁免 48h GC,取消后立即成为 GC 候选。
+- `POST /files/{id}/copy` — 属主;仅 `ready|linked`(uploading → 409 `ERR_FILE_NOT_READY`)。201 响应 `{ file_id, name, size, mime, sha256, status:"ready" }`;优先同盘硬链接(零磁盘增长,写保护档也可用),回退流式拷贝前才做磁盘水位检查;计入个人配额(不足 → 507 `ERR_QUOTA_EXCEEDED`,水位 → 507 `ERR_STORAGE_FULL`);副本按 `expect_message` 语义落库:`hold_reason='expect_message'` + 30 天 `hold_until`(与普通 expect_message 上传一致,期间不受 48h ready GC 回收);图片副本缩略图异步生成。
+
+### 自助找回密码
+- `POST /v1/auth/email-code` 新增 `purpose: "reset_password"`(仅对存在且未停用账号异步发信;存在/不存在统一 200 `{status:"sent",cooldown_secs}` 防枚举);绕过 `login_code_enabled` 与 80% 软降级,保留全局日硬上限(503)与单邮箱/单 IP 限速。
+- `POST /v1/auth/password-reset`(免登录)— `{ "email", "code", "new_password" }`;验证码一次性/5 次错锁/10 分钟过期;成功改密并吊销该用户全部 `issued_tokens`、清全部设备、作废未消费 `email_codes` 与 `l1_codes`、清推送订阅、踢在线 WS;审计 `user_password_reset_self`。错误:400 `ERR_BAD_REQUEST`(口令不足 8 字符/参数)/`ERR_EMAIL_CODE_INVALID`;403 `ERR_ACCOUNT_DISABLED`;429。限速:按邮箱+IP `KindLogin` 10/h。
+
+### 群治理（owner / admin / member）
+- `POST /v1/convs/{id}/members/{uid}/role` — 仅群主;`{ "role": "admin"|"member" }`;不可改自己(400 self)/另一 owner(400 `不能修改群主角色`);非成员 404;p2p 400;冻结 403 `ERR_CONV_FROZEN`。审计 `conv_role_change`。
+- `POST /v1/convs/{id}/transfer` — 仅群主;`{ "to_user_id": "..." }`;目标须为成员且未停用(停用 → 400);同一事务内旧群主→`member`、新群主→`owner`。审计 `conv_transfer`。
+- 权限矩阵:owner = 改名/加人/踢 admin|member/改角色/转让/解散;admin = 改名/加人/踢 member;member = 无管理权。
+- 帧面 `GRP_ADD` 放宽至 `owner|admin`;`GRP_KICK` 按层级(owner 可移除 admin|member,admin 仅可移除 member);授权判定与写入在同一事务(消除 TOCTOU);`GRP_LEAVE` 群主拒、并发转让后同样拒(事务内判定)。
+- `GET /v1/convs` 增加 `members_roles`(见 §1.4 字段说明)。
+
+### 扫码临时登录
+- `POST /v1/qr/login/start`(免登录)— body 可选 `{ "device_name"?: string(≤80), "ua"?: string(≤160) }`;`device_id` 由服务端生成(`qr-<12hex>`),忽略客户端传入。响应 `{ request_id(32hex), poll_secret(48hex), device_id, expires_at, qr_url }`;`qr_url = <public_url 或 请求 scheme://host>/qr#<request_id>`(生产部署请配置 `public_url`;反代 TLS 终结时按受信 `X-Forwarded-Proto` 判 https)。请求有效期 90s。限速 `KindQRStart` 10/min/IP。
+- `GET /v1/qr/login/{id}/status`(免登录)— 头 `X-QR-Poll-Secret: <poll_secret>`;响应 `{ request_id, status: pending|approved|rejected|consumed|expired, expires_at }`;限速 `KindQRStatus` 180/min/IP。
+- `POST /v1/qr/login/{id}/redeem`(免登录)— body `{ "poll_secret": "..." }`(兼容 `X-QR-Poll-Secret` 头);仅 `approved` 且未过期可核销一次;响应 `{ user_id, device_id, access_token, refresh_token, expires_at, session_max_exp }`(`session_max_exp` 为库内真实硬上限)。限速 `KindQRRedeem` 30/min/IP。错误:400 `ERR_QR_INVALID`(过期/已用/错密钥/未批准,统一不区分原因)。
+- `GET /v1/qr/login/{id}`(已登录手机端)— 响应 `{ request_id, device_name, ua, ip, status, expires_at }`(device_name/ua/ip 为发起端自报展示字段)。
+- `POST /v1/qr/login/{id}/approve`(已登录手机端)— body 可选 `{ "session_ttl_secs"?: int }`(默认 7200,夹取 [300, 86400]);受限临时会话不得批准扫码登录(403 `ERR_SCOPE_DENIED`)。
+- `POST /v1/qr/login/{id}/reject`(已登录手机端)。
+- `GET /qr` — 落地页(仅 fragment `#<request_id>`;CSP `default-src 'none'` + `frame-ancestors 'none'`,另发 X-Frame-Options DENY / nosniff)。
+- **安全契约**:扫码临时会话带 `session_max_exp`(默认 2h),后续 refresh 不可突破;到期只吊销该设备的受限凭证。受限会话不可自助签发 L1 码(`POST /v1/auth/l1` → 403)、不可批准新的扫码登录。桌面端 redeem 成功后**必须展示当前登录账号 `user_id` 并请用户确认**;手机端确认页应展示 `device_name/ua/ip` 供核对(防 QR 钓鱼/登录混淆)。
+
+### 零成本 wake-only 离线推送
+全部端点需登录(`/v1/push/vapid-key` 公钥本身非机密,但仍要求 L2);`push.enabled=false` 时 `POST /v1/push/subscriptions` 与 `/v1/push/test` 返回 400「服务端未启用离线推送」。
+- `GET /v1/push/vapid-key` — `{ enabled, public_key }`
+- `GET /v1/push/subscriptions` — 列出当前用户订阅(脱敏 `auth_secret`/`secret_token`,仅 `has_secret`)
+- `POST /v1/push/subscriptions` — 注册/更新 `webpush`/`unifiedpush`/`webhook` 订阅(强制 https、SSRF 校验、禁 userinfo/重定向、单用户上限 20 在单事务内校验、响应 200 `{id,device_id,kind,endpoint}`)
+- `DELETE /v1/push/subscriptions/{id}` — 删除本人订阅
+- `POST /v1/push/test` — body 可选 `{ "id"?: string }`;发一次无正文唤醒测试;10/min/用户
+- 载荷 schema(webhook/明文 unifiedpush;webpush 为 aes128gcm 加密后的同内容):`{ "type": "wake", "conv_id": "...", "unread": 1, "mention": false }` — 永不包含消息正文/附件名/发送者;`unread` 当前固定 1(表示有新消息,精确未读由客户端按 `last_read_seq` 计算)。
+
+### 管理台系统概览与用户配额
+- `GET /v1/admin/overview` — 返回 `counts`(统计计数;单 SQL 快照聚合 + 5s 短 TTL 缓存,统计失败显式 500)、`online`(按主体前缀分桶 `users`/`agents`/`nodes`)、`disk`(`{ "level": "ok"|"warn"|"predict_alert"|"write_protect"|"emergency" }`)、`backup`、`mail`、`push`、`uptime_seconds`、`schema_version`。
+- `PUT /v1/admin/users/{id}/quota` — `{ "quota_bytes": number | null }`;**必须带该字段**:`{}`/缺字段/非整数/负数/超过 `2^50` → 400;`null` 显式恢复系统默认;`0` 为合法自定义配额(禁止该用户上传/复制);200 返回 `{user_id, quota_bytes, quota_is_custom, default_quota_bytes, effective_quota_bytes}`;审计 `user_quota_set` 记录旧值(`old_quota_bytes`)。`GET /v1/admin/users/{id}` 的 `storage` 字段:`used_bytes/quota_bytes/quota_is_custom/default_quota_bytes/effective_quota_bytes`。
+
+### 运维
+- `imtreed doctor [--config <path>] [--json]` — 只读自检(数据库以 `mode=ro&_busy_timeout=5000` 打开);退出码:0 = 无 FAIL(允许 WARN),1 = 有 FAIL。
+- `web_dir` — 启动时校验必须存在且为目录,否则启动失败;`/assets/*` 缺失返回 404(不回落 index.html);拒绝点文件/点目录与指向根外的符号链接;`/ws,/healthz,/s,/qr,/v1/,/files/,/proxy/` 为保留前缀。

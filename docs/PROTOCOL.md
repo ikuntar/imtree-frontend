@@ -64,8 +64,8 @@ offset  size  field     说明
 | 0x12 | PULL | C→S | JSON | since_seq 补拉/历史分页 |
 | 0x13 | PULL_RESP | S→C | JSON | 补拉区间列表(草案缺此应答帧,冻结版补齐,§4.4) |
 | 0x20 | NOTE | C↔S | JSON | read/kp(recv 二期);S→C 方向为服务端转发其他成员 |
-| 0x21 | GRP_ADD | C→S | JSON | 群加人(conv_id+members;仅 owner,≤50 人,2026-10-16 增) |
-| 0x22 | GRP_KICK | C→S | JSON | 群踢人(conv_id+user_id;仅 owner) |
+| 0x21 | GRP_ADD | C→S | JSON | 群加人(conv_id+members;群主或群管理员 owner|admin,≤50 人,2026-10-16 增/2026-12-26 放宽) |
+| 0x22 | GRP_KICK | C→S | JSON | 群踢人(conv_id+user_id;owner 可踢 admin|member,admin 仅可踢 member) |
 | 0x23 | GRP_LEAVE | C→S | JSON | 退出会话(conv_id;任何成员;p2p 拒) |
 | 0x30 | STREAM_OPEN | C↔S | JSON | 打开服务流(stream_id + service_id) |
 | 0x31 | CLOSE | C↔S | JSON | 关闭服务流(stream_id + 原因) |
@@ -143,13 +143,15 @@ offset  size  field     说明
 
 **NOTE**(C→S;S→C 为转发):`{conv_id*: string, type*: "read"|"kp"|"typing"(后两二期), seq: u64, user_id: string(S→C 转发时必填)}`。
 
-**GRP_ADD**(C→S,2026-10-16 增):`{conv_id*: string, members*: [user_id](非空,总数≤50)}`;仅 conv owner;成功回 ACK 并向其他在线成员投递 NOTE(type=kp)。
-**GRP_KICK**(C→S):`{conv_id*: string, user_id*: string}`;仅 owner;同上。
+**GRP_ADD**(C→S,2026-10-16 增;2026-12-26 权限放宽):`{conv_id*: string, members*: [user_id](非空,总数≤50)}`;仅 conv **owner 或群管理员(admin)**;授权判定与写入在同一事务;成功回 ACK 并向其他在线成员投递 NOTE(type=kp)。
+**GRP_KICK**(C→S;2026-12-26 层级化):`{conv_id*: string, user_id*: string}`;owner 可踢 admin/member,admin 仅可移除 member(不可踢 owner/其他 admin/自己);授权判定与写入在同一事务;同上。
+**群角色与转让(HTTP 契约,详见 docs/API.md)**:群主经 `POST /v1/convs/{id}/members/{uid}/role` 授予/撤销 `admin`;经 `POST /v1/convs/{id}/transfer` 转让群主(目标须为成员且未停用)。`GET /v1/convs` 的 `members_roles` 下发各成员角色(只增字段)。群管理员权限:改名/加人/踢 member;不可解散/转让/改角色/踢 admin 或 owner。
 **GRP_ADD 成功后的 NOTE**:服务端向会话其他在线成员投递 `NOTE(type=kp)` 触发成员刷新(该型已实现,不是二期预留;客户端遇未知 type 仍应"忽略并 ACK")。
 
 **GRP_LEAVE**(C→S):`{conv_id*: string}`;任何成员;p2p 会话回 ERR_SCOPE_DENIED。
-**群主不能直接退群**(2026-10-29):owner 退群会让群进入无主态(没人能加人/改名/解散),故回
-`ERR_SCOPE_DENIED`,出路是解散群(HTTP `POST /v1/convs/{id}/dissolve`)或未来实现转让群主。
+**群主不能直接退群**(2026-10-29;2026-12-26 更新):owner 退群会让群进入无主态(没人能加人/改名/解散),故回
+`ERR_SCOPE_DENIED`;出路是解散群(HTTP `POST /v1/convs/{id}/dissolve`)或转让群主(HTTP `POST /v1/convs/{id}/transfer`)。
+群主退群判定与删除成员行在同一事务内完成(并发转让后旧群主退群同样被拒)。
 
 **STREAM_OPEN**(C→S):`{stream_id*: string, service_id*: string, proto_hint: "tcp"|"udp", window_bytes: int(示意 65536), lan_relay?: bool}`。缺省/`lan_relay=false` 与 v1 完全一致;应答为 ACK,随后字节走该流对应 yamux 数据流上的 DATA。`lan_relay=true` 且节点注册了 LAN 转发入口(非 UDP)时,云端完成同一授权后不回云端流,改回 ACK `detail={service_id, transport:"lan_relay", node_id, relay_addr, ticket, expires_at}`(ticket 一次性、TTL 15s),客户端按 §6.4 直连节点入口;无入口/UDP 时照旧回 `transport:"relay"` 并开云端流。
 

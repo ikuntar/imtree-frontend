@@ -118,3 +118,18 @@
 - 环境变量(2026-12-21 新增):`IMTREE_MAIL_DAILY_LIMIT`、`IMTREE_MAIL_DAILY_SOFT_RATIO_PCT`、`IMTREE_MAIL_PER_EMAIL_DAILY_LIMIT`、`IMTREE_MAIL_PER_INVITE_SEND_LIMIT`、`IMTREE_MAIL_MX_CHECK`、`IMTREE_MAIL_LOGIN_CODE_ENABLED`。
 - 配置优先级(2026-12-21):DB 动态配置(`system_settings` 表 `key='mail'`,经 `<DataDir>/pki/settings.key` AES-256-GCM 加密 SMTP 密码)> 环境变量 > `config.json` > 默认值。
 - 保留与 GC:`mail_send_log` 由 `PruneExpired` 保留 **30 天**后物理清理。
+
+## 离线唤醒推送与静态托管（2026-12-25；2026-12-26 审计修订）
+- `web_dir`（环境变量 `IMTREE_WEB_DIR`）：可选 SPA 静态前端产物目录，仅挂载主 `mux`（绝不挂载 `proxyMux`），带严格安全头与缓存策略。启动时校验必须存在且为目录，否则启动失败；`/assets/*` 缺失返回 404（不回落 index.html）；拒绝点文件/点目录与指向根外的符号链接；`/ws,/healthz,/s,/qr,/v1/,/files/,/proxy/` 为保留前缀。
+- `allowed_origins`（顶层键；环境变量 `IMTREE_ALLOWED_ORIGINS`，逗号分隔）：每项须为 `http(s)://host[:port]`（小写归一化、去尾斜；含路径/查询/非法项启动失败）。留空=严格同源（或匹配 `public_url` 的 Origin），`/ws` 拒绝跨站升级；显式列表仅放行命中项（同源也须列入，不回退同源）；`["*"]` 全放行。CORS `Allow-Headers` 含 `X-QR-Poll-Secret`。
+- 扫码临时登录限速（按来源 IP）：`KindQRStart` 10/分钟、`KindQRRedeem` 30/分钟、`KindQRStatus` 180/分钟；`/v1/push/test` 按用户 10/分钟（`KindPushTest`）。
+- 邮件软降级口径（2026-12-26 修订）：80% 软阈值**只统计 `purpose='login'` 的当日用量**；`reset_password` 绕过软降级但仍占全局日硬顶与单邮箱/单 IP 配额；`change_password/register/...` 不把邮箱验证码登录推过软阈值。
+- `push` 配置节（零成本 wake-only，绝不发送消息正文；`enabled=false` 时订阅/测试端点回 400）：
+  - `push.enabled`（环境变量 `IMTREE_PUSH_ENABLED`，默认 `false`）
+  - `push.subject`（环境变量 `IMTREE_PUSH_SUBJECT`，须为 `mailto:user@domain`（含非空本地部与域名）或 `https://host/...`，默认 `mailto:admin@example.com`）
+  - `push.coalesce_seconds`（默认 `5` 秒，按 `(user_id, conv_id)` 合并）
+  - `push.max_fails`（默认 `10` 次连续失败自动禁用；404/410 立即删除）
+  - `push.timeout_seconds`（默认 `8` 秒；单订阅独立超时，慢端点不影响同批其他订阅）
+  - `push.allowed_hosts` / `push.allow_private_webhook_hosts`（默认拦截内网/回环/链路本地/云元数据地址；含 IPv4 保留段 192.0.0.0/24、198.18.0.0/15 与 IPv6 NAT64/6to4 内嵌 IPv4 复用黑名单、Teredo/本地 NAT64 整段拒绝）。
+  - 订阅单用户上限 20 在单个事务内校验；订阅密钥（`auth_secret`/`secret_token`）在 DB 中为明文，请按凭据保护 `imtree.db`（备份加密/文件权限）。
+- 备份：除 `imtree.db`、`blobs/`、`pki/settings.key` 外，`pki/vapid.key` 与 `pki/token_keys.json` 也必须一并备份，否则既有 Web Push 订阅与节点证书失效。

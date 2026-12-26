@@ -112,6 +112,7 @@ system_settings(key,value_json,updated_by,updated_at) · mail_send_log(id,day_ut
 | 隧道复用 | yamux v0.1.2 over TLS1.3,显式配置(KeepAlive 15-30s/流窗口分级/流 deadline);bulk 与交互分两条 TCP;Transport 接口首字节协商预留 QUIC(quic-go 二期,需 Go≥1.24,300ms 回退) |
 | 共享目录挂载 | WebDAV 仅 Class 1+Range+ETag(不宣告锁);Windows=小客户端内置挂载为主、WebClient 映射为 fallback(.reg 包);安卓=App 内 SAF DocumentsProvider;imtree 根 CA 配对时装入系统信任根 |
 | HTTP/2 | 仅网页控制面/云盘数据面,不做隧道 mux |
+| 产品级升级 Phase 1–3(2026-12-25;审计修复口径 2026-12-26) | ①云盘常驻 `pin` 豁免 48h GC;`copy` 优先硬链(零磁盘增长、写保护档允许),回退拷贝前查水位,副本按 `expect_message` 30 天 hold 并异步生成缩略图;②自助找回密码 `reset_password` 验证码绕过软降级但只占全局硬顶,`password-reset` 成功吊销全部凭证并作废未用 `email_codes`/`l1_codes`;邮箱登录 80% 软阈值只统计 `login` 用途;③群治理 owner/admin/member + `role`/`transfer`,帧面 GRP_ADD 放宽 owner|admin、GRP_KICK 层级化,授权判定与成员写入同事务(GRP_ADD/KICK/LEAVE),群主退群在本事务内拒;④扫码临时登录(90s 单次、2h 硬上限、session_max_exp 继承、受限会话不可签 L1/不可批准新扫码、`device_id` 服务端生成、限速按端点分档);⑤wake-only 离线推送(webpush/unifiedpush/webhook,VAPID ES256,RFC 8291 加密,SSRF 黑名单含 IPv6 隧道,订阅 20 上限单事务校验,关停取消在途、单订阅独立超时,消息热路径异步扇出并仅通知有订阅者);⑥管理台概览(disk 序列化 level、单 SQL 聚合+5s 缓存、错误显式)与 `PUT quota`(缺字段/非法/超限 400、null 恢复默认、审计旧值);⑦`web_dir` 启动校验、`/assets/*` 缺失 404、拒点文件/越界符号链接;`allowed_origins` 启动归一化校验、显式列表不回退同源;⑧QR 契约补全(桌面确认 `user_id`、手机确认设备信息、docs/ERRORS 补齐,`ERR_QR_INVALID`;`X-QR-Poll-Secret` CORS)。详见 docs/API.md结尾、PROTOCOL.md §4、PARAMS.md、RUNBOOK.md |
 | 流级缓冲与流控(H-4 裁决,2026-12-10) | 流级缓冲按字节有界(4MiB/流),溢出只关该流,不阻塞会话读循环;真正的流级信用窗口留待协议 v1.1 |
 
 ## 9. 验收标准

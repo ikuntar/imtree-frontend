@@ -22,7 +22,7 @@
 | 轴 | 判定依据 | 管什么 |
 |---|---|---|
 | 系统角色 | `users.role = admin` | 开号/邀请/停用/角色/审计(本文档范围) |
-| 群内角色 | `conversation_members.role` | 改名、加人、踢人(群主/群管理员,**不是**系统 admin) |
+| 群内角色 | `conversation_members.role` (`owner`/`admin`/`member`) | 改名、加人、踢人(群主/群管理员,**不是**系统 admin)；群主可经 `POST /v1/convs/{id}/members/{uid}/role` 授予/撤销 admin、经 `POST /v1/convs/{id}/transfer` 转让群主;admin 仅可改名/加人/踢 member,不可解散/转让/改角色/踢 admin 或 owner;帧面 GRP_ADD/KICK/LEAVE 在单事务内完成授权判定与写入(帧面 GRP_ADD 由 owner+admin 均可用) |
 | 资源属主 | `owner_id` / 注册表属主 | 自己的文件、设备、服务、授权 |
 
 系统 admin 在别人的群里只是普通成员;群主在自己的群里能改名踢人,但不是管理员。
@@ -92,8 +92,15 @@ Query:`q`(名字前缀)、`role=admin|member`、`status=active|disabled`、`limi
   "disabled_at": 0, "created_at": 1760000000123,
   "devices": [ { "id": "eng-1a2b", "ua": "imtree-cli linux/amd64",
                  "last_seen": 1792664199455, "revoked": false } ],
-  "conv_count": 3, "storage": { "used_bytes": 123456, "quota_bytes": 2147483648 } }
+  "conv_count": 3,
+  "storage": { "used_bytes": 123456, "quota_bytes": 2147483648, "quota_is_custom": false,
+                "default_quota_bytes": 2147483648, "effective_quota_bytes": 2147483648 } }
 ```
+
+`storage` 字段口径:`quota_bytes` 为库内存储自定义值(0=未自定义),是否生效看 `quota_is_custom`;
+`effective_quota_bytes` 是实际生效配额(自定义值或默认值;`0`=禁止该用户上传/复制,`null`=不限)。
+`PUT /v1/admin/users/{id}/quota` 必须显式带 `quota_bytes` 字段:`{}`/缺字段/负数/超 2^50 → 400,
+`null` 恢复默认;审计记录 `old_quota_bytes` 与新区间。
 
 不存在 → 404 `ERR_NOT_FOUND`(admin 面上"存在性"本身不是秘密)。
 

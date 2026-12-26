@@ -188,3 +188,10 @@ certbot renew --quiet && systemctl reload-or-restart 不需要(本服务热加�
 - 管理员通过 `GET/PUT/DELETE /v1/admin/mail` 在线查看/热更新/重置 SMTP 与防刷配额（无需重启）；用 `POST /v1/admin/mail/test` 同步发测试邮件，按返回阶段定位 `connect`/`tls`/`auth`/`rcpt_to` 等问题。
 - 配置优先级：DB 动态配置 > 环境变量 > `config.json` > 默认值。
 - 迁移服务器或恢复冷备时需一并迁移 `<DataDir>/pki/settings.key`（权限 0600）；丢失时进程仍可正常启动（邮件发送暂停、`password_decrypt_error=true`），只需管理员重新保存 SMTP 密码即可恢复。
+
+## 运维自检与 Docker 一键部署
+
+- 只读自检：`imtreed doctor [--config <path>] [--json]`（数据库以 `mode=ro&_busy_timeout=5000` 打开）检查配置、SQLite 与迁移版本、磁盘剩余空间、TLS/web_dir、Origin 策略、邮件配置、推送 VAPID 密钥及冷备新鲜度。退出码：0 = 无 FAIL（WARN 不阻塞），1 = 存在 FAIL。
+- 启动即失败项：`web_dir` 不存在/不是目录、`allowed_origins` 任一项非法、`push.subject` 非法。
+- Docker + Caddy 部署包位于 `deploy/docker/`（`Dockerfile`、`docker-compose.yml`、`Caddyfile`、`README.md`）；compose 固定内部网 `172.30.0.0/24` 且 `trusted_proxies` 默认只信任该网段；帧口/节点口默认发布公网，可用 `IMTREE_FRAME_PUBLISH` / `IMTREE_NODE_PUBLISH` 绑定回环收窄。
+- 备份/迁移时除 `imtree.db`、`blobs/` 与 `pki/settings.key` 外，请务必同时备份 `<DataDir>/pki/vapid.key` 与 `<DataDir>/pki/token_keys.json`（0600 权限），避免已有浏览器 Web Push 订阅与节点证书失效。
