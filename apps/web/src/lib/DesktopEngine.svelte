@@ -259,27 +259,30 @@
         <button class="btn btn--sm btn--quiet" type="button" disabled={busy} onclick={stop}>停止引擎</button>
       </div>
     {:else}
-      <div class="acct__form">
-        <input class="input" bind:value={cloud} placeholder="云端帧地址 host:8444" aria-label="云端地址" />
-        <div class="seg">
-          <button class="seg__i" class:seg__i--on={caMode === "public"} type="button" onclick={() => (caMode = "public")}>公网证书</button>
-          <button class="seg__i" class:seg__i--on={caMode === "self"} type="button" onclick={() => (caMode = "self")}>自签 CA</button>
-        </div>
-        {#if caMode === "self"}
-          <button class="btn btn--quiet btn--sm" type="button" onclick={pickCA}>选择 root_ca.crt</button>
-          <span class="frow__sub">{caPath || "留空则用 %APPDATA%\imtree\root_ca.crt"}</span>
-        {/if}
-      </div>
-      <div class="acct__form">
-        <input class="input" bind:value={code} placeholder="配对口令(首次必填;已有本机凭据可留空)" aria-label="配对口令" />
-        <button class="btn btn--sm" type="button" disabled={busy} onclick={start}>配对并启动</button>
-      </div>
       {#if !app.demo && app.svc && !running}
         <div class="acct__form">
-          <button class="btn btn--sm btn--quiet" type="button" disabled={busy} onclick={autoPair}>一键自动配对</button>
-          <span class="frow__sub">网页已登录时直接签发口令交给引擎,无需手抄。</span>
+          <button class="btn btn--sm" type="button" disabled={busy} onclick={autoPair}>一键配对并启动代理</button>
+          <span class="frow__sub">自动签发一次性配对凭证交给本机代理，无需手抄。</span>
         </div>
       {/if}
+      <details style="margin:6px 0">
+        <summary class="frow__sub" style="cursor:pointer">高级连接设置（手动配对 / 证书）</summary>
+        <div class="acct__form" style="margin-top:8px">
+          <input class="input" bind:value={cloud} placeholder="云端帧地址 host:8444" aria-label="云端地址" />
+          <div class="seg">
+            <button class="seg__i" class:seg__i--on={caMode === "public"} type="button" onclick={() => (caMode = "public")}>公网证书</button>
+            <button class="seg__i" class:seg__i--on={caMode === "self"} type="button" onclick={() => (caMode = "self")}>自签 CA</button>
+          </div>
+          {#if caMode === "self"}
+            <button class="btn btn--quiet btn--sm" type="button" onclick={pickCA}>选择 root_ca.crt</button>
+            <span class="frow__sub">{caPath || (isAndroid ? "留空使用安装包内置的 root_ca.crt" : "留空则用 %APPDATA%\\imtree\\root_ca.crt")}</span>
+          {/if}
+        </div>
+        <div class="acct__form">
+          <input class="input" bind:value={code} placeholder="配对口令（已有本机凭据可留空）" aria-label="配对口令" />
+          <button class="btn btn--sm btn--quiet" type="button" disabled={busy} onclick={start}>手动启动</button>
+        </div>
+      </details>
     {/if}
 
     <label class="frow__sub" style="display:flex;gap:8px;align-items:center;margin:8px 0">

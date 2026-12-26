@@ -6,9 +6,16 @@
    * 关键规矩:`direct_hint=lan` 只说明"局域网里有地址",**不等于网页能连** ——
    * 网页永远不直连(D6),所以那行写"扫码/桌面端",不写"点击连接"。
    */
-  import { app } from "./state.svelte.ts";
+  import { app, shellApp } from "./state.svelte.ts";
+  import { demoServices } from "./demo.ts";
   import DesktopEngine from "./DesktopEngine.svelte";
   import LocalNode from "./LocalNode.svelte";
+
+  const demoSvcList = $derived(demoServices());
+
+  const shell = $derived(shellApp());
+  const canConnect = $derived(typeof shell?.EngineStatus === "function" && typeof (shell as { MapService?: unknown })?.MapService === "function");
+  let copiedAddr = $state<string | null>(null);
 
   const SOURCE_LABEL: Record<string, string> = {
     owner: "我的",
@@ -21,11 +28,15 @@
   $effect(() => {
     if (app.demo || app.screen !== "services") return;
     void app.loadServices();
-    const t = setInterval(() => void app.loadServices(), 8000);
+    void app.refreshEngineMappings();
+    const t = setInterval(() => {
+      void app.loadServices();
+      void app.refreshEngineMappings();
+    }, 8000);
     return () => clearInterval(t);
   });
 
-  /** 三段:能用什么(服务)/ 我给出去的(授权)/ 本机数据面(引擎)。 */
+  /** 三段:可用服务 / 我分享的 / 本机设备。 */
   let confirmRevoke = $state<string | null>(null);
   let confirmTempRevoke = $state<string | null>(null);
 
@@ -91,9 +102,31 @@
     })();
   });
 
-  function share(s: { serviceId: string; name: string }): void {
-    app.grantFor = { serviceId: s.serviceId, name: s.name };
-    app.dialog = "grant";
+  function share(s: { serviceId: string; name: string; source: string }): void {
+    app.openShareDialog({
+      kind: "svc",
+      id: s.serviceId,
+      name: s.name,
+      canGrant: s.source === "owner",
+      canTempForward: app.canTempForward(s.serviceId),
+    });
+  }
+
+  function isHttpLike(proto: string): boolean {
+    const p = proto.toLowerCase();
+    return p === "http" || p === "ws" || p === "webdav";
+  }
+
+  async function copyAddr(addr: string, sid: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(addr);
+      copiedAddr = sid;
+      setTimeout(() => {
+        if (copiedAddr === sid) copiedAddr = null;
+      }, 2000);
+    } catch {
+      app.error = "无法复制到剪贴板，请手动选中地址。";
+    }
   }
 </script>
 
@@ -106,27 +139,40 @@
       <button class="seg__i" class:seg__i--on={app.servicesTab === "grants"} type="button" role="tab" aria-selected={app.servicesTab === "grants"} onclick={() => (app.servicesTab = "grants")}>
         我分享的<span class="seg__count">{activeShareCount}</span>
       </button>
-      <button class="seg__i" class:seg__i--on={app.servicesTab === "engine"} type="button" role="tab" aria-selected={app.servicesTab === "engine"} onclick={() => (app.servicesTab = "engine")}>
-        本机引擎
-      </button>
-      <button class="seg__i" class:seg__i--on={app.servicesTab === "node"} type="button" role="tab" aria-selected={app.servicesTab === "node"} onclick={() => (app.servicesTab = "node")}>
-        本机资源
+      <button class="seg__i" class:seg__i--on={app.servicesTab === "device"} type="button" role="tab" aria-selected={app.servicesTab === "device"} onclick={() => (app.servicesTab = "device")}>
+        本机设备
       </button>
     </div>
-    {#if !app.demo}
-      <button class="btn btn--sm btn--quiet" type="button" onclick={() => { app.clearPairCode(); app.dialog = "pair"; }}>
-        发配对口令
-      </button>
-    {/if}
   </div>
-  <p class="svcs__hint">服务由你自己的设备注册；这里管理“谁能用”，真正的转发仍由本机引擎完成。</p>
+  <p class="svcs__hint">在桌面端或 Android 客户端内可直接打开 / 连接服务；「本机设备」用于对外共享与本机连接代理。</p>
 
   {#if app.servicesTab === "services"}
   {#if app.demo}
-    <div class="empty">
-      <h2>演示模式没有真实服务</h2>
-      <p>这是离线演示，不会连接节点；退出离线演示并登录服务器后可查看服务。</p>
-      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
+    <p class="svcs__meta">离线演示示例（只读）· {demoSvcList.length} 个示例服务</p>
+    <ul class="flist svcs__list">
+      {#each demoSvcList as s (s.serviceId)}
+        <li class="frow svcs__row" class:frow--dim={!s.nodeOnline}>
+          <span class="svcs__proto" aria-hidden="true">{protoLabel(s.proto)}</span>
+          <div class="frow__meta">
+            <span class="frow__name">
+              {s.name}
+              <span class="badge" class:badge--own={s.source === "owner"}>{SOURCE_LABEL[s.source] ?? s.source}</span>
+            </span>
+            <span class="frow__sub">
+              {s.nodeId} · {protoLabel(s.proto)} · {s.nodeOnline ? "在线" : "节点离线"}
+            </span>
+            {#if s.directHint === "lan" && s.lan}
+              <span class="frow__sub">局域网 {s.lan} · 仅同网段可用</span>
+            {/if}
+          </div>
+          <div class="frow__act">
+            <span class="frow__sub">演示</span>
+          </div>
+        </li>
+      {/each}
+    </ul>
+    <div style="margin-top:12px">
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>退出离线演示并登录</button>
     </div>
   {:else if app.servicesLoading && app.services.length === 0}
     <div class="empty"><h2>正在取服务清单…</h2></div>
@@ -157,13 +203,32 @@
             {/if}
           </div>
           <div class="frow__act">
-            {#if s.source === "owner"}
-              <button class="link" type="button" onclick={() => share(s)}>分享</button>
-            {/if}
-            {#if app.canTempForward(s.serviceId)}
-              <button class="link" type="button" onclick={() => app.openTempShare(s.serviceId, s.name)}>临时分享</button>
-            {:else if s.source !== "owner" && !s.nodeOnline}
+            {#if canConnect && s.nodeOnline}
+              {@const addr = app.activeMappings[s.serviceId]}
+              {#if addr}
+                <span class="frow__sub mono">{addr}</span>
+                {#if isHttpLike(s.proto)}
+                  <button class="link" type="button" onclick={() => void app.openOrConnectService(s)}>打开</button>
+                {/if}
+                <button class="link" type="button" onclick={() => void copyAddr(addr, s.serviceId)}>
+                  {copiedAddr === s.serviceId ? "已复制" : "复制地址"}
+                </button>
+                <button class="link" type="button" onclick={() => void app.stopServiceMapping(s.serviceId)}>停止</button>
+              {:else}
+                <button
+                  class="link"
+                  type="button"
+                  disabled={app.engineBusyId === s.serviceId}
+                  onclick={() => void app.openOrConnectService(s)}
+                >
+                  {app.engineBusyId === s.serviceId ? "连接中…" : isHttpLike(s.proto) ? "打开" : "连接"}
+                </button>
+              {/if}
+            {:else if !s.nodeOnline}
               <span class="frow__sub">等待节点</span>
+            {/if}
+            {#if s.source === "owner" || app.canTempForward(s.serviceId)}
+              <button class="link" type="button" onclick={() => share(s)}>分享</button>
             {/if}
           </div>
         </li>
@@ -236,9 +301,27 @@
         {/each}
       </ul>
     {/if}
-  {:else if app.servicesTab === "engine"}
-    <DesktopEngine />
   {:else}
-    <LocalNode />
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <div>
+        <div class="svcs__subhead" style="margin-top:0">对外共享（提供本机服务与目录）</div>
+        <LocalNode />
+      </div>
+      <div>
+        <div class="svcs__subhead">连接代理（访问远端服务）</div>
+        <DesktopEngine />
+      </div>
+      {#if !app.demo}
+        <section class="acct__block">
+          <h2>命令行 / 远端节点配对</h2>
+          <p class="acct__hint">给 <code>imtree-cli</code> 或其他无界面的远端设备签发一次性配对口令。</p>
+          <div class="acct__form">
+            <button class="btn btn--sm btn--quiet" type="button" onclick={() => { app.clearPairCode(); app.dialog = "pair"; }}>
+              发配对口令
+            </button>
+          </div>
+        </section>
+      {/if}
+    </div>
   {/if}
 </div>

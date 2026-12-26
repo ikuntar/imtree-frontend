@@ -6,9 +6,11 @@
    */
   import { app } from "./state.svelte.ts";
   import { buildMountSpecs } from "./stores/errors.ts";
+  import { demoCloudFiles, demoShares } from "./demo.ts";
   import { fileSize } from "./format.ts";
   import { blobUrls } from "./blobs.ts";
   import FileBrowser from "./FileBrowser.svelte";
+  import Dialog from "./Dialog.svelte";
 
   let input: HTMLInputElement | undefined = $state();
   let q = $state("");
@@ -16,18 +18,49 @@
   const tab = $derived(app.filesTab);
   let mountNeedsEngine = $state(false);
   let confirmDelId = $state<string | null>(null);
+  let sendFile = $state<(typeof app.cloud)[number] | null>(null);
+  let sendBusy = $state(false);
   let mountRoot = $state("");
   let mountBusy = $state(false);
   let mountErr = $state<string | null>(null);
   let dropping = $state(false);
+  let driveBusy = $state(false);
+  const DRIVE_LETTERS = Array.from({ length: 23 }, (_, i) => `${String.fromCharCode(68 + i)}:`);
+  const savedDrive = localStorage.getItem("imtree.mountDrive") || "W:";
+  let driveLetter = $state(DRIVE_LETTERS.includes(savedDrive) ? savedDrive : "W:");
+  function setDrive(v: string): void {
+    if (!DRIVE_LETTERS.includes(v)) return;
+    driveLetter = v;
+    localStorage.setItem("imtree.mountDrive", v);
+  }
+  let autoMount = $state(localStorage.getItem("imtree.automount") !== "0");
+  function setAutoMount(v: boolean): void {
+    autoMount = v;
+    localStorage.setItem("imtree.automount", v ? "1" : "0");
+  }
+  let mountedServiceIds: string[] = [];
 
   type ShellApi = {
     MapService(serviceId: string, port: number): Promise<string>;
+    UnmapService?(serviceId: string): Promise<void>;
     StartMount(specs: Array<{ prefix: string; upstream: string }>): Promise<string>;
+    StopMount?(): Promise<void>;
+    MountDrive?(drive: string): Promise<void>;
+    UnmountDrive?(drive: string): Promise<void>;
+    WebClientReady?(): Promise<boolean>;
   };
   const shell = $derived((globalThis as unknown as { go?: { main?: { App?: ShellApi } } }).go?.main?.App);
 
   const canBrowseShared = $derived(typeof shell?.StartMount === "function" && typeof shell?.MapService === "function");
+  const canMountDrive = $derived(typeof shell?.MountDrive === "function" && typeof shell?.StartMount === "function");
+  const quotaPct = $derived.by(() => {
+    const st = app.storage;
+    if (!st || st.quotaBytes <= 0) return 0;
+    return Math.min(100, Math.round((st.usedBytes / st.quotaBytes) * 100));
+  });
+  const maxFileLabel = $derived(
+    app.storage?.maxFileBytes ? fileSize(app.storage.maxFileBytes) : "100 MiB",
+  );
 
   /** 打开「共享目录」页签:把所有可见目录聚合到一个本地根(按需映射上游),交给文件浏览器。 */
   async function openShared(): Promise<void> {
@@ -68,9 +101,87 @@
   }
 
   function goEngine(): void {
-    app.servicesTab = "engine";
+    app.servicesTab = "device";
     app.screen = "services";
   }
+
+  function convName(id: string): string {
+    const hit = app.convs.find((c) => c.id === id);
+    if (hit) return hit.name || "未命名群";
+    return id.length > 8 ? `${id.slice(0, 8)}…` : id;
+  }
+
+  async function mountAllDrive(): Promise<void> {
+    if (!shell || !shell.MountDrive) return;
+    app.error = null;
+    driveBusy = true;
+    try {
+      if (app.services.length === 0) await app.loadServiceData();
+      const { specs, missing, mappedServiceIds } = await buildMountSpecs(
+        app.shares,
+        app.services,
+        (sid) => shell.MapService(sid, 0),
+      );
+      mountedServiceIds = mappedServiceIds;
+      if (specs.length === 0) {
+        app.error = missing.length
+          ? `这些目录所在节点没有注册 WebDAV 服务：${missing.join("、")}`
+          : "没有可挂载的共享目录。";
+        return;
+      }
+      mountRoot = await shell.StartMount(specs);
+      const ready = autoMount && shell.WebClientReady ? await shell.WebClientReady() : false;
+      if (ready) {
+        try {
+          await shell.MountDrive(driveLetter);
+          app.notice = `已挂到 ${driveLetter}（聚合了 ${specs.length} 个目录）`;
+          return;
+        } catch (e) {
+          app.notice = `挂盘符失败（${e instanceof Error ? e.message : String(e)}），已切换到内置浏览。`;
+        }
+      } else {
+        app.notice = autoMount ? "WebClient 未运行（不触发 UAC），已使用内置浏览。" : "已使用内置浏览。";
+      }
+    } catch (e) {
+      app.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      driveBusy = false;
+    }
+  }
+
+  async function unmountAllDrive(): Promise<void> {
+    if (!shell) return;
+    driveBusy = true;
+    try {
+      await shell.UnmountDrive?.(driveLetter).catch(() => {});
+      await shell.StopMount?.().catch(() => {});
+      mountRoot = "";
+      for (const sid of mountedServiceIds) {
+        await shell.UnmapService?.(sid).catch(() => {});
+      }
+      mountedServiceIds = [];
+      app.notice = `已断开 ${driveLetter} 并停止共享挂载。`;
+    } catch (e) {
+      app.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      driveBusy = false;
+    }
+  }
+
+  async function confirmSendToConv(convId: string): Promise<void> {
+    if (!sendFile || sendBusy) return;
+    sendBusy = true;
+    const ok = await app.sendCloudFile(convId, sendFile);
+    sendBusy = false;
+    if (ok) sendFile = null;
+  }
+
+  // 打开共享目录页签时顺便拉取目录列表
+  $effect(() => {
+    if (!app.demo && app.screen === "files" && app.filesTab === "shared" && app.connection === "online") {
+      void app.loadServiceData();
+    }
+  });
 
   // 从别处(如「我的」页回退)把页签切到 shared 时也要自动准备
   $effect(() => {
@@ -162,6 +273,8 @@
     if (!u || u.total <= 0) return 0;
     return Math.min(100, Math.round((u.done / u.total) * 100));
   }
+  const demoFiles = $derived(demoCloudFiles());
+  const demoShareList = $derived(demoShares());
 </script>
 
 <div
@@ -197,11 +310,96 @@
   </div>
 
   {#if tab === "shared"}
+    {#if app.demo}
+      <section class="acct__block" style="margin-bottom:12px">
+        <strong style="font-size:14px">示例共享目录（{demoShareList.length}）</strong>
+        <p class="acct__hint">离线演示只读数据；登录真实服务器并打开桌面端/手机端后可浏览与挂载。</p>
+        <ul class="flist" style="margin-top:8px">
+          {#each demoShareList as s (s.id)}
+            <li class="frow">
+              <div class="frow__ic" aria-hidden="true">目</div>
+              <div class="frow__meta">
+                <span class="frow__name">{s.name} <span class="frow__sub">{s.node}</span></span>
+                <span class="frow__sub">{s.path} · {s.reason === "owner" ? "我的目录" : "群共享"}</span>
+              </div>
+              <div class="frow__act"><span class="frow__sub">演示</span></div>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {:else}
+      <section class="acct__block" style="margin-bottom:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:14px">共享目录（{app.shares.length}）</strong>
+          <button class="link" type="button" onclick={() => void app.loadServiceData()}>刷新</button>
+        </div>
+        {#if canMountDrive && app.shares.length > 0}
+          <div class="acct__form" style="margin-top:6px">
+            <select
+              class="input"
+              style="width:74px"
+              aria-label="挂载盘符"
+              value={driveLetter}
+              onchange={(e) => setDrive((e.currentTarget as HTMLSelectElement).value)}
+            >
+              {#each DRIVE_LETTERS as dl (dl)}
+                <option value={dl}>{dl}</option>
+              {/each}
+            </select>
+            <button class="btn btn--sm" type="button" disabled={driveBusy} onclick={mountAllDrive}>全部挂到 {driveLetter}</button>
+            <button class="btn btn--text btn--sm" type="button" disabled={driveBusy} onclick={unmountAllDrive}>断开 {driveLetter}</button>
+            <label class="frow__sub" style="display:flex;gap:6px;align-items:center">
+              <input type="checkbox" checked={autoMount} onchange={(e) => setAutoMount((e.currentTarget as HTMLInputElement).checked)} />
+              自动尝试挂盘符（失败不弹 UAC）
+            </label>
+          </div>
+        {/if}
+        {#if app.shares.length > 0}
+          <ul class="flist" style="margin-top:8px">
+            {#each app.shares as s (s.id)}
+              <li class="frow" class:frow--dim={!s.online}>
+                <div class="frow__ic" aria-hidden="true">目</div>
+                <div class="frow__meta">
+                  <span class="frow__name">{s.name} <span class="frow__sub">{s.node}</span></span>
+                  <span class="frow__sub">
+                    {s.path}
+                    {#if s.reason === "owner"} · 我的目录{#if s.bindConv} · 挂在「{convName(s.bindConv)}」{/if}
+                    {:else if s.reason === "bind_conv"} · 挂在「{convName(s.bindConv)}」
+                    {:else if s.reason === "grant"} · 授权可见
+                    {:else} · 公共目录{/if}
+                    {#if !s.online} · 节点离线{/if}
+                  </span>
+                </div>
+                <div class="frow__act">
+                  {#if s.reason === "owner" || app.isAdmin}
+                    <button
+                      class="link"
+                      type="button"
+                      onclick={() =>
+                        app.openShareDialog({
+                          kind: "share",
+                          id: s.id,
+                          name: s.name,
+                          bindConv: s.bindConv,
+                          canGrant: true,
+                          canTempForward: false,
+                        })}
+                    >分享</button>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="acct__hint">还没有可见的共享目录，可在「服务 → 本机设备」中添加。</p>
+        {/if}
+      </section>
+    {/if}
     {#if mountErr}
       <p class="acct__hint">{mountErr}</p>
       {#if shell && canBrowseShared}
         <div class="acct__form">
-          {#if mountNeedsEngine}<button class="btn btn--sm" type="button" onclick={goEngine}>前往启动本机引擎</button>{/if}
+          {#if mountNeedsEngine}<button class="btn btn--sm" type="button" onclick={goEngine}>前往本机设备启动引擎</button>{/if}
           <button class="btn btn--text btn--sm" type="button" onclick={retryShared}>重试</button>
         </div>
       {/if}
@@ -211,6 +409,17 @@
       <FileBrowser root={mountRoot} onclose={() => (app.filesTab = "cloud")} />
     {/if}
   {:else}
+  {#if !app.demo && app.storage && app.storage.quotaBytes > 0}
+    <div class="quota" style="margin-bottom:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-control);background:var(--surface)">
+      <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px">
+        <span class="frow__sub">云盘配额</span>
+        <span class="num">{fileSize(app.storage.usedBytes)} / {fileSize(app.storage.quotaBytes)}（{quotaPct}%）</span>
+      </div>
+      <div class="progress__bar">
+        <i style={`width:${quotaPct}%;${quotaPct >= 90 ? "background:var(--negative)" : quotaPct >= 75 ? "background:var(--warn)" : ""}`}></i>
+      </div>
+    </div>
+  {/if}
   <div class="files__bar">
     <div style="display:flex;align-items:center;gap:2px">
       <input class="input" bind:value={q} placeholder="搜文件名" aria-label="搜索云盘文件" style="max-width:220px" />
@@ -224,7 +433,7 @@
       {/each}
     </div>
     <p class="files__hint">
-      单文件上限 100MiB;大于这个尺寸请走共享目录(浏览器不承载流式转发)。
+      单文件上限 {maxFileLabel}；更大文件请走共享目录。主动上传到云盘的文件会常驻保留（计入个人配额）。
     </p>
   </div>
 
@@ -242,10 +451,30 @@
   {/if}
 
   {#if app.demo}
-    <div class="empty">
-      <h2>演示模式没有真实文件</h2>
-      <p>这是离线演示，不会读取真实云盘；退出离线演示并登录服务器后可查看云盘文件。</p>
-      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
+    <p class="files__hint" style="margin-bottom:8px">离线演示示例（只读）· {demoFiles.length} 个示例文件</p>
+    <ul class="flist flist--table">
+      <li class="frow frow--head" aria-hidden="true">
+        <span></span>
+        <span>名称</span>
+        <span>大小</span>
+        <span>状态</span>
+        <span></span>
+      </li>
+      {#each demoFiles as f (f.id)}
+        <li class="frow">
+          <div class="frow__ic" aria-hidden="true">{ext(f.name)}</div>
+          <div class="frow__meta">
+            <span class="frow__name" title={f.name}>{f.name}</span>
+            <span class="frow__mobile-sub">{fileSize(f.size)} · {f.state === "linked" ? "已在会话里" : "云盘常驻"}</span>
+          </div>
+          <span class="frow__size num">{fileSize(f.size)}</span>
+          <span class="frow__state">{f.state === "linked" ? "已在会话里" : "云盘常驻"}</span>
+          <div class="frow__act"><span class="frow__sub">演示</span></div>
+        </li>
+      {/each}
+    </ul>
+    <div style="margin-top:12px">
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>退出离线演示并登录</button>
     </div>
   {:else if app.cloudLoading && app.cloud.length === 0}
     <div class="empty"><h2>正在取文件列表…</h2></div>
@@ -285,13 +514,28 @@
           {/if}
           <div class="frow__meta">
             <span class="frow__name" title={f.name}>{f.name}</span>
-            <span class="frow__mobile-sub">{fileSize(f.size)}{f.status === "linked" ? " · 已在会话里" : f.status === "ready" ? " · 未使用" : ""}</span>
+            <span class="frow__mobile-sub">
+              {fileSize(f.size)} ·
+              {#if f.status === "linked"}已在会话里{:else if f.pinned}云盘常驻{:else}临时附件 · 48h 自动清理{/if}
+            </span>
           </div>
           <span class="frow__size num">{fileSize(f.size)}</span>
           <span class="frow__state">
-            {#if f.status === "linked"}已在会话里{:else if f.status === "ready"}未使用{/if}
+            {#if f.status === "linked"}
+              已在会话里
+            {:else if f.pinned}
+              云盘常驻
+            {:else if f.status === "ready"}
+              <span style="color:var(--warn)">临时 · 48h 清理</span>
+            {/if}
           </span>
           <div class="frow__act">
+            {#if f.status === "ready" && !f.pinned && !app.demo}
+              <button class="link" type="button" onclick={() => void app.pinCloudFile(f.id, true)}>保留到云盘</button>
+            {/if}
+            {#if !app.demo}
+              <button class="link" type="button" onclick={() => (sendFile = f)}>发到会话</button>
+            {/if}
             <button class="link" type="button" onclick={() => app.saveAttachment(f.id, f.name)}>下载</button>
             {#if confirmDelId === f.id}
               <button class="link link--danger" type="button" onclick={() => { confirmDelId = null; void app.removeFile(f.id); }} title={f.status === "linked" ? "会话中引用将失效" : ""}>确认删除</button>
@@ -303,7 +547,42 @@
         </li>
       {/each}
     </ul>
+    {#if app.cloudHasMore && !app.demo}
+      <div style="display:flex;justify-content:center;padding:12px">
+        <button class="btn btn--sm btn--quiet" type="button" disabled={app.cloudLoading} onclick={() => void app.loadMoreFiles()}>
+          {app.cloudLoading ? "加载中…" : "加载更多"}
+        </button>
+      </div>
+    {/if}
   {/if}
+  {/if}
+
+  {#if sendFile}
+    <Dialog title={`发到会话「${sendFile.name}」`} onclose={() => (sendFile = null)}>
+      <p class="dlg__lede">
+        {#if sendFile.status === "linked"}
+          该文件已在其他会话中引用，发送时会零上传创建独立副本并计入个人配额。
+        {:else}
+          直接复用现有文件 ID 发送，不重复上传。
+        {/if}
+      </p>
+      {#if app.convs.length === 0}
+        <p class="dlg__foot">还没有会话。</p>
+      {:else}
+        <ul class="pick">
+          {#each app.convs as c (c.id)}
+            <li>
+              <button class="pick__i" type="button" disabled={sendBusy} onclick={() => void confirmSendToConv(c.id)}>
+                {c.name}<span class="pick__sub">{c.kind === "grp" ? `${c.members} 人群聊` : "单聊"}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <div class="dlg__actions">
+        <button class="btn btn--text" type="button" onclick={() => (sendFile = null)}>取消</button>
+      </div>
+    </Dialog>
   {/if}
 
   <dialog bind:this={previewEl} class="lightbox" aria-label="图片预览" onclose={() => (preview = null)} onclick={(e) => { if (e.target === previewEl) closePreview(); }}>

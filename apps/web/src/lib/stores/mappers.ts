@@ -26,6 +26,7 @@ export function toUiConvLite(item: {
   type: string;
   name: string;
   members: string[];
+  membersRoles?: Record<string, "owner" | "admin" | "member">;
   unread: number;
   myRole?: "owner" | "admin" | "member";
   frozen?: boolean;
@@ -38,6 +39,7 @@ export function toUiConvLite(item: {
     kind: item.type === "grp" ? "grp" : "p2p",
     members: item.members.length,
     memberIds: item.members,
+    membersRoles: item.membersRoles,
     myRole: item.myRole,
     frozen: item.frozen,
     readSeq: Math.max(0, (last?.seq ?? 0) - item.unread),
@@ -57,6 +59,23 @@ export function toUiConvLite(item: {
   };
 }
 
+export function headMetaOf(m: StoredMessage): Pick<UiMessage, "reply" | "replySender" | "replySnippet" | "mentions"> {
+  const head = m.head as Record<string, unknown> | undefined;
+  if (!head || typeof head !== "object") return {};
+  const reply = typeof head.reply === "number" && head.reply > 0 ? head.reply : undefined;
+  const replySender = typeof head.reply_sender === "string" && head.reply_sender ? head.reply_sender : undefined;
+  const replySnippet = typeof head.reply_snippet === "string" && head.reply_snippet ? head.reply_snippet : undefined;
+  const mentions = Array.isArray(head.mentions)
+    ? head.mentions.map((x) => String(x).replace(/^user:/, "")).filter(Boolean)
+    : undefined;
+  return {
+    ...(reply ? { reply } : {}),
+    ...(replySender ? { replySender } : {}),
+    ...(replySnippet ? { replySnippet } : {}),
+    ...(mentions && mentions.length > 0 ? { mentions } : {}),
+  };
+}
+
 export function toUiMessage(m: StoredMessage, selfId: string): UiMessage {
   const mine = Boolean(selfId) && (m.sender_id ?? "").replace(/^user:/, "") === selfId;
   const state: MsgState = mine ? "sent" : "sent";
@@ -71,6 +90,7 @@ export function toUiMessage(m: StoredMessage, selfId: string): UiMessage {
     tombstone: Boolean(m.tombstone),
     kind: m.kind,
     attachments: attachmentsOf(m),
+    ...headMetaOf(m),
   };
 }
 
@@ -103,6 +123,7 @@ export function toUiConv(
     type: string;
     name: string;
     members: string[];
+    membersRoles?: Record<string, "owner" | "admin" | "member">;
     unread: number;
     myRole?: "owner" | "admin" | "member";
     frozen?: boolean;
@@ -129,6 +150,7 @@ export function toUiConv(
           tombstone: Boolean(last.tombstone),
           kind: last.kind,
           attachments: attachmentsOf(last),
+          ...headMetaOf(last),
         },
       ]
     : [];
@@ -138,6 +160,7 @@ export function toUiConv(
     kind: item.type === "grp" ? "grp" : "p2p",
     members: item.members.length,
     memberIds: item.members,
+    membersRoles: item.membersRoles,
     myRole: item.myRole,
     frozen: item.frozen,
     peerReadSeq: item.peerReadSeq,

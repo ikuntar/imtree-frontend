@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { isReservedUserIdName } from "@imtree/core/browser";
-  import { app, shellApp } from "./state.svelte.ts";
+  import qrcode from "qrcode-generator";
+  import { ImtreeHttp, isReservedUserIdName } from "@imtree/core/browser";
+  import { app, deviceName, shellApp } from "./state.svelte.ts";
   import { deriveCloudAddr } from "./stores/errors.ts";
   import Mark from "./Mark.svelte";
 
@@ -32,25 +33,123 @@
   let server = $state(
     app.shellMode ? (fromQuery ?? stored?.backend ?? "") : (fromQuery ?? stored?.backend ?? defaultWebServer),
   );
-  let mode = $state<"login" | "register">("login");
-  let loginMethod = $state<"password" | "email_code">("password");
+  let mode = $state<"login" | "register" | "reset">("login");
+  let loginMethod = $state<"password" | "email_code" | "qr">("password");
+  let qrReqId = $state("");
+  let qrPollSecret = $state("");
+  let qrUrl = $state("");
+  let qrStatus = $state<"idle" | "loading" | "pending" | "approved" | "rejected" | "expired">("idle");
+  let qrExpiresAt = $state(0);
+  let qrNow = $state(Math.floor(Date.now() / 1000));
+  let qrPollTimer: ReturnType<typeof setInterval> | null = null;
+  let qrTickTimer: ReturnType<typeof setInterval> | null = null;
+  let qrRedeeming = false;
+
+  const qrSvg = $derived.by(() => {
+    if (!qrUrl) return "";
+    const qr = qrcode(0, "M");
+    qr.addData(qrUrl);
+    qr.make();
+    return qr.createSvgTag({ cellSize: 4, margin: 2 });
+  });
+  const qrRemaining = $derived(qrExpiresAt > 0 ? Math.max(0, qrExpiresAt - qrNow) : 0);
+
+  function stopQrPolling(): void {
+    if (qrPollTimer) {
+      clearInterval(qrPollTimer);
+      qrPollTimer = null;
+    }
+    if (qrTickTimer) {
+      clearInterval(qrTickTimer);
+      qrTickTimer = null;
+    }
+  }
+
+  async function startQrFlow(): Promise<void> {
+    stopQrPolling();
+    qrStatus = "loading";
+    qrUrl = "";
+    qrRedeeming = false;
+    app.error = null;
+    const addr = normalizeServer(server);
+    if (!addr) {
+      qrStatus = "idle";
+      app.error = "请先填写服务器地址。";
+      return;
+    }
+    try {
+      server = addr;
+      const rawServer = addr;
+      let target = addr;
+      if (shell) {
+        target = await shell.StartProxy(addr, caMode, caPath);
+        localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer, caMode, caPath }));
+      }
+      const httpBase = target === "dev" ? location.origin : target.replace(/\/+$/, "");
+      const http = new ImtreeHttp({ baseUrl: httpBase, accessToken: () => undefined });
+      const res = await http.startQrLogin({ device_name: deviceName(), ua: navigator.userAgent });
+      qrReqId = res.request_id;
+      qrPollSecret = res.poll_secret;
+      qrUrl = res.qr_url;
+      qrExpiresAt = res.expires_at;
+      qrNow = Math.floor(Date.now() / 1000);
+      qrStatus = "pending";
+      qrTickTimer = setInterval(() => {
+        qrNow = Math.floor(Date.now() / 1000);
+        if (qrExpiresAt > 0 && qrNow >= qrExpiresAt && qrStatus === "pending") {
+          qrStatus = "expired";
+          stopQrPolling();
+        }
+      }, 1000);
+      qrPollTimer = setInterval(async () => {
+        if (!qrReqId || !qrPollSecret || qrRedeeming) return;
+        try {
+          const st = await http.pollQrLoginStatus(qrReqId, qrPollSecret);
+          if (st.status === "approved") {
+            qrRedeeming = true;
+            qrStatus = "approved";
+            stopQrPolling();
+            const tok = await http.redeemQrLogin(qrReqId, qrPollSecret);
+            await app.completeQrLogin(target, tok, rawServer);
+            if (!shell && rawServer) {
+              localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer }));
+            }
+          } else if (st.status === "rejected") {
+            qrStatus = "rejected";
+            stopQrPolling();
+          } else if (st.status === "expired" || st.status === "consumed") {
+            qrStatus = "expired";
+            stopQrPolling();
+          }
+        } catch {
+          /* ignore transient poll error */
+        }
+      }, 2000);
+    } catch (e) {
+      qrStatus = "expired";
+      app.error = e instanceof Error ? e.message : String(e);
+    }
+  }
   let username = $state("");
   let password = $state("");
+  let confirmPassword = $state("");
   let showPwd = $state(false);
   let email = $state("");
   let emailCode = $state("");
   let invite = $state("");
   let emailCodeEnabled = $state<boolean | null>(null);
-  /** 邮箱验证码「登录」入口是否可用(email_code_enabled && login_code_enabled;旧后端无此字段时按 email_code_enabled 推断)。 */
   let emailLoginEnabled = $state<boolean | null>(null);
   let checkedServer = "";
   let codeBusy = $state(false);
   let codeCooldown = $state(0);
   let codeHint = $state<string | null>(null);
+  let infoHint = $state<string | null>(null);
   let cooldownTimer: ReturnType<typeof setInterval> | null = null;
+  const isAndroid = (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid === true;
 
   onDestroy(() => {
     if (cooldownTimer) clearInterval(cooldownTimer);
+    stopQrPolling();
   });
 
   function startCooldown(secs: number): void {
@@ -94,6 +193,13 @@
   const shell = shellApp();
 
   onMount(() => {
+    const hash = location.hash || "";
+    const m = hash.match(/(?:^#|&)invite=([^&]+)/);
+    if (m?.[1]) {
+      invite = decodeURIComponent(m[1]).trim();
+      mode = "register";
+      history.replaceState(null, "", location.pathname + location.search);
+    }
     if (!shell && server.trim()) void probeEmailCapability();
   });
   let caMode = $state<"public" | "self">(
@@ -173,10 +279,12 @@
       const res =
         mode === "register"
           ? await app.sendRegisterEmailCode(target, mail, invite.trim())
-          : await app.sendLoginEmailCode(target, mail);
+          : mode === "reset"
+            ? await app.sendResetPasswordEmailCode(target, mail)
+            : await app.sendLoginEmailCode(target, mail);
       startCooldown(res.cooldown_secs);
       codeHint =
-        mode === "login"
+        mode === "login" || mode === "reset"
           ? "若该邮箱已绑定账号，验证码将在 1 分钟内送达。"
           : "验证码已发送，请查收邮箱。";
       emailCodeEnabled = true;
@@ -197,7 +305,20 @@
     app.error = null;
     const addr = normalizeServer(server);
     if (!addr) return;
-    if (mode === "register") {
+    if (mode === "reset") {
+      if (!email.trim() || !emailCode.trim()) {
+        app.error = "请填写邮箱和 6 位验证码。";
+        return;
+      }
+      if ([...password].length < 8) {
+        app.error = "新口令至少需要 8 位字符。";
+        return;
+      }
+      if (password !== confirmPassword) {
+        app.error = "两次输入的新口令不一致。";
+        return;
+      }
+    } else if (mode === "register") {
       if (username.includes("@")) {
         app.error = "用户名不能包含 @ 字符，请换一个。";
         return;
@@ -239,6 +360,18 @@
         // 反代起来后才记:下次启动自动复用同一后端(只存非机密配置)
         localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer, caMode, caPath }));
       }
+      if (mode === "reset") {
+        await app.resetPasswordByEmailCode(target, email.trim().toLowerCase(), emailCode.trim(), password);
+        infoHint = "口令已重设，请使用新口令登录（所有其他设备已下线）。";
+        mode = "login";
+        loginMethod = "password";
+        username = email.trim().toLowerCase();
+        password = "";
+        confirmPassword = "";
+        emailCode = "";
+        codeHint = null;
+        return;
+      }
       if (mode === "register") {
         await app.register(
           target,
@@ -279,41 +412,46 @@
     </label>
 
     {#if shell}
-      <div class="login__cert">
-        <div class="seg seg--full" role="group" aria-label="证书">
-          <button
-            class="seg__i"
-            class:seg__i--on={caMode === "public"}
-            type="button"
-            aria-pressed={caMode === "public"}
-            onclick={() => (caMode = "public")}
-          >公网证书</button>
-          <button
-            class="seg__i"
-            class:seg__i--on={caMode === "self"}
-            type="button"
-            aria-pressed={caMode === "self"}
-            onclick={() => (caMode = "self")}
-          >自签 CA</button>
-        </div>
-        {#if caMode === "self"}
-          <button
-            class="btn btn--quiet btn--sm"
-            type="button"
-            onclick={async () => { const p = await shell?.PickCAFile(); if (p) caPath = p; }}
-          >
-            选择 root_ca.crt
-          </button>
-          {#if caPath}
-            <p class="login__lede" style="font-size:12px;margin:0">已选择：{caPath}</p>
-          {:else}
-            <p class="login__lede" style="font-size:12px;margin:0">留空则用安装包内置的 root_ca.crt(Android)或 %APPDATA%\imtree\root_ca.crt</p>
+      <details class="login__adv" open={Boolean(caPath)}>
+        <summary class="frow__sub" style="cursor:pointer;margin-bottom:8px">高级网络设置（自签证书）</summary>
+        <div class="login__cert">
+          <div class="seg seg--full" role="group" aria-label="证书">
+            <button
+              class="seg__i"
+              class:seg__i--on={caMode === "public"}
+              type="button"
+              aria-pressed={caMode === "public"}
+              onclick={() => (caMode = "public")}
+            >公网证书</button>
+            <button
+              class="seg__i"
+              class:seg__i--on={caMode === "self"}
+              type="button"
+              aria-pressed={caMode === "self"}
+              onclick={() => (caMode = "self")}
+            >自签 CA</button>
+          </div>
+          {#if caMode === "self"}
+            <button
+              class="btn btn--quiet btn--sm"
+              type="button"
+              onclick={async () => { const p = await shell?.PickCAFile?.(); if (p) caPath = p; }}
+            >
+              选择 root_ca.crt
+            </button>
+            {#if caPath}
+              <p class="login__lede" style="font-size:12px;margin:0">已选择：{caPath}</p>
+            {:else if isAndroid}
+              <p class="login__lede" style="font-size:12px;margin:0">留空则使用安装包内置的 root_ca.crt</p>
+            {:else}
+              <p class="login__lede" style="font-size:12px;margin:0">留空则使用 %APPDATA%\imtree\root_ca.crt</p>
+            {/if}
           {/if}
-        {/if}
-      </div>
+        </div>
+      </details>
     {/if}
 
-    {#if mode === "login" && emailLoginEnabled !== false}
+    {#if mode === "login"}
       <div class="seg seg--full" role="tablist" aria-label="登录方式" style="margin-bottom:14px">
         <button
           class="seg__i"
@@ -321,20 +459,55 @@
           type="button"
           role="tab"
           aria-selected={loginMethod === "password"}
-          onclick={() => { loginMethod = "password"; app.error = null; codeHint = null; }}
+          onclick={() => { stopQrPolling(); loginMethod = "password"; app.error = null; codeHint = null; }}
         >密码登录</button>
+        {#if emailLoginEnabled !== false}
+          <button
+            class="seg__i"
+            class:seg__i--on={loginMethod === "email_code"}
+            type="button"
+            role="tab"
+            aria-selected={loginMethod === "email_code"}
+            onclick={() => { stopQrPolling(); loginMethod = "email_code"; app.error = null; codeHint = null; void probeEmailCapability(); }}
+          >邮箱验证码</button>
+        {/if}
         <button
           class="seg__i"
-          class:seg__i--on={loginMethod === "email_code"}
+          class:seg__i--on={loginMethod === "qr"}
           type="button"
           role="tab"
-          aria-selected={loginMethod === "email_code"}
-          onclick={() => { loginMethod = "email_code"; app.error = null; codeHint = null; void probeEmailCapability(); }}
-        >邮箱验证码</button>
+          aria-selected={loginMethod === "qr"}
+          onclick={() => { loginMethod = "qr"; app.error = null; codeHint = null; void startQrFlow(); }}
+        >扫码登录</button>
       </div>
     {/if}
 
-    {#if mode === "register"}
+    {#if mode === "reset"}
+      <label class="field">
+        <span>绑定邮箱</span>
+        <input type="email" bind:value={email} placeholder="name@example.com" autocomplete="email" required />
+      </label>
+      <label class="field">
+        <span>邮箱验证码</span>
+        <div class="input-group">
+          <input class="input" bind:value={emailCode} placeholder="6 位验证码" inputmode="numeric" autocomplete="one-time-code" maxlength={6} required />
+          <button class="btn btn--quiet btn--sm" type="button" disabled={codeBusy || codeCooldown > 0 || emailCodeEnabled === false} onclick={() => void sendCode()}>
+            {codeCooldown > 0 ? `${codeCooldown}s 后重发` : codeBusy ? "发送中…" : "获取验证码"}
+          </button>
+        </div>
+      </label>
+      <label class="field">
+        <span>新口令（至少 8 位）</span>
+        <input type="password" bind:value={password} autocomplete="new-password" minlength={8} required />
+      </label>
+      <label class="field">
+        <span>确认新口令</span>
+        <input type="password" bind:value={confirmPassword} autocomplete="new-password" minlength={8} required />
+      </label>
+      {#if codeHint}
+        <p class="login__lede" style="font-size:12px">{codeHint}</p>
+      {/if}
+    {:else if mode === "register"}
       <label class="field">
         <span>邀请码</span>
         <input bind:value={invite} placeholder="管理员给你的那串" autocomplete="one-time-code" required />
@@ -389,6 +562,23 @@
           <p class="login__lede" style="font-size:12px">{codeHint}</p>
         {/if}
       {/if}
+    {:else if loginMethod === "qr"}
+      <div class="qr-box">
+        {#if qrStatus === "loading"}
+          <p class="frow__sub">正在生成二维码…</p>
+        {:else if qrSvg && qrStatus === "pending"}
+          {@html qrSvg}
+          <p class="frow__sub">请用已登录的手机 imtree「扫一扫」确认（剩余 {qrRemaining}s）</p>
+        {:else if qrStatus === "approved"}
+          <p class="frow__name" style="color:var(--positive)">已确认，正在进入…</p>
+        {:else if qrStatus === "rejected"}
+          <p class="frow__name" style="color:var(--negative)">手机端已拒绝登录</p>
+          <button class="btn btn--sm" type="button" onclick={() => void startQrFlow()}>刷新二维码</button>
+        {:else}
+          <p class="frow__sub">二维码已过期</p>
+          <button class="btn btn--sm" type="button" onclick={() => void startQrFlow()}>刷新二维码</button>
+        {/if}
+      </div>
     {:else if loginMethod === "email_code" && emailLoginEnabled !== false}
       <label class="field">
         <span>邮箱</span>
@@ -441,19 +631,31 @@
       </label>
     {/if}
 
-    <div class="login__row">
-      <button class="btn btn--full" type="submit" disabled={busy}>
-        {busy ? (mode === "register" ? "注册中…" : "登录中…") : mode === "register" ? "注册并登录" : "登录"}
-      </button>
-    </div>
+    {#if !(mode === "login" && loginMethod === "qr")}
+      <div class="login__row">
+        <button class="btn btn--full" type="submit" disabled={busy}>
+          {busy
+            ? mode === "register" ? "注册中…" : mode === "reset" ? "重置中…" : "登录中…"
+            : mode === "register" ? "注册并登录" : mode === "reset" ? "重设口令" : "登录"}
+        </button>
+      </div>
+    {/if}
 
     <div class="login__foot">
-      <button class="btn btn--text" type="button" onclick={() => { mode = mode === "login" ? "register" : "login"; app.error = null; codeHint = null; }}>
+      <button class="btn btn--text" type="button" onclick={() => { mode = mode === "login" ? "register" : "login"; app.error = null; codeHint = null; infoHint = null; }}>
         {mode === "login" ? "有邀请码，先注册" : "已有账号，去登录"}
       </button>
+      {#if mode === "login" && loginMethod === "password" && emailCodeEnabled !== false}
+        <button class="btn btn--text" type="button" onclick={() => { mode = "reset"; app.error = null; codeHint = null; infoHint = null; password = ""; confirmPassword = ""; }}>
+          忘记口令？
+        </button>
+      {/if}
       <button class="btn btn--text" type="button" onclick={() => app.enterDemo()}>查看离线演示</button>
     </div>
 
+    {#if infoHint}
+      <p class="login__lede" style="color:var(--positive);font-size:13px">{infoHint}</p>
+    {/if}
     {#if app.error}
       <p class="login__err">{friendly(app.error)}</p>
     {/if}

@@ -8,12 +8,41 @@
   const conv = $derived(app.active);
   const canRename = $derived(conv?.myRole === "owner" || conv?.myRole === "admin");
   const isOwner = $derived(conv?.myRole === "owner");
+  const canManageMembers = $derived(conv?.myRole === "owner" || conv?.myRole === "admin");
   let name = $state("");
   let q = $state("");
   let timer: ReturnType<typeof setTimeout> | null = null;
-  /** 两步确认:待移出的成员 id / 解散或退出。 */
+  /** 两步确认:待移出的成员 id / 待转让的成员 id / 解散或退出。 */
   let confirmKick = $state<string | null>(null);
+  let confirmTransfer = $state<string | null>(null);
   let confirmDanger = $state(false);
+
+  function roleOf(id: string): "owner" | "admin" | "member" {
+    const bare = bareUserId(id);
+    const mapped = conv?.membersRoles?.[bare];
+    if (mapped === "owner" || mapped === "admin" || mapped === "member") return mapped;
+    if (bare === app.meId && conv?.myRole) return conv.myRole;
+    return "member";
+  }
+
+  function canKick(id: string): boolean {
+    const bare = bareUserId(id);
+    if (bare === app.meId) return false;
+    const targetRole = roleOf(bare);
+    if (isOwner) return targetRole !== "owner";
+    if (conv?.myRole === "admin") return targetRole === "member";
+    return false;
+  }
+
+  async function toggleAdmin(id: string): Promise<void> {
+    const next = roleOf(id) === "admin" ? "member" : "admin";
+    await app.setMemberRole(bareUserId(id), next);
+  }
+
+  async function transferTo(id: string): Promise<void> {
+    confirmTransfer = null;
+    await app.transferOwnership(bareUserId(id));
+  }
 
   $effect(() => {
     if (conv) name = conv.name;
@@ -90,27 +119,43 @@
     <h3 class="sec">成员</h3>
     <ul class="people">
       {#each conv.memberIds ?? [] as id (id)}
+        {@const mRole = roleOf(id)}
         <li class="person person--static">
           <span class="person__name">
             {display(id)}
             {#if bareUserId(id) === app.meId}<span class="badge">(我)</span>{/if}
-            {#if conv.myRole === "owner" && bareUserId(id) === app.meId}<span class="badge">(群主)</span>{/if}
+            {#if mRole === "owner"}<span class="badge badge--own">群主</span>
+            {:else if mRole === "admin"}<span class="badge">管理员</span>
+            {:else}<span class="badge">成员</span>{/if}
           </span>
-          {#if isOwner && bareUserId(id) !== app.meId}
-            {#if confirmKick === id}
-              <button class="link link--danger" type="button" disabled={conv.frozen} onclick={() => void kick(id)}>确认移出</button>
-              <button class="link" type="button" onclick={() => (confirmKick = null)}>取消</button>
-            {:else}
-              <button class="link" type="button" disabled={conv.frozen} onclick={() => (confirmKick = id)}>移出</button>
+          <span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            {#if isOwner && bareUserId(id) !== app.meId && mRole !== "owner"}
+              <button class="link" type="button" disabled={conv.frozen} onclick={() => void toggleAdmin(id)}>
+                {mRole === "admin" ? "取消管理员" : "设为管理员"}
+              </button>
+              {#if confirmTransfer === id}
+                <button class="link link--danger" type="button" disabled={conv.frozen} onclick={() => void transferTo(id)}>确认转让</button>
+                <button class="link" type="button" onclick={() => (confirmTransfer = null)}>取消</button>
+              {:else}
+                <button class="link" type="button" disabled={conv.frozen} onclick={() => (confirmTransfer = id)}>转让群主</button>
+              {/if}
             {/if}
-          {/if}
+            {#if canKick(id)}
+              {#if confirmKick === id}
+                <button class="link link--danger" type="button" disabled={conv.frozen} onclick={() => void kick(id)}>确认移出</button>
+                <button class="link" type="button" onclick={() => (confirmKick = null)}>取消</button>
+              {:else}
+                <button class="link link--danger" type="button" disabled={conv.frozen} onclick={() => (confirmKick = id)}>移出</button>
+              {/if}
+            {/if}
+          </span>
         </li>
       {:else}
         <li class="hint">成员列表还没同步到这个客户端。</li>
       {/each}
     </ul>
 
-    {#if isOwner}
+    {#if canManageMembers}
       <h3 class="sec">加人</h3>
       <input bind:value={q} oninput={oninput} placeholder="输入用户名" autocomplete="off" class="input" />
       {#if !conv.frozen && q}

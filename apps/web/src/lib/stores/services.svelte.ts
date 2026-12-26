@@ -6,7 +6,16 @@
 import type { GrantRow, NodeRow, TempShareRow, TempShareCreated } from "@imtree/core/browser";
 import type { UiConv } from "../demo.ts";
 import type { AppState } from "../state.svelte.ts";
-import { friendlyServiceError } from "./errors.ts";
+import { deriveCloudAddr, friendlyServiceError, shellApp } from "./errors.ts";
+
+export type ShareTarget = {
+  kind: "svc" | "share";
+  id: string;
+  name: string;
+  bindConv?: string;
+  canGrant: boolean;
+  canTempForward: boolean;
+};
 
 function friendlyAccountError(e: unknown): string {
   const code = e !== null && typeof e === "object" && "code" in e && typeof e.code === "string" ? e.code : "";
@@ -27,7 +36,12 @@ export class ServicesStore {
     this.app = app;
   }
 
-  servicesTab = $state<"services" | "grants" | "engine" | "node">("services");
+  servicesTab = $state<"services" | "grants" | "device">("services");
+  /** 当前活动的本地服务端口映射(service_id → 127.0.0.1:port)。 */
+  activeMappings = $state<Record<string, string>>({});
+  engineBusyId = $state<string | null>(null);
+  /** 统一分享弹窗目标。 */
+  shareTarget = $state<ShareTarget | null>(null);
   /** 本人的自助节点清单(GET /v1/nodes)。 */
   nodes = $state<NodeRow[]>([]);
   nodesLoading = $state(false);
@@ -245,22 +259,175 @@ export class ServicesStore {
     await Promise.all([this.loadServices(), this.loadAccount()]);
   }
 
+  openShareDialog(target: ShareTarget): void {
+    this.shareTarget = target;
+    if (target.kind === "svc") {
+      this.tempFor = { serviceId: target.id, name: target.name };
+      this.grantFor = { serviceId: target.id, name: target.name };
+      this.tempCreated = null;
+    }
+    this.app.dialog = "share";
+    void this.loadGrants();
+    if (target.kind === "svc") void this.loadTempShares();
+  }
+
+  closeShareDialog(): void {
+    this.shareTarget = null;
+    this.tempCreated = null;
+    this.tempFor = null;
+    this.grantFor = null;
+    if (this.app.dialog === "share") this.app.dialog = null;
+  }
+
+  async shareDirectoryToTarget(shareId: string, target: string, kind: "user" | "conv"): Promise<boolean> {
+    if (!this.app.svc) return false;
+    try {
+      await this.app.svc.shareDirectory({
+        shareId,
+        principal: kind === "conv" ? `conv:${target}` : target,
+        perm: "dav:mount",
+      });
+      await Promise.all([this.loadGrants(), this.loadSharesQuiet()]);
+      this.app.notice = "目录授权已生效。";
+      return true;
+    } catch (e) {
+      this.app.error = friendlyServiceError(e);
+      return false;
+    }
+  }
+
+  /** 刷新壳内当前映射状态。 */
+  async refreshEngineMappings(): Promise<void> {
+    const shell = shellApp() as unknown as { EngineStatus?: () => Promise<{ running?: boolean; addrs?: Record<string, string> }> } | undefined;
+    if (!shell?.EngineStatus) return;
+    try {
+      const st = await shell.EngineStatus();
+      this.activeMappings = st?.running && st.addrs ? { ...st.addrs } : {};
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 确保本机转发引擎运行（首次缺口令时自动签发 L1 配对并启动）。 */
+  async ensureEngineRunning(): Promise<boolean> {
+    const shell = shellApp() as unknown as {
+      EngineStatus?: () => Promise<{ running?: boolean }>;
+      StartEngine?: (cloud: string, caMode: string, caPath: string, code: string, mappings: Record<string, string>) => Promise<unknown>;
+    } | undefined;
+    if (!shell?.EngineStatus || !shell?.StartEngine) {
+      this.app.error = "请使用桌面端或 Android 客户端打开或连接服务。";
+      return false;
+    }
+    const st = await shell.EngineStatus();
+    if (st?.running) return true;
+    let caMode = (globalThis as unknown as { __imtreeAndroid?: boolean }).__imtreeAndroid ? "self" : "public";
+    let caPath = "";
+    let cloud = localStorage.getItem("imtree.engineCloud") || this.engineCloud;
+    const raw = localStorage.getItem("imtree.lastServer");
+    if (raw) {
+      try {
+        const last = JSON.parse(raw) as { backend?: string; caMode?: string; caPath?: string };
+        if (last.caMode === "public" || last.caMode === "self") caMode = last.caMode;
+        if (typeof last.caPath === "string") caPath = last.caPath;
+        if (!cloud && last.backend) cloud = deriveCloudAddr(last.backend);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!cloud) {
+      this.app.error = "尚未确定云端帧地址，请到「服务 → 本机设备」检查。";
+      return false;
+    }
+    try {
+      await shell.StartEngine(cloud, caMode, caPath, "", {});
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("缺少配对口令") && this.app.svc) {
+        const pair = await this.app.svc.issuePairCode(900);
+        await shell.StartEngine(cloud, caMode, caPath, pair.code, {});
+        return true;
+      }
+      this.app.error = msg;
+      return false;
+    }
+  }
+
+  /** 就地一键打开（http/ws/webdav）或连接（tcp/udp）服务。 */
+  async openOrConnectService(svc: { serviceId: string; proto: string; name?: string }): Promise<string | null> {
+    const shell = shellApp() as unknown as {
+      MapService?: (sid: string, port: number) => Promise<string>;
+      OpenLocalMapping?: (port: number) => Promise<void>;
+    } | undefined;
+    if (!shell?.MapService) {
+      this.app.error = "网页端无法直接映射本地端口，请在桌面端或 Android 客户端操作。";
+      return null;
+    }
+    this.engineBusyId = svc.serviceId;
+    try {
+      const ok = await this.ensureEngineRunning();
+      if (!ok) return null;
+      let addr = this.activeMappings[svc.serviceId];
+      if (!addr) {
+        addr = await shell.MapService(svc.serviceId, 0);
+        this.activeMappings = { ...this.activeMappings, [svc.serviceId]: addr };
+      }
+      const p = svc.proto.toLowerCase();
+      if ((p === "http" || p === "ws" || p === "webdav") && shell.OpenLocalMapping) {
+        const port = Number(addr.split(":").pop());
+        if (Number.isFinite(port) && port > 0) await shell.OpenLocalMapping(port);
+      } else {
+        this.app.notice = `已映射 ${svc.name || svc.serviceId} → ${addr}`;
+      }
+      return addr;
+    } catch (e) {
+      this.app.error = e instanceof Error ? e.message : String(e);
+      return null;
+    } finally {
+      this.engineBusyId = null;
+    }
+  }
+
+  async stopServiceMapping(serviceId: string): Promise<void> {
+    const shell = shellApp() as unknown as { UnmapService?: (sid: string) => Promise<void> } | undefined;
+    if (!shell?.UnmapService) return;
+    try {
+      await shell.UnmapService(serviceId);
+      const next = { ...this.activeMappings };
+      delete next[serviceId];
+      this.activeMappings = next;
+    } catch (e) {
+      this.app.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   /** 分享服务:principal 不含冒号时按人处理(服务端也会补 `user:`)。
    *  到人 → 2 小时(服务端夹 ≤7200);到群 → 长期(exp_seconds=0)。 */
-  async shareService(target: string, kind: "user" | "conv"): Promise<void> {
-    const svcRow = this.grantFor;
-    if (!this.app.svc || !svcRow) return;
+  async shareService(
+    target: string,
+    kind: "user" | "conv",
+    perm: "svc:connect" | "svc:forward" = "svc:connect",
+    serviceId?: string,
+  ): Promise<boolean> {
+    const sid = serviceId || this.shareTarget?.id || this.grantFor?.serviceId;
+    if (!this.app.svc || !sid) return false;
     try {
       await this.app.svc.shareService({
-        serviceId: svcRow.serviceId,
+        serviceId: sid,
         principal: kind === "conv" ? `conv:${target}` : target,
+        perm,
         expSeconds: kind === "conv" ? 0 : 7200,
       });
       await Promise.all([this.loadGrants(), this.loadNodes()]);
-      this.app.dialog = null;
-      this.grantFor = null;
+      this.app.notice = perm === "svc:forward" ? "已授权连接并允许再临时转发。" : "授权已生效。";
+      if (this.app.dialog === "grant") {
+        this.app.dialog = null;
+        this.grantFor = null;
+      }
+      return true;
     } catch (e) {
       this.app.error = friendlyServiceError(e);
+      return false;
     }
   }
 

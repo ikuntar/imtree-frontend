@@ -152,6 +152,13 @@ export type ShellApi = {
   NodeStop?: () => Promise<void>;
   NodeReset?: () => Promise<void>;
   PickDirectory?: () => Promise<string>;
+  QuitApp?: () => Promise<void>;
+  GetCloseToTray?: () => Promise<boolean>;
+  SetCloseToTray?: (v: boolean) => Promise<void>;
+  GetAutoStart?: () => Promise<boolean>;
+  SetAutoStart?: (enable: boolean) => Promise<void>;
+  Notify?: (title: string, body: string, convId: string) => Promise<void>;
+  FocusConv?: (convId: string) => Promise<void>;
 };
 
 /** 从服务器 URL 推导默认云端帧地址(支持 IPv4/域名/IPv6 字面量)。 */
@@ -269,7 +276,7 @@ export function friendlyFileError(e: unknown): string {
 
 export function friendlyGroupError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
-  if (msg.includes("ERR_SCOPE_DENIED")) return "只有群主能做这个操作(群管理员角色 v1 还没开放)。";
+  if (msg.includes("ERR_SCOPE_DENIED")) return "没有权限执行此群操作（仅群主或管理员可操作，且不能操作同级或群主）。";
   if (msg.includes("ERR_CONV_NOT_FOUND")) return "这个群已经被解散了。";
   if (msg.includes("ERR_NOT_MEMBER")) return "你已不在这个群里。";
   if (msg.includes("ERR_CONV_FROZEN")) return "这个群被管理员冻结了,只能看和撤回自己的消息。";

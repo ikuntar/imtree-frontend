@@ -7,7 +7,7 @@
  *   - 导航请求 network-first,断网时回退到缓存的壳(离线也能打开,数据由 IndexedDB 供);
  *   - 带内容哈希的 /assets/* 走 cache-first(文件名变了就是新资源,永不脏)。
  */
-const VERSION = "imtree-v2";
+const VERSION = "imtree-v3";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {
@@ -88,4 +88,52 @@ self.addEventListener("fetch", (event) => {
       })(),
     );
   }
+});
+
+// 离线唤醒推送(wake-only:绝不显示或期望消息明文)
+self.addEventListener("push", (event) => {
+  event.waitUntil(
+    (async () => {
+      let convId = "";
+      let mention = false;
+      try {
+        const data = event.data ? event.data.json() : null;
+        if (data && typeof data === "object") {
+          if (typeof data.conv_id === "string") convId = data.conv_id;
+          mention = Boolean(data.mention);
+        }
+      } catch {
+        /* 仅唤醒，不依赖正文 */
+      }
+      const list = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const focused = list.some((c) => c.visibilityState === "visible" && c.focused);
+      if (focused) return;
+      const title = mention ? "imtree · 有人 @ 你" : "imtree 新消息";
+      await self.registration.showNotification(title, {
+        body: "打开查看未读消息",
+        tag: "imtree-" + (convId || "wake"),
+        renotify: true,
+        data: { conv_id: convId },
+      });
+    })(),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const convId = (event.notification.data && event.notification.data.conv_id) || "";
+  event.waitUntil(
+    (async () => {
+      const list = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of list) {
+        if ("focus" in client) {
+          await client.focus();
+          client.postMessage({ type: "open-conv", convId });
+          return;
+        }
+      }
+      const target = convId ? "/#conv=" + encodeURIComponent(convId) : "/";
+      await self.clients.openWindow(target);
+    })(),
+  );
 });

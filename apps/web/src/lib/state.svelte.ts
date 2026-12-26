@@ -57,6 +57,8 @@ export class AppState {
   set meName(v) { this.session.meName = v; }
   get meEmail() { return this.session.meEmail; }
   set meEmail(v) { this.session.meEmail = v; }
+  get storage() { return this.session.storage; }
+  set storage(v) { this.session.storage = v; }
   get error() { return this.session.error; }
   set error(v) { this.session.error = v; }
   get svc() { return this.session.svc; }
@@ -65,6 +67,10 @@ export class AppState {
   set devLog(v) { this.session.devLog = v; }
   get dialog() { return this.session.dialog; }
   set dialog(v) { this.session.dialog = v; }
+  get qrApproveId() { return this.session.qrApproveId; }
+  set qrApproveId(v) { this.session.qrApproveId = v; }
+  openConvById(convId: string) : void { return this.session.openConvById(convId); }
+  handleQrLink(raw: string) : void { return this.session.handleQrLink(raw); }
   get notice() { return this.session.notice; }
   set notice(v) { this.session.notice = v; }
   get shellMode() { return this.session.shellMode; }
@@ -95,9 +101,17 @@ export class AppState {
   ) : Promise<void> { return this.session.register(server, inviteCode, username, password, logicalServer, email, emailCode); }
   login(server: string, username: string, password: string, logicalServer?: string) : Promise<void> { return this.session.login(server, username, password, logicalServer); }
   loginWithEmailCode(server: string, email: string, code: string, logicalServer?: string) : Promise<void> { return this.session.loginWithEmailCode(server, email, code, logicalServer); }
+  completeQrLogin(
+    server: string,
+    res: { user_id: string; device_id: string; access_token: string; refresh_token: string; expires_at: string },
+    logicalServer?: string,
+  ) : Promise<void> { return this.session.completeQrLogin(server, res, logicalServer); }
   fetchAuthCapabilities(server: string) : Promise<{ email_code_enabled: boolean; email_login_enabled?: boolean }> { return this.session.fetchAuthCapabilities(server); }
   sendLoginEmailCode(server: string, email: string) : Promise<{ status: string; cooldown_secs: number }> { return this.session.sendLoginEmailCode(server, email); }
   sendRegisterEmailCode(server: string, email: string, inviteCode: string) : Promise<{ status: string; cooldown_secs: number }> { return this.session.sendRegisterEmailCode(server, email, inviteCode); }
+  sendResetPasswordEmailCode(server: string, email: string) : Promise<{ status: string; cooldown_secs: number }> { return this.session.sendResetPasswordEmailCode(server, email); }
+  resetPasswordByEmailCode(server: string, email: string, code: string, newPassword: string) : Promise<{ status: string }> { return this.session.resetPasswordByEmailCode(server, email, code, newPassword); }
+  refreshStorage() : Promise<void> { return this.session.refreshStorage(); }
   logout() : Promise<void> { return this.session.logout(); }
 
   // ---- 聊天门面 ----
@@ -114,8 +128,12 @@ export class AppState {
   get unreadTotal() { return this.chat.unreadTotal; }
   get pending() { return this.chat.pending; }
   get pendingCount() { return this.chat.pendingCount; }
+  get unreadDividerSeq() { return this.chat.unreadDividerSeq; }
   select(id: string) : void { return this.chat.select(id); }
-  send(body: string) : Promise<void> { return this.chat.send(body); }
+  send(body: string, head?: Record<string, unknown>) : Promise<void> { return this.chat.send(body, head); }
+  searchLocalMessages(query: string) { return this.chat.searchLocalMessages(query); }
+  setMemberRole(userId: string, role: "admin" | "member") : Promise<void> { return this.chat.setMemberRole(userId, role); }
+  transferOwnership(toUserId: string) : Promise<void> { return this.chat.transferOwnership(toUserId); }
   reloadActive() : Promise<void> { return this.chat.reloadActive(); }
   search(q: string) : Promise<void> { return this.chat.search(q); }
   startP2P(otherUserId: string) : Promise<void> { return this.chat.startP2P(otherUserId); }
@@ -132,6 +150,16 @@ export class AppState {
   // ---- 服务控制面门面 ----
   get servicesTab() { return this.servicesStore.servicesTab; }
   set servicesTab(v) { this.servicesStore.servicesTab = v; }
+  get activeMappings() { return this.servicesStore.activeMappings; }
+  get engineBusyId() { return this.servicesStore.engineBusyId; }
+  get shareTarget() { return this.servicesStore.shareTarget; }
+  openShareDialog(target: Parameters<ServicesStore["openShareDialog"]>[0]) : void { return this.servicesStore.openShareDialog(target); }
+  closeShareDialog() : void { return this.servicesStore.closeShareDialog(); }
+  shareDirectoryToTarget(shareId: string, target: string, kind: "user" | "conv") : Promise<boolean> { return this.servicesStore.shareDirectoryToTarget(shareId, target, kind); }
+  refreshEngineMappings() : Promise<void> { return this.servicesStore.refreshEngineMappings(); }
+  ensureEngineRunning() : Promise<boolean> { return this.servicesStore.ensureEngineRunning(); }
+  openOrConnectService(svc: { serviceId: string; proto: string; name?: string }) : Promise<string | null> { return this.servicesStore.openOrConnectService(svc); }
+  stopServiceMapping(serviceId: string) : Promise<void> { return this.servicesStore.stopServiceMapping(serviceId); }
   get engineCloud() { return this.servicesStore.engineCloud; }
   set engineCloud(v) { this.servicesStore.engineCloud = v; }
   get services() { return this.servicesStore.services; }
@@ -172,7 +200,7 @@ export class AppState {
   clearPairCode() : void { return this.servicesStore.clearPairCode(); }
   loadGrants() : Promise<void> { return this.servicesStore.loadGrants(); }
   loadServiceData() : Promise<void> { return this.servicesStore.loadServiceData(); }
-  shareService(target: string, kind: "user" | "conv") : Promise<void> { return this.servicesStore.shareService(target, kind); }
+  shareService(target: string, kind: "user" | "conv", perm?: "svc:connect" | "svc:forward", serviceId?: string) : Promise<boolean> { return this.servicesStore.shareService(target, kind, perm, serviceId); }
   revokeGrant(id: string) : Promise<void> { return this.servicesStore.revokeGrant(id); }
   loadAccount() : Promise<void> { return this.servicesStore.loadAccount(); }
   revokeDevice(id: string) : Promise<void> { return this.servicesStore.revokeDevice(id); }
@@ -193,19 +221,28 @@ export class AppState {
   set cloud(v) { this.files.cloud = v; }
   get cloudLoading() { return this.files.cloudLoading; }
   set cloudLoading(v) { this.files.cloudLoading = v; }
+  get cloudHasMore() { return this.files.cloudHasMore; }
   get deletedFiles() { return this.files.deletedFiles; }
   set deletedFiles(v) { this.files.deletedFiles = v; }
   get download() { return this.files.download; }
   set download(v) { this.files.download = v; }
-  attachFile(file: File) : Promise<void> { return this.files.attachFile(file); }
-  loadFiles() : Promise<void> { return this.files.loadFiles(); }
+  attachFile(file: File, head?: Record<string, unknown>) : Promise<void> { return this.files.attachFile(file, head); }
+  attachFiles(files: File[], head?: Record<string, unknown>) : Promise<void> { return this.files.attachFiles(files, head); }
+  cancelUpload() : void { return this.files.cancelUpload(); }
+  loadFiles(reset = true) : Promise<void> { return this.files.loadFiles(reset); }
+  loadMoreFiles() : Promise<void> { return this.files.loadMoreFiles(); }
   uploadToCloud(file: File) : Promise<void> { return this.files.uploadToCloud(file); }
+  pinCloudFile(fileId: string, pinned = true) : Promise<void> { return this.files.pinCloudFile(fileId, pinned); }
+  sendCloudFile(convId: string, file: Parameters<FilesStore["sendCloudFile"]>[1]) : Promise<boolean> { return this.files.sendCloudFile(convId, file); }
   removeFile(fileId: string) : Promise<void> { return this.files.removeFile(fileId); }
   saveAttachment(fileId: string, name: string, expectedSha256?: string) : Promise<void> { return this.files.saveAttachment(fileId, name, expectedSha256); }
 
   // ---- 管理台门面(向后兼容:组件继续用 app.adminUsers / app.loadAdminUsers()) ----
   get adminTab() { return this.admin.adminTab; }
   set adminTab(v) { this.admin.adminTab = v; }
+  get adminOverview() { return this.admin.adminOverview; }
+  loadAdminOverview() : Promise<void> { return this.admin.loadAdminOverview(); }
+  setAdminUserQuota(id: string, quotaBytes: number | null) : Promise<boolean> { return this.admin.setAdminUserQuota(id, quotaBytes); }
   get adminUsers() { return this.admin.adminUsers; }
   set adminUsers(v) { this.admin.adminUsers = v; }
   get adminAdminCount() { return this.admin.adminAdminCount; }

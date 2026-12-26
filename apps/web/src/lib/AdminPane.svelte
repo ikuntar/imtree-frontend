@@ -13,7 +13,9 @@
   import { app } from "./state.svelte.ts";
   import { clockTime, fileSize, shortTime } from "./format.ts";
 
-  let tab = $state<"users" | "invites" | "convs" | "nodes" | "audit" | "mail">("users");
+  let tab = $state<"overview" | "users" | "invites" | "convs" | "nodes" | "audit" | "mail">("overview");
+  let quotaInputMB = $state("");
+  let quotaBusy = $state(false);
   let query = $state("");
   let userStatus = $state<"all" | "active" | "disabled">("all");
   let userRole = $state<"all" | "admin" | "member">("all");
@@ -85,13 +87,42 @@
 
   $effect(() => {
     if (!app.isAdmin) return;
-    if (tab === "users") void app.loadAdminUsers();
+    if (tab === "overview") void app.loadAdminOverview();
+    else if (tab === "users") void app.loadAdminUsers();
     else if (tab === "invites") void app.loadInvites();
     else if (tab === "convs") void app.loadAdminConvs();
     else if (tab === "nodes") void app.loadAdminNodes();
     else if (tab === "audit") void app.loadAudit();
     else void refreshMail();
   });
+
+  $effect(() => {
+    const d = app.adminUserDetail;
+    if (d?.storage?.quota_is_custom) {
+      quotaInputMB = String(Math.round(d.storage.effective_quota_bytes ?? d.storage.quota_bytes) / (1024 * 1024));
+    } else {
+      quotaInputMB = "";
+    }
+  });
+
+  async function saveUserQuota(id: string, resetToDefault = false): Promise<void> {
+    quotaBusy = true;
+    try {
+      if (resetToDefault) {
+        await app.setAdminUserQuota(id, null);
+        quotaInputMB = "";
+        return;
+      }
+      const mb = Number(quotaInputMB.trim());
+      if (!Number.isFinite(mb) || mb < 0) {
+        app.error = "配额必须是大于等于 0 的 MB 数字。";
+        return;
+      }
+      await app.setAdminUserQuota(id, Math.round(mb * 1024 * 1024));
+    } finally {
+      quotaBusy = false;
+    }
+  }
 
   function fillMailForm(m: AdminMailConfig): void {
     mailProvider = m.provider === "smtp" || m.provider === "log" ? m.provider : "";
@@ -268,15 +299,22 @@
     { value: "user_enable", label: "恢复用户" },
     { value: "user_password_reset", label: "重置用户口令" },
     { value: "user_password_change", label: "修改密码" },
+    { value: "user_password_reset_self", label: "自助重置口令" },
     { value: "user_email_change", label: "修改邮箱" },
     { value: "email_code_send", label: "发送邮箱验证码" },
     { value: "user_role_change", label: "变更用户角色" },
     { value: "user_kick", label: "踢线" },
+    { value: "user_quota_set", label: "调整存储配额" },
     { value: "mail_config_update", label: "邮件配置变更" },
     { value: "mail_test", label: "发送测试邮件" },
     { value: "conv_freeze", label: "冻结会话" },
     { value: "conv_unfreeze", label: "解冻会话" },
     { value: "conv_dissolve", label: "解散会话" },
+    { value: "conv_role_change", label: "变更群角色" },
+    { value: "conv_transfer", label: "转让群主" },
+    { value: "qr_login_approve", label: "批准扫码登录" },
+    { value: "qr_login_redeem", label: "核销扫码登录" },
+    { value: "qr_login_denied", label: "拒绝扫码登录" },
   ];
   const AUDIT_ACTION_LABEL: Record<string, string> = Object.fromEntries(
     AUDIT_ACTIONS.map((a): [string, string] => [a.value, a.label]),
@@ -287,6 +325,7 @@
 
 <div class="admin">
   <div class="seg admin__tabs" role="tablist">
+    <button class="seg__i" class:seg__i--on={tab === "overview"} type="button" role="tab" aria-selected={tab === "overview"} onclick={() => { tab = "overview"; confirmAct = null; }}>概览</button>
     <button class="seg__i" class:seg__i--on={tab === "users"} type="button" role="tab" aria-selected={tab === "users"} onclick={() => { tab = "users"; confirmAct = null; }}>用户</button>
     <button class="seg__i" class:seg__i--on={tab === "invites"} type="button" role="tab" aria-selected={tab === "invites"} onclick={() => { tab = "invites"; confirmAct = null; }}>邀请</button>
     <button class="seg__i" class:seg__i--on={tab === "convs"} type="button" role="tab" aria-selected={tab === "convs"} onclick={() => { tab = "convs"; confirmAct = null; }}>会话</button>
@@ -295,7 +334,73 @@
     <button class="seg__i" class:seg__i--on={tab === "mail"} type="button" role="tab" aria-selected={tab === "mail"} onclick={() => { tab = "mail"; confirmAct = null; }}>邮件</button>
   </div>
 
-  {#if tab === "users"}
+  {#if tab === "overview"}
+    {@const ov = app.adminOverview}
+    <div class="admin__bar">
+      <span class="frow__sub">
+        {#if ov}
+          运行 {Math.floor(ov.uptime_secs / 3600)}h {Math.floor((ov.uptime_secs % 3600) / 60)}m · Schema v{ov.schema_version}
+        {:else}
+          正在加载系统概览…
+        {/if}
+      </span>
+      <button class="btn btn--sm btn--quiet" type="button" onclick={() => void app.loadAdminOverview()}>刷新</button>
+    </div>
+    {#if ov}
+      <ul class="flist">
+        <li class="frow">
+          <div class="frow__meta">
+            <span class="frow__sub">当前在线（用户 / 节点 / 代理）</span>
+            <span class="frow__name num">{ov.online.users} / {ov.online.nodes} / {ov.online.agents}</span>
+          </div>
+        </li>
+        <li class="frow">
+          <div class="frow__meta">
+            <span class="frow__sub">账号与消息</span>
+            <span class="frow__name num">
+              用户 {ov.counts.users_total}（停用 {ov.counts.users_disabled}）· 会话 {ov.counts.convs_total} · 消息 {ov.counts.messages_total}
+            </span>
+          </div>
+        </li>
+        <li class="frow">
+          <div class="frow__meta">
+            <span class="frow__sub">云盘文件与存储</span>
+            <span class="frow__name num">
+              {ov.counts.files_ready} 个文件（常驻 {ov.counts.files_pinned}）· 占用 {fileSize(ov.counts.blob_bytes)}
+              {#if ov.disk?.free_bytes} · 剩余 {fileSize(ov.disk.free_bytes)}{/if}
+            </span>
+          </div>
+        </li>
+        <li class="frow">
+          <div class="frow__meta">
+            <span class="frow__sub">冷备快照</span>
+            <span class="frow__name">
+              {#if ov.backup?.snapshots}
+                共 {ov.backup.snapshots} 份 · 最新 {ov.backup.latest_snapshot_unix ? shortTime(ov.backup.latest_snapshot_unix * 1000) : "—"}
+              {:else}
+                暂无冷备
+              {/if}
+            </span>
+          </div>
+        </li>
+        <li class="frow">
+          <div class="frow__meta">
+            <span class="frow__sub">当日邮件与离线推送</span>
+            <span class="frow__name">
+              邮件 {ov.mail?.enabled ? `已发 ${ov.mail.sent_today ?? 0}${ov.mail.daily_limit ? ` / ${ov.mail.daily_limit}` : ""}` : "未启用"}
+              · 离线推送 {ov.push.enabled ? `已启用（${ov.push.active_subscriptions} 订阅）` : "未启用"}
+            </span>
+          </div>
+        </li>
+        <li class="frow">
+          <div class="frow__meta">
+            <span class="frow__sub">临时分享与近 24h 审计</span>
+            <span class="frow__name num">活跃临时分享 {ov.counts.temp_shares_active} · 近 24h 审计 {ov.counts.audit_last_24h}</span>
+          </div>
+        </li>
+      </ul>
+    {/if}
+  {:else if tab === "users"}
     <div class="admin__bar">
       <input
         class="input"
@@ -760,16 +865,41 @@
           <span class="frow__name">{d.conv_count}</span>
         </div>
       </li>
-      <li class="frow">
+      <li class="frow" style="flex-wrap:wrap;gap:8px">
         <div class="frow__meta">
           <span class="frow__sub">存储(已用 / 配额)</span>
           <span class="frow__name">
             {#if d.storage}
-              {fileSize(d.storage.used_bytes)} / {d.storage.quota_bytes > 0 ? fileSize(d.storage.quota_bytes) : "全局默认配额"}
+              {fileSize(d.storage.used_bytes)} /
+              {#if d.storage.quota_is_custom}
+                {fileSize(d.storage.effective_quota_bytes ?? d.storage.quota_bytes)}（独立配额）
+              {:else}
+                {d.storage.effective_quota_bytes ? fileSize(d.storage.effective_quota_bytes) : (d.storage.quota_bytes > 0 ? fileSize(d.storage.quota_bytes) : "全局默认")}（系统默认）
+              {/if}
             {:else}
               —
             {/if}
           </span>
+        </div>
+        <div class="frow__act" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <input
+            class="input"
+            style="width:100px"
+            type="number"
+            min="0"
+            step="1"
+            bind:value={quotaInputMB}
+            placeholder="MB"
+            aria-label="独立配额(MB)"
+          />
+          <button class="btn btn--sm" type="button" disabled={quotaBusy || quotaInputMB.trim() === ""} onclick={() => void saveUserQuota(d.id, false)}>
+            保存配额
+          </button>
+          {#if d.storage?.quota_is_custom}
+            <button class="btn btn--sm btn--quiet" type="button" disabled={quotaBusy} onclick={() => void saveUserQuota(d.id, true)}>
+              恢复系统默认
+            </button>
+          {/if}
         </div>
       </li>
     </ul>
@@ -796,12 +926,26 @@
 {/if}
 
 {#if app.inviteCode}
-  <Dialog title="邀请码(只显示这一次)" dismissOnBackdrop={false} onclose={() => app.clearInviteCode()}>
+  {@const inviteLink = (() => {
+    let origin = location.origin;
+    try {
+      const raw = localStorage.getItem("imtree.lastServer");
+      if (raw) {
+        const last = JSON.parse(raw) as { backend?: string };
+        if (last.backend && /^https?:\/\//i.test(last.backend)) origin = last.backend.replace(/\/+$/, "");
+      }
+    } catch { /* ignore */ }
+    return `${origin}/#invite=${encodeURIComponent(app.inviteCode!.code)}`;
+  })()}
+  <Dialog title="邀请码（只显示这一次）" dismissOnBackdrop={false} onclose={() => app.clearInviteCode()}>
     <div class="pair__code" style="letter-spacing:.08em">{app.inviteCode.code}</div>
-    <p class="dlg__foot">7 天有效,用一次作废。关掉就看不到了,现在复制给对方。</p>
+    <p class="dlg__foot">7 天有效，用一次作废。关闭后不再显示，现在复制邀请码或一键注册链接发给对方。</p>
     <div class="dlg__actions">
       <button class="btn btn--quiet" type="button" onclick={() => copy(app.inviteCode!.code, app.inviteCode!.id)}>
-        {copied === app.inviteCode.id ? "已复制" : "复制"}
+        {copied === app.inviteCode.id ? "已复制" : "复制邀请码"}
+      </button>
+      <button class="btn" type="button" onclick={() => copy(inviteLink, `${app.inviteCode!.id}:link`)}>
+        {copied === `${app.inviteCode.id}:link` ? "已复制链接" : "复制邀请链接"}
       </button>
       <button class="btn btn--text" type="button" onclick={() => app.clearInviteCode()}>关闭</button>
     </div>

@@ -11,6 +11,9 @@
   import PairCodeDialog from "./lib/PairCodeDialog.svelte";
   import GrantDialog from "./lib/GrantDialog.svelte";
   import TempShareDialog from "./lib/TempShareDialog.svelte";
+  import ShareDialog from "./lib/ShareDialog.svelte";
+  import QrScannerDialog from "./lib/QrScannerDialog.svelte";
+  import QrApproveDialog from "./lib/QrApproveDialog.svelte";
   import TabBar from "./lib/TabBar.svelte";
   import Login from "./lib/Login.svelte";
   import NewChat from "./lib/NewChat.svelte";
@@ -149,5 +152,11 @@
     <GrantDialog />
   {:else if app.dialog === "temp"}
     <TempShareDialog />
+  {:else if app.dialog === "share"}
+    <ShareDialog />
+  {:else if app.dialog === "qr-scan"}
+    <QrScannerDialog />
+  {:else if app.dialog === "qr-approve"}
+    <QrApproveDialog />
   {/if}
 {/if}

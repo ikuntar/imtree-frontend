@@ -34,6 +34,12 @@ export interface UiMessage {
     w?: number;
     h?: number;
   }>;
+  /** 引用回复(head.reply / reply_sender / reply_snippet)。 */
+  reply?: number;
+  replySender?: string;
+  replySnippet?: string;
+  /** @ 提醒的 user_id 列表(head.mentions)。 */
+  mentions?: string[];
 }
 
 export interface UiConv {
@@ -43,7 +49,9 @@ export interface UiConv {
   members: number;
   /** 成员裸 id(群管理用;demo 数据里也给,便于看到真实排版)。 */
   memberIds?: string[];
-  /** 我在该会话的角色(v1 只有 owner/member);决定"群管理"入口是否出现。 */
+  /** 成员角色映射(user_id → owner|admin|member)。 */
+  membersRoles?: Record<string, "owner" | "admin" | "member">;
+  /** 我在该会话的角色。 */
   myRole?: "owner" | "admin" | "member";
   /** 被管理员冻结(只读)。 */
   frozen?: boolean;
@@ -112,8 +120,8 @@ export function demoConvs(): UiConv[] {
   return [
     { id: "c-chen", name: "陈墨", kind: "p2p", members: 2, memberIds: ["u-me", "u-chen"], myRole: "member", readSeq: 8, messages: chenMo },
     // 这一条刻意留 2 条未读:列表上要能看到未读的样子
-    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, memberIds: ["u-me", "u-lin", "u-chen", "u-sys"], myRole: "owner", readSeq: 2, messages: nas },
-    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, memberIds: ["u-me", "u-sys"], myRole: "owner", frozen: true, readSeq: 4, messages: alert },
+    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, memberIds: ["u-me", "u-lin", "u-chen", "u-sys"], membersRoles: { "u-me": "owner", "u-lin": "admin", "u-chen": "member", "u-sys": "member" }, myRole: "owner", readSeq: 2, messages: nas },
+    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, memberIds: ["u-me", "u-sys"], membersRoles: { "u-me": "owner", "u-sys": "member" }, myRole: "owner", frozen: true, readSeq: 4, messages: alert },
   ];
 }
 
@@ -124,4 +132,37 @@ export function unreadOf(c: UiConv): number {
 
 export function lastOf(c: UiConv): UiMessage | undefined {
   return c.messages[c.messages.length - 1];
+}
+
+export interface DemoFileItem {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  state: "ready" | "linked";
+  pinned: boolean;
+  createdAt: number;
+}
+
+export function demoCloudFiles(): DemoFileItem[] {
+  return [
+    { id: "df-1", name: "imtree-release-notes.pdf", size: 2_411_520, mime: "application/pdf", state: "ready", pinned: true, createdAt: now - 3 * hour },
+    { id: "df-2", name: "home-network-topology.png", size: 842_110, mime: "image/png", state: "ready", pinned: true, createdAt: now - 14 * hour },
+    { id: "df-3", name: "caddy-config-backup.tar.gz", size: 18_350_080, mime: "application/gzip", state: "linked", pinned: false, createdAt: now - 28 * hour },
+  ];
+}
+
+export function demoServices() {
+  return [
+    { serviceId: "nas-home:webdav", name: "家庭 NAS 文件", nodeId: "nas-home", proto: "webdav", nodeOnline: true, source: "owner", directHint: "lan", lan: "192.168.1.20:5005" },
+    { serviceId: "nas-home:grafana", name: "家庭监控面板", nodeId: "nas-home", proto: "http", nodeOnline: true, source: "grant", directHint: "cloud" },
+    { serviceId: "workstation:ssh", name: "工作站 SSH", nodeId: "workstation", proto: "tcp", nodeOnline: false, source: "owner", directHint: "lan", lan: "192.168.1.88:22" },
+  ];
+}
+
+export function demoShares() {
+  return [
+    { id: "sh-demo-1", name: "文档共享", node: "nas-home", path: "/srv/imtree/docs", online: true, reason: "owner" },
+    { id: "sh-demo-2", name: "家庭相册", node: "nas-home", path: "/srv/photos", online: true, reason: "bind_conv", bindConv: "c-nas" },
+  ];
 }

@@ -11,6 +11,7 @@ import type {
   AdminMailConfig,
   AdminMailPut,
   AdminMailTestResult,
+  AdminOverview,
   AdminUserDetail,
   AdminUserRow,
   NodeRow,
@@ -26,7 +27,8 @@ export class AdminStore {
   }
 
   /** 管理台当前标签页。 */
-  adminTab = $state<"users" | "invites" | "convs" | "audit">("users");
+  adminTab = $state<"overview" | "users" | "invites" | "convs" | "audit">("overview");
+  adminOverview = $state<AdminOverview | null>(null);
   adminUsers = $state<AdminUserRow[]>([]);
   adminAdminCount = $state(0);
   adminQuery = $state("");
@@ -65,6 +67,39 @@ export class AdminStore {
       this.app.meEmail = "email" in me && typeof me.email === "string" ? me.email : (this.app.svc.self?.email ?? "");
     } catch {
       this.app.role = "member";
+    }
+  }
+
+  async loadAdminOverview(): Promise<void> {
+    if (!this.app.svc) return;
+    try {
+      this.adminOverview = await this.app.svc.adminOverview();
+    } catch (e) {
+      this.app.error = friendlyAdminError(e);
+    }
+  }
+
+  async setAdminUserQuota(id: string, quotaBytes: number | null): Promise<boolean> {
+    if (!this.app.svc) return false;
+    try {
+      const res = await this.app.svc.adminSetUserQuota(id, quotaBytes);
+      if (this.adminUserDetail && this.adminUserDetail.id === id) {
+        this.adminUserDetail = {
+          ...this.adminUserDetail,
+          storage: {
+            used_bytes: this.adminUserDetail.storage?.used_bytes ?? 0,
+            quota_bytes: res.quota_bytes,
+            quota_is_custom: res.quota_is_custom,
+            default_quota_bytes: res.default_quota_bytes,
+            effective_quota_bytes: res.effective_quota_bytes,
+          },
+        };
+      }
+      this.app.notice = quotaBytes === null ? "已恢复系统默认配额。" : "已更新用户独立配额。";
+      return true;
+    } catch (e) {
+      this.app.error = friendlyAdminError(e);
+      return false;
     }
   }
 

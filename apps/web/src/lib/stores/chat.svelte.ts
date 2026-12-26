@@ -37,6 +37,8 @@ export class ChatStore {
 
   convs = $state<UiConv[]>([]);
   activeId = $state<string | null>(null);
+  /** 会话首次打开时捕获的「以下为新消息」分隔线 seq。 */
+  unreadDividerSeq = $state<Record<string, number>>({});
   /** 新建对话时的用户搜索结果(裸 id + 名字)。 */
   searchResults = $state<Array<{ userId: string; name: string }>>([]);
   searching = $state(false);
@@ -77,6 +79,16 @@ export class ChatStore {
     }
     const conv = this.convs.find((c) => c.id === id);
     if (!conv) return;
+    if (unreadOf(conv) > 0) {
+      const firstUnread = conv.messages.find((m) => !m.mine && !m.tombstone && m.seq > conv.readSeq);
+      if (firstUnread && firstUnread.seq > 0) {
+        this.unreadDividerSeq = { ...this.unreadDividerSeq, [id]: firstUnread.seq };
+      }
+    } else if (this.unreadDividerSeq[id]) {
+      const next = { ...this.unreadDividerSeq };
+      delete next[id];
+      this.unreadDividerSeq = next;
+    }
     const last = [...conv.messages].reverse().find((m) => m.seq > 0);
     if (last && last.seq > conv.readSeq) conv.readSeq = last.seq;
     if (this.app.svc && last) void this.app.svc.markRead(id, last.seq).catch(() => {});
@@ -97,11 +109,20 @@ export class ChatStore {
     }
   }
 
-  async send(body: string): Promise<void> {
+  async send(body: string, head?: Record<string, unknown>): Promise<void> {
     const conv = this.active;
     const text = body.trim();
     if (!conv || !text) return;
+    if (this.unreadDividerSeq[conv.id]) {
+      const next = { ...this.unreadDividerSeq };
+      delete next[conv.id];
+      this.unreadDividerSeq = next;
+    }
     const ts = Date.now();
+    const headReply = typeof head?.reply === "number" ? head.reply : undefined;
+    const headReplySender = typeof head?.reply_sender === "string" ? head.reply_sender : undefined;
+    const headReplySnippet = typeof head?.reply_snippet === "string" ? head.reply_snippet : undefined;
+    const headMentions = Array.isArray(head?.mentions) ? head.mentions.map((x) => String(x)) : undefined;
 
     if (!this.app.svc) {
       const seq = (conv.messages[conv.messages.length - 1]?.seq ?? 0) + 1;
@@ -114,6 +135,10 @@ export class ChatStore {
         ts,
         state: this.app.connection === "online" ? "sent" : "queued",
         attempts: 0,
+        ...(headReply ? { reply: headReply } : {}),
+        ...(headReplySender ? { replySender: headReplySender } : {}),
+        ...(headReplySnippet ? { replySnippet: headReplySnippet } : {}),
+        ...(headMentions?.length ? { mentions: headMentions } : {}),
       };
       conv.messages.push(mine);
       conv.readSeq = Math.max(conv.readSeq, seq);
@@ -132,10 +157,14 @@ export class ChatStore {
       ts,
       state: "queued",
       attempts: 0,
+      ...(headReply ? { reply: headReply } : {}),
+      ...(headReplySender ? { replySender: headReplySender } : {}),
+      ...(headReplySnippet ? { replySnippet: headReplySnippet } : {}),
+      ...(headMentions?.length ? { mentions: headMentions } : {}),
     };
     conv.messages = sortMessages([...conv.messages, local]);
     try {
-      const out = await this.app.svc.sendText(conv.id, text, { clientMsgId });
+      const out = await this.app.svc.sendText(conv.id, text, { clientMsgId, head });
       // 若实时推送已写入同 seq，则移除本地占位；否则原地更新为服务端 seq/时间
       const dupExists = conv.messages.some((m) => m.id !== localId && m.seq === out.seq);
       if (dupExists) {
@@ -264,6 +293,64 @@ export class ChatStore {
     try {
       await this.app.svc.groupAdd(conv.id, members);
       conv.members += members.length;
+    } catch (e) {
+      this.app.error = friendlyGroupError(e);
+    }
+  }
+
+  searchLocalMessages(query: string): Array<{ convId: string; convName: string; sender: string; body: string; ts: number; seq: number }> {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    if (this.app.svc) {
+      return this.app.svc.searchLocalMessages(query, { limit: 40 }).map(({ conv_id, msg }) => {
+        const conv = this.convs.find((c) => c.id === conv_id);
+        return {
+          convId: conv_id,
+          convName: conv?.name ?? conv_id,
+          sender: this.displayName(msg.sender_id ?? ""),
+          body: msg.body || "[附件]",
+          ts: msg.msg_ts ?? 0,
+          seq: msg.seq,
+        };
+      });
+    }
+    const hits: Array<{ convId: string; convName: string; sender: string; body: string; ts: number; seq: number }> = [];
+    for (const c of this.convs) {
+      for (const m of c.messages) {
+        if (m.tombstone) continue;
+        if (m.body.toLowerCase().includes(q) || (m.attachments ?? []).some((a) => (a.name ?? "").toLowerCase().includes(q))) {
+          hits.push({
+            convId: c.id,
+            convName: c.name,
+            sender: this.displayName(m.senderId),
+            body: m.body || "[附件]",
+            ts: m.ts,
+            seq: m.seq,
+          });
+        }
+      }
+    }
+    hits.sort((a, b) => b.ts - a.ts);
+    return hits.slice(0, 40);
+  }
+
+  async setMemberRole(userId: string, role: "admin" | "member"): Promise<void> {
+    const conv = this.active;
+    if (!conv || !this.app.svc) return;
+    try {
+      await this.app.svc.setMemberRole(conv.id, userId, role);
+      this.app.notice = role === "admin" ? "已设为群管理员。" : "已取消管理员身份。";
+    } catch (e) {
+      this.app.error = friendlyGroupError(e);
+    }
+  }
+
+  async transferOwnership(toUserId: string): Promise<void> {
+    const conv = this.active;
+    if (!conv || !this.app.svc) return;
+    try {
+      await this.app.svc.transferOwnership(conv.id, toUserId);
+      this.app.notice = "已转让群主身份。";
     } catch (e) {
       this.app.error = friendlyGroupError(e);
     }

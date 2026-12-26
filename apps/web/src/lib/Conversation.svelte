@@ -33,9 +33,9 @@
 
   async function onPickFile(e: Event): Promise<void> {
     const el = e.currentTarget as HTMLInputElement;
-    const f = el.files?.[0];
+    const list = el.files ? Array.from(el.files) : [];
     el.value = "";
-    if (f) await app.attachFile(f);
+    if (list.length > 0) await app.attachFiles(list, buildHead());
   }
   // 手机上 "Shift+Enter" 没有意义,提示按输入设备切换
   let coarse = $state(false);
@@ -66,8 +66,128 @@
   }
   /** 撤回两步确认中的消息 seq(null=未进入确认)。 */
   let confirmRevokeSeq = $state<number | null>(null);
+  /** 移动端/操作弹层打开的消息 id。 */
+  let menuMsgId = $state<string | null>(null);
+  /** 当前引用的消息。 */
+  let replyTo = $state<null | { seq: number; sender: string; snippet: string }>(null);
+  /** 引用跳转高亮的消息 seq。 */
+  let flashSeq = $state<number | null>(null);
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
+  /** @ 提及弹窗状态与本条草稿中已选的 user_id 映射。 */
+  let mentionQuery = $state<string | null>(null);
+  let mentionIdx = $state(0);
+  let pickedMentions = $state<Array<{ id: string; name: string }>>([]);
+
+  function draftKey(id: string | null | undefined): string {
+    return id ? `imtree.draft:${id}` : "";
+  }
+  function saveDraft(id: string | null | undefined, text: string): void {
+    const k = draftKey(id);
+    if (!k) return;
+    if (text) localStorage.setItem(k, text);
+    else localStorage.removeItem(k);
+  }
+  function loadDraft(id: string | null | undefined): string {
+    const k = draftKey(id);
+    return k ? (localStorage.getItem(k) ?? "") : "";
+  }
+
+  function jumpToSeq(seq: number): void {
+    const target = scroller?.querySelector(`[data-seq="${seq}"]`) as HTMLElement | null;
+    if (!target) {
+      app.notice = "被引用的消息不在当前已加载视图中。";
+      return;
+    }
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    flashSeq = seq;
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashSeq = null;
+    }, 1500);
+  }
+
+  function startReply(m: UiMessage): void {
+    if (m.seq <= 0 || m.tombstone) return;
+    const sender = m.mine ? "我" : app.displayName(m.senderId);
+    const snippet = (m.body || (m.attachments?.length ? "[附件]" : "")).replace(/\s+/g, " ").slice(0, 120);
+    replyTo = { seq: m.seq, sender, snippet };
+    menuMsgId = null;
+    composerEl?.focus();
+  }
+
+  async function copyMsg(m: UiMessage): Promise<void> {
+    menuMsgId = null;
+    const text = m.body || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      app.notice = "已复制消息。";
+    } catch {
+      app.error = "浏览器不允许复制，请手动选中文本。";
+    }
+  }
 
   const conv = $derived(app.active);
+  const unreadLineSeq = $derived(conv ? (app.unreadDividerSeq[conv.id] ?? 0) : 0);
+  const mentionCandidates = $derived.by(() => {
+    if (mentionQuery === null || conv?.kind !== "grp") return [];
+    const q = mentionQuery.toLowerCase();
+    return (conv.memberIds ?? [])
+      .map((id) => ({ id: id.replace(/^user:/, ""), name: app.displayName(id) }))
+      .filter((u) => u.id !== app.meId && (!q || u.name.toLowerCase().includes(q) || u.id.toLowerCase().includes(q)))
+      .slice(0, 8);
+  });
+
+  function updateMentionState(): void {
+    if (conv?.kind !== "grp" || !composerEl) {
+      mentionQuery = null;
+      return;
+    }
+    const pos = composerEl.selectionStart ?? draft.length;
+    const before = draft.slice(0, pos);
+    const m = before.match(/(?:^|\s)@([^\s@]{0,24})$/);
+    if (m) {
+      mentionQuery = m[1];
+      mentionIdx = 0;
+    } else {
+      mentionQuery = null;
+    }
+  }
+
+  function insertMention(user: { id: string; name: string }): void {
+    if (!composerEl) return;
+    const pos = composerEl.selectionStart ?? draft.length;
+    const before = draft.slice(0, pos);
+    const after = draft.slice(pos);
+    const nextBefore = before.replace(/@([^\s@]{0,24})$/, `@${user.name} `);
+    draft = nextBefore + after;
+    saveDraft(conv?.id, draft);
+    if (!pickedMentions.some((x) => x.id === user.id)) {
+      pickedMentions = [...pickedMentions, user];
+    }
+    mentionQuery = null;
+    void tick().then(() => {
+      composerEl?.focus();
+      composerEl?.setSelectionRange(nextBefore.length, nextBefore.length);
+    });
+  }
+
+  function buildHead(): Record<string, unknown> | undefined {
+    const head: Record<string, unknown> = {};
+    if (replyTo) {
+      head.reply = replyTo.seq;
+      head.reply_sender = replyTo.sender;
+      head.reply_snippet = replyTo.snippet.slice(0, 120);
+    }
+    if (conv?.kind === "grp" && pickedMentions.length > 0) {
+      const validIds = new Set((conv.memberIds ?? []).map((x) => x.replace(/^user:/, "")));
+      const ids = pickedMentions
+        .filter((m) => validIds.has(m.id) && draft.includes(`@${m.name}`))
+        .map((m) => m.id);
+      if (ids.length > 0) head.mentions = [...new Set(ids)];
+    }
+    return Object.keys(head).length > 0 ? head : undefined;
+  }
   const rows = $derived(
     (conv?.messages ?? []).map((m, i, all) => {
       const prev = i > 0 ? all[i - 1] : undefined;
@@ -106,7 +226,13 @@
   $effect(() => {
     const id = app.activeId;
     if (id === lastActiveId) return;
+    saveDraft(lastActiveId, draft);
     lastActiveId = id;
+    draft = loadDraft(id);
+    replyTo = null;
+    mentionQuery = null;
+    pickedMentions = [];
+    menuMsgId = null;
     confirmRevokeSeq = null;
     filesOpen = false;
     resOpen = false;
@@ -126,13 +252,20 @@
   function submit(): void {
     const body = draft;
     if (!body.trim()) return;
+    const head = buildHead();
     draft = "";
+    saveDraft(conv?.id, "");
+    replyTo = null;
+    mentionQuery = null;
+    pickedMentions = [];
     if (composerEl) composerEl.style.height = "auto";
-    void app.send(body);
+    void app.send(body, head);
   }
 
   function autoResize(): void {
     const el = composerEl;
+    if (conv) saveDraft(conv.id, draft);
+    updateMentionState();
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
@@ -172,7 +305,7 @@
     dragDepth = 0;
     dropping = false;
     if (!conv || conv.frozen || !files?.length) return;
-    for (const f of Array.from(files)) await app.attachFile(f);
+    await app.attachFiles(Array.from(files), buildHead());
   }
 
   function onScroll(e: Event): void {
@@ -181,6 +314,28 @@
   }
 
   function onkeydown(e: KeyboardEvent): void {
+    if (mentionQuery !== null && mentionCandidates.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        mentionIdx = (mentionIdx + 1) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        mentionIdx = (mentionIdx - 1 + mentionCandidates.length) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        insertMention(mentionCandidates[mentionIdx]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        mentionQuery = null;
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (performance.now() < ignoreEnterUntil) return;
@@ -314,15 +469,28 @@
   {:else}
     {#each rows as row (row.m.id)}
       {#if row.dayStart}<div class="dayline">{row.dayStart}</div>{/if}
+      {#if unreadLineSeq > 0 && row.m.seq === unreadLineSeq}
+        <div class="unread-line">以下为新消息</div>
+      {/if}
       <div
         class="msg"
+        data-seq={row.m.seq > 0 ? row.m.seq : undefined}
         class:msg--me={row.m.mine}
         class:msg--tombstone={row.m.tombstone}
         class:msg--failed={row.m.state === "failed"}
         class:msg--grouped={row.grouped}
+        class:msg--flash={flashSeq !== null && row.m.seq === flashSeq}
+        class:msg--mention-me={Boolean(app.meId && row.m.mentions?.includes(app.meId))}
       >
         {#if !row.m.mine && conv.kind === "grp" && !row.grouped}
           <span class="msg__who">{app.displayName(row.m.senderId)}</span>
+        {/if}
+
+        {#if row.m.reply && !row.m.tombstone}
+          <button class="msg__quote" type="button" onclick={() => jumpToSeq(row.m.reply!)}>
+            <span class="msg__quote-sender">{row.m.replySender || "引用消息"}</span>
+            <span class="msg__quote-text">{row.m.replySnippet || `#${row.m.reply}`}</span>
+          </button>
         {/if}
 
         {#if row.m.attachments?.length}
@@ -336,7 +504,7 @@
           <time datetime={new Date(row.m.ts).toISOString()}>{clockTime(row.m.ts)}</time>
           {#if row.m.mine}
             {#if row.m.state === "queued"}
-              <span>待发{row.m.attempts ? ` ${row.m.attempts}/4` : ""}</span>
+              <span>{row.m.attempts ? `等待重发（已重试 ${row.m.attempts} 次）` : "发送中 / 离线待发"}</span>
             {:else if row.m.state === "failed"}
               <span>发送失败</span>
               <button class="msg__retry" type="button" onclick={() => app.retryFailed(row.m)}>重试</button>
@@ -349,13 +517,42 @@
               </span>
             {/if}
           {/if}
-          {#if canRevoke(row.m)}
-            {#if confirmRevokeSeq === row.m.seq}
-              <button class="msg__act" class:msg__act--active={confirmRevokeSeq === row.m.seq} type="button" onclick={() => void confirmRevoke(row.m)}>确认撤回</button>
-              <button class="msg__act" class:msg__act--active={confirmRevokeSeq === row.m.seq} type="button" onclick={() => (confirmRevokeSeq = null)}>取消</button>
-            {:else}
-              <button class="msg__act" type="button" onclick={() => (confirmRevokeSeq = row.m.seq)}>撤回</button>
-            {/if}
+          {#if !row.m.tombstone}
+            <span class="msg__actions-wrap">
+              {#if row.m.body}
+                <button class="msg__act msg__act--hover" type="button" onclick={() => void copyMsg(row.m)}>复制</button>
+              {/if}
+              {#if row.m.seq > 0}
+                <button class="msg__act msg__act--hover" type="button" onclick={() => startReply(row.m)}>引用</button>
+              {/if}
+              {#if canRevoke(row.m)}
+                {#if confirmRevokeSeq === row.m.seq}
+                  <button class="msg__act msg__act--active" type="button" onclick={() => void confirmRevoke(row.m)}>确认撤回</button>
+                  <button class="msg__act msg__act--active" type="button" onclick={() => (confirmRevokeSeq = null)}>取消</button>
+                {:else}
+                  <button class="msg__act msg__act--hover" type="button" onclick={() => (confirmRevokeSeq = row.m.seq)}>撤回</button>
+                {/if}
+              {/if}
+              <button
+                class="msg__more"
+                type="button"
+                aria-label="更多操作"
+                onclick={() => (menuMsgId = menuMsgId === row.m.id ? null : row.m.id)}
+              >…</button>
+              {#if menuMsgId === row.m.id}
+                <div class="msg__popover" role="menu">
+                  {#if row.m.body}
+                    <button type="button" role="menuitem" onclick={() => void copyMsg(row.m)}>复制</button>
+                  {/if}
+                  {#if row.m.seq > 0}
+                    <button type="button" role="menuitem" onclick={() => startReply(row.m)}>引用</button>
+                  {/if}
+                  {#if canRevoke(row.m)}
+                    <button type="button" role="menuitem" class="danger" onclick={() => { menuMsgId = null; confirmRevokeSeq = row.m.seq; }}>撤回</button>
+                  {/if}
+                </div>
+              {/if}
+            </span>
           {/if}
         </div>
       </div>
@@ -385,6 +582,7 @@
         {app.uploading.phase === "hash" ? "准备(算指纹)" : app.uploading.phase === "chunk" ? "上传分片" : "校验"}
         {Math.min(100, Math.round((app.uploading.done / Math.max(1, app.uploading.total)) * 100))}%
       </span>
+      <button class="link link--danger" type="button" onclick={() => app.cancelUpload()}>取消</button>
     </div>
     <div class="progress__bar">
       <i style={`width:${Math.min(100, Math.round((app.uploading.done / Math.max(1, app.uploading.total)) * 100))}%`}></i>
@@ -404,18 +602,36 @@
   </div>
 {/if}
 
+{#if replyTo}
+  <div class="composer-reply">
+    <span class="composer-reply__text">回复 {replyTo.sender}：{replyTo.snippet}</span>
+    <button class="search__clear" type="button" aria-label="取消引用" onclick={() => (replyTo = null)}>×</button>
+  </div>
+{/if}
+
 <form
   class="composer"
+  style="position:relative"
   onsubmit={(e) => { e.preventDefault(); submit(); }}
   ondragenter={onDragEnter}
   ondragover={onDragOver}
   ondragleave={onDragLeave}
   ondrop={(e) => void onDrop(e)}
 >
+  {#if mentionQuery !== null && mentionCandidates.length > 0}
+    <div class="mention-pop" role="listbox" aria-label="提及成员">
+      {#each mentionCandidates as u, i (u.id)}
+        <button type="button" role="option" aria-selected={i === mentionIdx} onclick={() => insertMention(u)}>
+          <span>@{u.name}</span>
+          <span class="frow__sub mono">{u.id}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
   <button
     class="btn btn--quiet btn--sm composer__att"
     type="button"
-    title="发送文件"
+    title="发送文件（最多 8 个）"
     aria-label="发送文件"
     disabled={!conv || conv.frozen}
     onclick={() => pickFile()}
@@ -430,7 +646,7 @@
       />
     </svg>
   </button>
-  <input bind:this={fileInput} type="file" hidden onchange={onPickFile} aria-label="选择要发送的文件" />
+  <input bind:this={fileInput} type="file" multiple hidden onchange={onPickFile} aria-label="选择要发送的文件" />
   <textarea
     bind:this={composerEl}
     bind:value={draft}

@@ -45,6 +45,23 @@
     const q = query.trim().toLowerCase();
     return q ? app.convs.filter((c) => hit(c, q)) : app.convs;
   });
+
+  const msgHits = $derived.by(() => {
+    const q = query.trim();
+    return q.length >= 1 ? app.searchLocalMessages(q) : [];
+  });
+
+  function hasDraft(convId: string): boolean {
+    if (typeof localStorage === "undefined" || app.activeId === convId) return false;
+    return Boolean(localStorage.getItem(`imtree.draft:${convId}`));
+  }
+
+  function hasMentionUnread(conv: UiConv): boolean {
+    if (!app.meId) return false;
+    return conv.messages.some(
+      (m) => !m.mine && !m.tombstone && m.seq > conv.readSeq && m.mentions?.includes(app.meId),
+    );
+  }
 </script>
 
 <div class="list-pane">
@@ -60,6 +77,7 @@
     <span class="status__dot"></span>
     {connectionLabel}
   </span>
+  <button class="list-pane__new" type="button" onclick={() => (app.dialog = "qr-scan")} title="扫一扫" aria-label="扫一扫" style="margin-right:4px">扫一扫</button>
   <button class="list-pane__new" type="button" onclick={() => (app.dialog = "new")}>新建</button>
 </div>
 
@@ -91,9 +109,11 @@
       </span>
       <span class="conv__time num">{last ? shortTime(last.ts) : ""}</span>
       <span class="conv__preview">
+        {#if hasDraft(conv.id)}<span class="conv__draft">[草稿]</span>{/if}
         {#if last}{last.mine ? "我:" : ""}{previewOf(last)}{/if}
       </span>
       <span class="conv__aside">
+        {#if hasMentionUnread(conv)}<span class="conv__mention">有人 @ 你</span>{/if}
         {#if unread > 0}
           <span class="conv__unread num">{unread}</span>
         {:else if last?.state === "queued"}
@@ -115,5 +135,20 @@
       </div>
     {/if}
   {/each}
+
+  {#if query.trim()}
+    <div class="search-results">
+      <div class="search-results__scope">搜索范围：本机已同步历史（{msgHits.length} 条）</div>
+      {#each msgHits as h (`${h.convId}-${h.seq}-${h.ts}`)}
+        <button class="search-results__item" type="button" onclick={() => { query = ""; app.select(h.convId); }}>
+          <span class="search-results__top">
+            <strong>{h.convName}</strong>
+            <span class="num">{h.ts ? shortTime(h.ts) : ""}</span>
+          </span>
+          <span class="search-results__body">{h.sender}: {h.body}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>
 </div>

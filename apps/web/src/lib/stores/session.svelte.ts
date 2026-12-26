@@ -6,7 +6,7 @@
  * 登出清理顺序与拆分前逐字一致(先断图 → 登出门面 → 关库删库 → 清内存)。
  */
 import { ChatService, IdbKv, ImtreeClient, ImtreeHttp, MemoryCredentials, WebSocketTransport } from "@imtree/core/browser";
-import type { AuthOk, ServiceEvent } from "@imtree/core/browser";
+import type { AuthOk, ServiceEvent, StorageInfo } from "@imtree/core/browser";
 import { demoConvs } from "../demo.ts";
 import { blobUrls } from "../blobs.ts";
 import type { AppState, Connection, Screen } from "../state.svelte.ts";
@@ -38,6 +38,7 @@ export class SessionStore {
   private offlineTicker: ReturnType<typeof setInterval> | null = null;
   meName = $state("我");
   meEmail = $state("");
+  storage = $state<StorageInfo | null>(null);
   error = $state<string | null>(null);
   /** 真实模式下的服务门面。 */
   svc: ChatService | null = null;
@@ -52,8 +53,12 @@ export class SessionStore {
   private logicalServer = "";
   /** 开发期事件流水(见文件末尾的 DEV 块);生产构建里是空函数。 */
   devLog: (brief: string) => void = () => {};
-  /** 当前打开的对话框:新建对话 / 群管理。 */
-  dialog = $state<null | "new" | "group" | "pair" | "grant" | "temp">(null);
+  /** 当前打开的对话框。 */
+  dialog = $state<null | "new" | "group" | "pair" | "grant" | "temp" | "share" | "qr-scan" | "qr-approve">(null);
+  /** 待审批的扫码登录 request_id。 */
+  qrApproveId = $state<string>("");
+  private listenersInstalled = false;
+  private notifyLastAt = new Map<string, number>();
   /** 一次性提示(解散撤销了几条授权之类),5 秒后自动消失。 */
   private _notice = $state("");
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -153,6 +158,7 @@ export class SessionStore {
     // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
     const inShell = Boolean(shellApp());
     this.shellMode = inShell;
+    this.installDeepLinkListeners();
     if (wantDemo) {
       this.enterDemo();
       return;
@@ -499,6 +505,7 @@ export class SessionStore {
     await svc.start();
     this.meName = svc.self?.name ?? this.meName;
     this.meEmail = svc.self?.email ?? "";
+    this.storage = svc.self?.storage ?? null;
     this.demo = false;
     this.authed = true;
     this.connection = "online";
@@ -576,8 +583,116 @@ export class SessionStore {
     // 缩略图/下载都要 Bearer:统一交给 blob URL 缓存(带 LRU,切会话不炸内存)
     blobUrls.use((fileId, size) => svc.thumbnail(fileId, size));
     svc.subscribe((ev) => this.onServiceEvent(ev));
+    // 离线冷启动：若本地已有凭证且能恢复 self_profile/user_names，先进入主界面展示本地缓存与待发队列；
+    // 只有服务端明确拒绝凭证(auth_failed)时才退回登录页。
+    const hasCreds = Boolean(await kv.get("kv", "credentials").catch(() => undefined));
+    if (hasCreds && (await svc.restoreOfflineCache())) {
+      this.meName = svc.self?.name ?? "我";
+      this.meEmail = svc.self?.email ?? "";
+      this.storage = svc.self?.storage ?? null;
+      this.role = svc.self?.role ?? "member";
+      this.authed = true;
+      this.connection = "offline";
+      this.markOffline(true);
+    }
     // 有 refresh 就直接续上;没有(或已吊销)会转 auth_failed,界面据此切登录页
     void svc.start().catch(() => {});
+  }
+
+  private installDeepLinkListeners(): void {
+    if (this.listenersInstalled || typeof window === "undefined") return;
+    this.listenersInstalled = true;
+    const w = window as unknown as {
+      runtime?: { EventsOn?: (event: string, cb: (...args: unknown[]) => void) => () => void };
+    };
+    if (typeof w.runtime?.EventsOn === "function") {
+      w.runtime.EventsOn("app:open-conv", (cid) => {
+        if (typeof cid === "string" && cid) this.openConvById(cid);
+      });
+    }
+    window.addEventListener("imtree:open-conv", (ev) => {
+      const cid = (ev as CustomEvent<string>).detail;
+      if (typeof cid === "string" && cid) this.openConvById(cid);
+    });
+    window.addEventListener("imtree:qr-link", (ev) => {
+      const raw = (ev as CustomEvent<string>).detail;
+      if (typeof raw === "string" && raw) this.handleQrLink(raw);
+    });
+    if (typeof navigator !== "undefined" && navigator.serviceWorker) {
+      navigator.serviceWorker.addEventListener("message", (ev) => {
+        const data = ev.data as { type?: string; convId?: string } | null;
+        if (data?.type === "open-conv" && data.convId) this.openConvById(data.convId);
+      });
+    }
+    const handleHash = () => {
+      const h = location.hash || "";
+      const convMatch = h.match(/^#conv=([^&]+)/);
+      if (convMatch) {
+        this.openConvById(decodeURIComponent(convMatch[1]));
+        history.replaceState(null, "", location.pathname + location.search);
+        return;
+      }
+      const qrMatch = h.match(/#\/?qr#([a-zA-Z0-9_-]+)/) || h.match(/^#qr=([a-zA-Z0-9_-]+)/);
+      if (qrMatch && this.authed) {
+        this.qrApproveId = qrMatch[1];
+        this.dialog = "qr-approve";
+        history.replaceState(null, "", location.pathname + location.search);
+      }
+    };
+    handleHash();
+    window.addEventListener("hashchange", handleHash);
+  }
+
+  openConvById(convId: string): void {
+    const id = convId.trim();
+    if (!id) return;
+    this.screen = "chats";
+    this.app.select(id);
+  }
+
+  handleQrLink(raw: string): void {
+    const s = raw.trim();
+    const qrMatch = s.match(/\/qr#([a-zA-Z0-9_-]+)/) || s.match(/^imtree:\/\/qr#([a-zA-Z0-9_-]+)/i);
+    if (qrMatch) {
+      this.qrApproveId = qrMatch[1];
+      this.dialog = "qr-approve";
+      return;
+    }
+    const shareMatch = s.match(/\/s#([a-zA-Z0-9_.-]+)/);
+    if (shareMatch) {
+      window.open(s, "_blank", "noopener,noreferrer");
+      return;
+    }
+    this.error = "未识别的二维码内容（支持扫码登录 /qr# 与临时分享 /s# 链接）。";
+  }
+
+  private maybeNotifyIncoming(convId: string, convName: string, senderName: string, body: string): void {
+    if (typeof document === "undefined") return;
+    const isBg = document.hidden || this.screen !== "chats" || this.app.activeId !== convId;
+    if (!isBg) return;
+    const now = Date.now();
+    const last = this.notifyLastAt.get(convId) ?? 0;
+    if (now - last < 1500) return;
+    this.notifyLastAt.set(convId, now);
+    const title = convName || senderName || "imtree 新消息";
+    const snippet = body ? `${senderName ? `${senderName}: ` : ""}${body.slice(0, 80)}` : "收到一条新消息";
+    const shell = shellApp();
+    if (typeof shell?.Notify === "function") {
+      void shell.Notify(title, snippet, convId).catch(() => {});
+      return;
+    }
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try {
+        const n = new Notification(title, { body: snippet, tag: `imtree-${convId}` });
+        n.onclick = () => {
+          window.focus();
+          this.openConvById(convId);
+          n.close();
+        };
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   /** 记录 offline 起点;恢复时清掉。抖动期内界面按"重连中"显示。 */
@@ -633,6 +748,7 @@ export class SessionStore {
         const name = this.svc.self?.name;
         if (name) this.meName = name;
         this.meEmail = this.svc.self?.email ?? "";
+        if (this.svc.self?.storage) this.storage = this.svc.self.storage;
         void this.app.admin.loadRole();
         void this.tryAutoStartEngine({ allowPair: false });
         void this.tryAutoStartLocalNode();
@@ -661,7 +777,12 @@ export class SessionStore {
         (x) => (m.seq > 0 && x.seq === m.seq) || (Boolean(cid) && x.clientMsgId === cid),
       );
       if (i >= 0) conv.messages[i] = m;
-      else conv.messages.push(m);
+      else {
+        conv.messages.push(m);
+        if (!m.mine && !m.tombstone && m.seq > conv.readSeq) {
+          this.maybeNotifyIncoming(ev.convId, conv.name, this.app.displayName(m.senderId), m.body || (m.attachments?.length ? "[附件]" : ""));
+        }
+      }
       sortUiMessages(conv.messages);
       return;
     }
@@ -689,6 +810,67 @@ export class SessionStore {
     }
   }
 
+  /**
+   * 扫码临时登录核销完成后的正式建链:
+   * 必须先把 redeemed 的 device_id 写入 localStorage("imtree.device")，
+   * 确保后续 ChatService/WebSocket 使用完全一致的设备 ID。
+   */
+  async completeQrLogin(
+    server: string,
+    res: { user_id: string; device_id: string; access_token: string; refresh_token: string; expires_at: string },
+    logicalServer?: string,
+  ): Promise<void> {
+    this.error = null;
+    this.connection = "connecting";
+    try {
+      localStorage.setItem("imtree.device", res.device_id);
+      const targetLogical = logicalServer || server;
+      const uid = res.user_id.replace(/^user:/, "");
+      const dbName = this.namespaceDb(targetLogical, uid);
+      const kv = await IdbKv.open(dbName);
+      try {
+        await kv.put("kv", "credentials", {
+          deviceId: res.device_id,
+          accessToken: res.access_token,
+          refreshToken: res.refresh_token,
+          expiresAt: res.expires_at,
+        });
+      } finally {
+        kv.close();
+      }
+      if (this.svc) {
+        try {
+          await this.svc.dispose();
+        } catch {
+          /* ignore */
+        }
+        this.svc = null;
+      }
+      this.activeKv?.close();
+      this.activeKv = null;
+      this.activeDbName = "";
+      this.activeEndpoint = "";
+      blobUrls.clear();
+      await this.ensureService(server, targetLogical, uid);
+      const svc = this.svc;
+      if (!svc) throw new Error("服务启动失败");
+      await svc.start();
+      this.meName = svc.self?.name ?? this.meName;
+      this.meEmail = svc.self?.email ?? "";
+      this.storage = svc.self?.storage ?? null;
+      this.demo = false;
+      this.authed = true;
+      this.connection = "online";
+      await this.app.admin.loadRole();
+      void this.tryAutoStartEngine({ allowPair: true });
+      void this.tryAutoStartLocalNode();
+    } catch (e) {
+      this.connection = "relogin";
+      if (!this.error) this.error = e instanceof Error ? e.message : String(e);
+      throw e;
+    }
+  }
+
   /** 免登录能力探测/发码(登录页用,不带任何 token)。 */
   fetchAuthCapabilities(server: string): Promise<{ email_code_enabled: boolean; email_login_enabled?: boolean }> {
     const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
@@ -703,6 +885,26 @@ export class SessionStore {
   sendRegisterEmailCode(server: string, email: string, inviteCode: string): Promise<{ status: string; cooldown_secs: number }> {
     const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
     return http.sendRegisterEmailCode(email, inviteCode);
+  }
+
+  sendResetPasswordEmailCode(server: string, email: string): Promise<{ status: string; cooldown_secs: number }> {
+    const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
+    return http.sendResetPasswordEmailCode(email);
+  }
+
+  resetPasswordByEmailCode(server: string, email: string, code: string, newPassword: string): Promise<{ status: string }> {
+    const http = new ImtreeHttp({ baseUrl: endpoints(server).http, accessToken: () => undefined });
+    return http.resetPasswordByEmailCode(email, code, newPassword);
+  }
+
+  async refreshStorage(): Promise<void> {
+    if (!this.svc) return;
+    try {
+      const me = await this.svc.myProfile();
+      if (me.storage) this.storage = me.storage;
+    } catch {
+      /* ignore */
+    }
   }
 
   // ---------------------------------------------------------------- 账号 / 登出
@@ -723,6 +925,25 @@ export class SessionStore {
       }
     }
     if (this.svc) {
+      try {
+        if (typeof navigator !== "undefined" && navigator.serviceWorker) {
+          const reg = await Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise<null>((r) => setTimeout(() => r(null), 500)),
+          ]);
+          const sub = reg ? await reg.pushManager?.getSubscription?.() : null;
+          if (sub) {
+            const ep = sub.endpoint;
+            await sub.unsubscribe().catch(() => {});
+            const listed = await this.svc.listPushSubscriptions().catch(() => ({ subscriptions: [] }));
+            for (const row of listed.subscriptions ?? []) {
+              if (row.endpoint === ep) await this.svc.deletePushSubscription(row.id).catch(() => {});
+            }
+          }
+        }
+      } catch {
+        /* 推送退订尽力而为，不阻断登出 */
+      }
       await this.svc.logout();
       this.svc = null;
     }
@@ -747,6 +968,7 @@ export class SessionStore {
     this.app.convRes = { convId: "", services: [], shares: [], loading: false };
     this.meName = "我";
     this.meEmail = "";
+    this.storage = null;
     this.error = null;
     if (this.noticeTimer !== null) {
       clearTimeout(this.noticeTimer);

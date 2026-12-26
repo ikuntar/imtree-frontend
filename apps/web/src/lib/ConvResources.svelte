@@ -7,10 +7,12 @@
    *
    * 网页只做控制面:真正的转发/挂载在桌面壳或手机端(引擎),这里如实说明,不假装能连。
    */
-  import { app } from "./state.svelte.ts";
+  import { app, shellApp } from "./state.svelte.ts";
 
   let { open, onclose }: { open: boolean; onclose: () => void } = $props();
 
+  const shell = $derived(shellApp());
+  const canConnect = $derived(typeof shell?.EngineStatus === "function" && typeof (shell as { MapService?: unknown })?.MapService === "function");
   const res = $derived(app.convRes);
   const total = $derived(res.services.length + res.shares.length);
   let confirmUnbind = $state<string | null>(null);
@@ -37,6 +39,17 @@
   function goServices(): void {
     app.screen = "services";
     onclose();
+  }
+
+  function browseShare(): void {
+    app.filesTab = "shared";
+    app.screen = "files";
+    onclose();
+  }
+
+  function isHttpLike(proto: string): boolean {
+    const p = proto.toLowerCase();
+    return p === "http" || p === "ws" || p === "webdav";
   }
 </script>
 
@@ -76,7 +89,25 @@
                   {#if s.hint === "lan"}· 局域网{/if}
                 </span>
               </div>
-              <button class="link" type="button" onclick={goServices}>服务页</button>
+              <div style="display:flex;gap:4px;align-items:center">
+                {#if canConnect}
+                  {#if app.activeMappings[s.id]}
+                    {#if isHttpLike(s.proto)}
+                      <button class="link" type="button" onclick={() => void app.openOrConnectService({ serviceId: s.id, proto: s.proto, name: s.name })}>打开</button>
+                    {/if}
+                    <button class="link" type="button" onclick={() => void app.stopServiceMapping(s.id)}>停止</button>
+                  {:else}
+                    <button
+                      class="link"
+                      type="button"
+                      disabled={app.engineBusyId === s.id}
+                      onclick={() => void app.openOrConnectService({ serviceId: s.id, proto: s.proto, name: s.name })}
+                    >{isHttpLike(s.proto) ? "打开" : "连接"}</button>
+                  {/if}
+                {:else}
+                  <button class="link" type="button" onclick={goServices}>服务页</button>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -105,18 +136,21 @@
                   {#if !d.online}· 节点离线{/if}
                 </span>
               </div>
-              {#if canManage(d.id)}
-                {#if d.reason === "bind_conv"}
-                  {#if confirmUnbind === d.id}
-                    <button class="link link--danger" type="button" onclick={() => { confirmUnbind = null; void app.unbindShare(d.id); }}>确认解绑</button>
-                    <button class="link" type="button" onclick={() => (confirmUnbind = null)}>取消</button>
+              <div style="display:flex;gap:4px;align-items:center">
+                <button class="link" type="button" onclick={browseShare}>浏览</button>
+                {#if canManage(d.id)}
+                  {#if d.reason === "bind_conv"}
+                    {#if confirmUnbind === d.id}
+                      <button class="link link--danger" type="button" onclick={() => { confirmUnbind = null; void app.unbindShare(d.id); }}>确认解绑</button>
+                      <button class="link" type="button" onclick={() => (confirmUnbind = null)}>取消</button>
+                    {:else}
+                      <button class="link" type="button" onclick={() => (confirmUnbind = d.id)}>解绑</button>
+                    {/if}
                   {:else}
-                    <button class="link" type="button" onclick={() => (confirmUnbind = d.id)}>解绑</button>
+                    <button class="link" type="button" onclick={() => app.bindShareToConv(d.id, app.activeId!)}>挂到会话</button>
                   {/if}
-                {:else}
-                  <button class="link" type="button" onclick={() => app.bindShareToConv(d.id, app.activeId!)}>挂到会话</button>
                 {/if}
-              {/if}
+              </div>
             </li>
           {/each}
         </ul>
