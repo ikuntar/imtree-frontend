@@ -133,7 +133,7 @@ export class ChatService {
     });
     this.http = new ImtreeHttp({
       baseUrl: opts.httpBaseUrl,
-      accessToken: () => this.client.auth?.access_token,
+      accessToken: () => this.client.accessToken,
       onUnauthorized: () => this.renewByHttp(),
       fetchImpl: opts.fetchImpl,
     });
@@ -146,6 +146,9 @@ export class ChatService {
     const svc = new ChatService(opts, store);
     svc.outboxPersistence.attach(svc.client.outbox);
     await svc.outboxPersistence.restore(svc.client.outbox);
+    // 离线冷启动首屏会立刻发缩略图等 HTTP 请求：先把盘上 access 预载进内存，
+    // 否则请求无 Bearer → 401 → renewByHttp 与 WS AUTH 同时抢同一枚一次性 refresh。
+    await svc.client.preloadCredentials();
     return svc;
   }
 
@@ -1143,26 +1146,31 @@ export class ChatService {
   async renew(reason: string): Promise<void> {
     if (this.renewing) return this.renewing;
     this.renewing = (async () => {
-      const stored = await this.creds.load();
-      const token = stored?.refreshToken ?? this.client.auth?.refresh_token;
-      if (!token) throw new NoCredentialsError();
-      // 同一个 refresh 值绝不提交第二次(结果未知也不重放,否则触发全端吊销)
-      if (!(await this.client.claimRefresh(token))) throw new RefreshReplayedError();
+      const release = await this.client.beginHttpRefresh();
+      try {
+        const stored = await this.creds.load();
+        const token = stored?.refreshToken ?? this.client.auth?.refresh_token;
+        if (!token) throw new NoCredentialsError();
+        // 同一个 refresh 值绝不提交第二次(结果未知也不重放,否则触发全端吊销)
+        if (!(await this.client.claimRefresh(token))) throw new RefreshReplayedError();
 
-      const fresh = await this.http.refreshAccess(token, this.opts.deviceId);
-      // 先落盘、后使用:落盘失败就当本轮续期失败,绝不带着未持久化的值继续
-      await this.creds.save({
-        deviceId: this.opts.deviceId,
-        accessToken: fresh.access_token,
-        refreshToken: fresh.refresh_token,
-        expiresAt: fresh.expires_at,
-      });
-      this.client.applyAccessToken(fresh.access_token, fresh.expires_at, fresh.refresh_token);
+        const fresh = await this.http.refreshAccess(token, this.opts.deviceId);
+        // 先落盘、后使用:落盘失败就当本轮续期失败,绝不带着未持久化的值继续
+        await this.creds.save({
+          deviceId: this.opts.deviceId,
+          accessToken: fresh.access_token,
+          refreshToken: fresh.refresh_token,
+          expiresAt: fresh.expires_at,
+        });
+        this.client.applyAccessToken(fresh.access_token, fresh.expires_at, fresh.refresh_token);
 
-      const auth = this.client.auth;
-      if (auth) this.scheduleRenewal({ ...auth, access_token: fresh.access_token, expires_at: fresh.expires_at });
-      this.emit({ kind: "renewed", expiresAt: fresh.expires_at });
-      void reason;
+        const auth = this.client.auth;
+        if (auth) this.scheduleRenewal({ ...auth, access_token: fresh.access_token, expires_at: fresh.expires_at });
+        this.emit({ kind: "renewed", expiresAt: fresh.expires_at });
+        void reason;
+      } finally {
+        release();
+      }
     })().finally(() => {
       this.renewing = null;
     });

@@ -113,7 +113,7 @@ async function openConvWith(page, peerName) {
     }
     return;
   }
-  await page.locator(".list-pane__new").click();
+  await page.locator(".list-pane__new", { hasText: "新建" }).click();
   const input = page.locator("dialog input").first();
   await input.fill(peerName);
   await page.locator("dialog .person").first().waitFor({ timeout: 10000 });
@@ -183,7 +183,7 @@ try {
   // ---- M4 服务控制面:发口令出码 + 我的页(设备/授权) ----
   await alice.locator('.rail__item[aria-label="服务"]').click();
   await alice.locator(".svcs").waitFor({ timeout: 15000 });
-  await alice.locator(".svcs__tabs button", { hasText: "本机引擎" }).click();
+  await alice.locator(".svcs__tabs button", { hasText: "本机设备" }).click();
   await alice.locator("button", { hasText: "发配对口令" }).first().click();
   await alice.locator("dialog[open] button", { hasText: "签发口令" }).click();
   let codeOk = true;
@@ -301,14 +301,16 @@ try {
   });
   const shellPage = await login(ctxD, "alice", "alicepw");
   await shellPage.locator('.rail__item[aria-label="服务"]').click();
-  await shellPage.locator(".svcs__tabs button", { hasText: "本机引擎" }).click();
-  await shellPage.locator(".svcs .acct__block").waitFor({ timeout: 15000 });
+  await shellPage.locator(".svcs__tabs button", { hasText: "本机设备" }).click();
+  await shellPage.locator(".svcs .acct__block", { hasText: "本地转发引擎" }).waitFor({ timeout: 15000 });
   check("壳内:服务页出现「本地转发引擎」卡片", await shellPage.locator(".svcs h2", { hasText: "本地转发引擎" }).count() === 1);
+  // 云端地址/手动配对口令收在「高级连接设置」折叠块里
+  await shellPage.locator(".svcs details summary", { hasText: "高级连接设置" }).click();
   const cloudVal = await shellPage.locator('input[aria-label="云端地址"]').inputValue();
   check("壳内:云端地址默认 <host>:8444(帧口,不是节点 8445)", cloudVal.endsWith(":8444"), cloudVal);
 
   await shellPage.locator('input[aria-label="配对口令"]').fill("TESTCODE-1234");
-  await shellPage.locator("button", { hasText: "配对并启动" }).click();
+  await shellPage.locator("button", { hasText: "手动启动" }).click();
   await shellPage.waitForTimeout(600);
   const startCall = await shellPage.evaluate(() => globalThis.__shellCalls.find((c) => c.fn === "StartEngine"));
   check("壳内:启动参数正确(cloud/caMode/code)", Boolean(startCall) && startCall.caMode === "public" && startCall.code === "TESTCODE-1234", JSON.stringify(startCall ?? {}));
@@ -329,6 +331,8 @@ try {
   check("管理员登录后出现管理入口", true);
 
   await adminPage.locator('.rail__item[aria-label="管理"]').click();
+  await adminPage.locator(".admin").waitFor({ timeout: 15000 });
+  await adminPage.locator(".admin__tabs button", { hasText: "用户" }).click();
   await adminPage.locator(".admin .frow").first().waitFor({ timeout: 15000 });
   const userRows = await adminPage.locator(".admin .frow").allInnerTexts();
   check("管理台用户列表可用", userRows.length >= 2, `${userRows.length} 人`);
@@ -342,7 +346,7 @@ try {
   // 1) 管理员冻结一个群 → 群成员界面上输入框与群管理操作禁用
   const grpName = `${stamp}-frozen-grp`;
   await alice.locator('.rail__item[aria-label="对话"]').click();
-  await alice.locator(".list-pane__new").click();
+  await alice.locator(".list-pane__new", { hasText: "新建" }).click();
   await alice.locator('dialog[open] button[role="tab"]', { hasText: "群" }).click();
   await alice.locator('dialog[open] input[placeholder="例如 机房值班"]').fill(grpName);
   await alice.locator('dialog[open] input[placeholder="输入用户名"]').fill("bob");
@@ -445,9 +449,12 @@ try {
   check("待发消息已落盘 IndexedDB(outbox)", persisted.hit, `${persisted.db} 共 ${persisted.count} 条`);
 
   await ctxA.setOffline(false);
+  // 先等旧页面重连成功（refresh 轮换落盘）再刷新：若在 refresh 提交途中 reload，
+  // 一次性 refresh 的"结果未知不重放"保护会要求重新登录（BIZ-03 设计口径）。
+  await alice.waitForFunction(() => window.__app?.connection === "online", null, { timeout: 20000 });
   await alice.reload({ waitUntil: "domcontentloaded" });
   await alice.locator(".shell").waitFor({ timeout: 20000 });
-  await alice.waitForFunction(() => document.body.innerText.includes("在线"), null, { timeout: 30000 });
+  await alice.waitForFunction(() => window.__app?.connection === "online", null, { timeout: 30000 });
   await alice.locator(".conv").first().waitFor({ timeout: 20000 });
   await openConvWith(alice, "bob");
   await alice.waitForFunction(
@@ -505,12 +512,15 @@ try {
   const detailText = await adminPage.locator("dialog[open]").innerText();
   check("管理台用户详情弹窗可打开", /会话数/.test(detailText) && /存储/.test(detailText), detailText.replace(/\s+/g, " ").slice(0, 60));
   await adminPage.locator('dialog[open] button[aria-label="关闭"]').click();
-  // 服务页「本机资源」与我的页「我的节点」
+  // 服务页「本机设备」内嵌「本机资源」与我的页「我的节点」
   await alice.locator('.rail__item[aria-label="服务"]').click();
-  await alice.locator(".svcs__tabs button", { hasText: "本机资源" }).click();
-  await alice.locator(".acct__block", { hasText: "本机资源节点" }).waitFor({ timeout: 10000 });
+  await alice.locator(".svcs__tabs button", { hasText: "本机设备" }).click();
+  await alice.locator(".svcs").getByText("本机资源节点", { exact: false }).first().waitFor({ timeout: 10000 });
   const localNodeText = await alice.locator(".svcs").innerText();
-  check("服务页「本机资源」页签可见并提示浏览器限制", localNodeText.includes("我的自助节点") && localNodeText.includes("网页浏览器不能作为资源节点"));
+  check(
+    "服务页「本机设备」含本机资源节点并提示浏览器限制",
+    localNodeText.includes("我的自助节点") && localNodeText.includes("网页浏览器不能作为资源节点"),
+  );
   await alice.locator('.rail__item[aria-label="我的"]').click();
   await alice.locator(".acct__block", { hasText: "我的节点" }).waitFor({ timeout: 10000 });
   check("我的页「我的节点」区块可见", true);

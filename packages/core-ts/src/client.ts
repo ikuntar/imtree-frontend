@@ -151,6 +151,8 @@ export class ImtreeClient {
   /** 本轮连接是否已拆(onFatal/onClosed 互相调用的重入闸)。 */
   private down = true;
   private refreshInFlight: Promise<AuthOk> | null = null;
+  /** 外部(HTTP `/v1/token/refresh`)续期占闸：与 WS AUTH 的 refresh 轮换互斥，防止同一枚一次性 refresh 被两条路径同时 claim。 */
+  private httpRefreshGate: Promise<void> | null = null;
   /** 本进程已提交过的 refresh 值(一次轮换一次提交;结果未知也不许重放)。 */
   private spentRefresh = new Set<string>();
   private onlineWaiters: Array<() => void> = [];
@@ -168,6 +170,43 @@ export class ImtreeClient {
 
   get auth(): AuthOk | null {
     return this.authOk;
+  }
+
+  /** 当前可用 access token：本次连接 AUTH_OK 优先，其次盘上预载凭证（离线冷启动首屏 HTTP 用，避免先 401 触发续期）。 */
+  get accessToken(): string | undefined {
+    return this.authOk?.access_token ?? this.credentials.accessToken;
+  }
+
+  /** 预载磁盘凭证到内存（`ChatService.open` 在渲染首屏前调用；WS 重连仍照常 AUTH 轮换）。 */
+  async preloadCredentials(): Promise<void> {
+    const stored = await this.creds.load();
+    if (stored) this.credentials = { ...this.credentials, ...stored };
+  }
+
+  /**
+   * HTTP 续期路径占闸：等当前在飞的 WS AUTH 续期结束，并在释放前让 `doAuthenticate` 等待，
+   * 保证同一时刻只有一个路径能 claim/轮换 refresh。返回释放函数（必须 finally 调用）。
+   */
+  async beginHttpRefresh(): Promise<() => void> {
+    const prev = this.httpRefreshGate;
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    this.httpRefreshGate = gate;
+    if (prev) await prev.catch(() => {});
+    const inflight = this.refreshInFlight;
+    if (inflight) await inflight.catch(() => {});
+    return () => {
+      if (this.httpRefreshGate === gate) this.httpRefreshGate = null;
+      release();
+    };
+  }
+
+  private async awaitHttpRefresh(): Promise<void> {
+    while (this.httpRefreshGate) {
+      await this.httpRefreshGate.catch(() => {});
+    }
   }
 
   get currentState(): ClientState {
@@ -258,6 +297,8 @@ export class ImtreeClient {
   }
 
   private async doAuthenticate(): Promise<AuthOk> {
+    // 若 HTTP 续期路径正在换 refresh，先等它落盘，再用新值走 WS AUTH（避免误判重放）
+    await this.awaitHttpRefresh();
     if (!this.credentials.refreshToken) {
       const st = await this.creds.load();
       if (st) this.credentials = st;

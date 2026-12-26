@@ -150,3 +150,113 @@ test("D-6: ChatService.renewByHttp 在续期失败时返回 undefined", async (t
   // 1 call to /v1/me + 1 call to /v1/token/refresh (NO second /v1/me replay!)
   assert.equal(httpHits - hitsBefore, 2, "401 续期失败后不得用旧 token 重放 /v1/me");
 });
+
+test("离线冷启动: open 预载凭证，首屏 HTTP 带盘上 access 而不是发 401 抢 refresh", async (t) => {
+  const kv = new MemoryKv();
+  await kv.put("kv", "credentials", {
+    deviceId: "dev-pre",
+    accessToken: "acc-pre",
+    refreshToken: "ref-pre",
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  });
+  const authHeaders: Array<string | undefined> = [];
+  let refreshCalls = 0;
+  const server = new FakeServer(() => {});
+  const svc = await ChatService.open({
+    deviceId: "dev-pre",
+    kv,
+    httpBaseUrl: "https://imtree.example",
+    transport: async () => server,
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      if (u.endsWith("/v1/token/refresh")) {
+        refreshCalls++;
+        return new Response("{}", { status: 500 });
+      }
+      authHeaders.push((init?.headers as Record<string, string> | undefined)?.Authorization);
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    },
+  });
+  t.after(() => svc.dispose());
+  await svc.thumbnail("file-1", 256);
+  assert.equal(authHeaders[0], "Bearer acc-pre", "首屏 HTTP 必须带上盘上预载的 access");
+  assert.equal(refreshCalls, 0, "有盘上 access 时不得触发续期/与 WS AUTH 抢 refresh");
+});
+
+test("HTTP 续期与 WS AUTH 续期互斥：并发时不误判 refresh 重放", async (t) => {
+  const kv = new MemoryKv();
+  await kv.put("kv", "credentials", {
+    deviceId: "dev-gate",
+    accessToken: "acc-pre",
+    refreshToken: "ref-1",
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  });
+  let authCount = 0;
+  const server = new FakeServer((frame, reply) => {
+    if (frame.header.type === Type.AUTH) {
+      authCount++;
+      setTimeout(() => {
+        reply(Type.AUTH_OK, {
+          session_id: "s1",
+          user_id: "user:alice",
+          access_token: "acc-ws",
+          refresh_token: "ref-ws",
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          heartbeat_interval: 15,
+        });
+      }, 30);
+    }
+  });
+  const refreshBodies: string[] = [];
+  const svc = await ChatService.open({
+    deviceId: "dev-gate",
+    kv,
+    httpBaseUrl: "https://imtree.example",
+    transport: async () => server,
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      if (u.endsWith("/v1/token/refresh")) {
+        refreshBodies.push(String(init?.body ?? ""));
+        return new Response(
+          JSON.stringify({
+            access_token: "acc-http",
+            refresh_token: "ref-http",
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith("/v1/me")) {
+        return new Response(
+          JSON.stringify({ user_id: "user:alice", name: "alice", role: "member", device_id: "dev-gate" }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/v1/convs")) return new Response(JSON.stringify({ convs: [], has_more: false }), { status: 200 });
+      if (u.includes("/v1/users")) return new Response(JSON.stringify({ users: [] }), { status: 200 });
+      return new Response(JSON.stringify({}), { status: 200 });
+    },
+  });
+  t.after(() => svc.dispose());
+
+  const started = svc.start().then(
+    () => {},
+    () => {},
+  );
+  for (let i = 0; i < 100 && authCount === 0; i++) await new Promise((r) => setTimeout(r, 2));
+  assert.equal(authCount, 1, "WS AUTH 续期应已发出");
+  // WS AUTH 正在飞(30ms 后才回 AUTH_OK)：此时并发触发 HTTP 续期，必须等 WS 轮换落盘再用新 refresh
+  await svc.renew("并发续期");
+  await started;
+
+  assert.equal(refreshBodies.length, 1);
+  assert.equal(
+    JSON.parse(refreshBodies[0]!)["refresh_token"],
+    "ref-ws",
+    "HTTP 续期必须用 WS 轮换后的 ref-ws，不能重放已被 claim 的 ref-1",
+  );
+  assert.equal(svc.client.accessToken, "acc-http");
+});
