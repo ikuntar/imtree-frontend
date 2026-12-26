@@ -1,52 +1,51 @@
+# 依赖与构建产物
 node_modules/
-# 本地草稿/探针工作区:一律不进公开仓库(只保留在磁盘)
-/workspace/
-.env
-.env.*
-*.jks
-*.keystore
-*.exe
-state*.json
 dist/
-workspace/*.py
-workspace/*.mjs
-workspace/*.png
-workspace/s3-backend/
-.taste-skill/
-workspace/*.log
-workspace/dev-data/
-workspace/dev-gateway.*
-workspace/commit-msg*.txt
-
-# 开发节点证书(私钥绝不能入库)
-workspace/dev-data/
-node-dev.*
-# 桌面壳构建产物(嵌入前由 scripts/desktop-build.sh 生成)
+webdist/
 apps/desktop/frontend/dist/
+apps/desktop/frontend/wailsjs/
 apps/desktop/build/
-
-# Android 客户端构建产物
+apps/desktop/android-shell
 apps/android/.gradle/
 apps/android/app/build/
 apps/android/local.properties
 apps/android/.idea/
-apps/android/app/src/main/jniLibs/arm64-v8a/*.so
-apps/desktop/cmd/android-shell/webdist/
+__pycache__/
+*.pyc
+
+# 本地状态与开发草稿（只留磁盘，不进公开仓库）
+state*.json
+node-dev.*
+/workspace/
+.taste-skill/
+
+# 环境变量/密钥/证书（公开 CA 证书除外）
+.env
+.env.*
+*.key
+*.pem
+!apps/desktop/ca/isrg-root-x1.pem
+*.jks
+*.keystore
+*.p12
+*.pfx
 apps/desktop/cmd/android-shell/dev-root-ca.pem
 
+# 数据库/日志/备份/编辑器临时文件
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
+*.bak
+*.tmp
+*.swp
+*.swo
 
-# 一次性 spike 工程(可复现,但不入库)
-workspace/spike/
-workspace/android-engine/
-workspace/android-probe/
-workspace/upstream/
-workspace/*.sh
-apps/desktop/frontend/wailsjs/
-
-# 禁止私钥文件入库
-*.key
-workspace/wintest-pki/
-
-# 构建/运行产物
-apps/desktop/android-shell
-scripts/dev/__pycache__/
+# 二进制/安装包
+*.exe
+*.apk
+*.aab
+*.so
