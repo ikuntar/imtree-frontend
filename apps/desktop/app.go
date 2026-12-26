@@ -55,6 +55,8 @@ type App struct {
 	tray        *trayController
 	quitting    atomic.Bool
 	closeToTray bool
+	// 命令行 `--conv=<id>` / Toast 冷启动带来的初始会话，由界面上线后取一次（TakeInitialConv）。
+	pendingConv string
 }
 
 // EngineStatus 是给界面看的状态快照(不含凭据)。字段名与 internal/engine.Status 一致。
@@ -64,6 +66,7 @@ func NewApp() *App {
 	prefs := loadPrefs()
 	a := &App{
 		closeToTray: prefs.CloseToTray,
+		pendingConv: parseConvArg(os.Args),
 	}
 	a.mgr = engine.New(func(ev engine.Event) {
 		if a.ctx == nil {
@@ -174,6 +177,15 @@ func (a *App) FocusConv(convID string) {
 	if convID != "" && a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "app:open-conv", convID)
 	}
+}
+
+// TakeInitialConv 返回并清除启动参数里的初始会话（Toast 点击 / --conv= 冷启动用）。
+func (a *App) TakeInitialConv() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := a.pendingConv
+	a.pendingConv = ""
+	return id
 }
 
 func (a *App) shutdown(_ context.Context) {

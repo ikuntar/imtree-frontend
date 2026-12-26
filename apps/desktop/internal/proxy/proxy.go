@@ -351,6 +351,9 @@ func (s *Server) SetBackend(backend string, caPEM []byte) error {
 	origDirector := rp.Director
 	rp.Director = func(r *http.Request) {
 		origDirector(r)
+		// 后端会用 r.Host 生成对外链接（扫码登录 qr_url、临时分享 /s#ticket 的 public 基地址）：
+		// 不改写会得到 127.0.0.1:<本机反代端口>，手机扫到的链接不可达。
+		r.Host = target.Host
 		r.Header.Del("Origin")
 		r.Header.Del("Referer")
 		r.Header.Del("Cookie")

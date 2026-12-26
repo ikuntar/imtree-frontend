@@ -109,6 +109,40 @@ func TestProxyForwardsWithPinnedCA(t *testing.T) {
 	}
 }
 
+// 后端用 Host 生成对外链接(qr_url / 临时分享)：反代必须把 Host 换成真实后端地址，
+// 否则桌面/Android 壳里生成的链接是 127.0.0.1:<本机随机端口>，手机打不开。
+func TestProxyRewritesHostToBackend(t *testing.T) {
+	gotHost := make(chan string, 1)
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost <- r.Host
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: backend.Certificate().Raw})
+	p, err := Start(nil, backend.URL, caPEM)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer p.Close()
+
+	res, err := http.Get(p.URL + "/v1/me")
+	if err != nil {
+		t.Fatalf("通过反代请求失败: %v", err)
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, res.Body)
+
+	want := strings.TrimPrefix(backend.URL, "https://")
+	select {
+	case got := <-gotHost:
+		if got != want {
+			t.Fatalf("后端看到的 Host = %q，期望 %q", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("后端没收到请求")
+	}
+}
+
 func TestPreflightHandledLocally(t *testing.T) {
 	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("预检不该打到后端")
