@@ -158,6 +158,8 @@ export type ShellApi = {
   GetAutoStart?: () => Promise<boolean>;
   SetAutoStart?: (enable: boolean) => Promise<void>;
   Notify?: (title: string, body: string, convId: string) => Promise<void>;
+  /** 桌面壳冷启动（Toast 点击/`--conv=`）带来的初始会话 id，取一次即清。 */
+  TakeInitialConv?: () => Promise<string>;
   FocusConv?: (convId: string) => Promise<void>;
 };
 

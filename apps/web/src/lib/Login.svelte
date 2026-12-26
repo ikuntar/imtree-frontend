@@ -38,12 +38,24 @@
   let qrReqId = $state("");
   let qrPollSecret = $state("");
   let qrUrl = $state("");
-  let qrStatus = $state<"idle" | "loading" | "pending" | "approved" | "rejected" | "expired">("idle");
+  let qrStatus = $state<"idle" | "loading" | "pending" | "approved" | "confirm" | "rejected" | "expired">("idle");
   let qrExpiresAt = $state(0);
   let qrNow = $state(Math.floor(Date.now() / 1000));
   let qrPollTimer: ReturnType<typeof setInterval> | null = null;
   let qrTickTimer: ReturnType<typeof setInterval> | null = null;
   let qrRedeeming = false;
+  let qrConfirming = $state(false);
+  let qrTarget = $state("");
+  let qrRawServer = $state("");
+  /** 已核销待确认的临时登录凭证（只在内存；取消即清空，不落盘）。 */
+  let qrPending = $state<null | {
+    user_id: string;
+    device_id: string;
+    access_token: string;
+    refresh_token: string;
+    expires_at: string;
+    session_max_exp: number;
+  }>(null);
 
   const qrSvg = $derived.by(() => {
     if (!qrUrl) return "";
@@ -70,6 +82,8 @@
     qrStatus = "loading";
     qrUrl = "";
     qrRedeeming = false;
+    qrConfirming = false;
+    qrPending = null;
     app.error = null;
     const addr = normalizeServer(server);
     if (!addr) {
@@ -92,6 +106,8 @@
       qrPollSecret = res.poll_secret;
       qrUrl = res.qr_url;
       qrExpiresAt = res.expires_at;
+      qrTarget = target;
+      qrRawServer = rawServer;
       qrNow = Math.floor(Date.now() / 1000);
       qrStatus = "pending";
       qrTickTimer = setInterval(() => {
@@ -109,10 +125,13 @@
             qrRedeeming = true;
             qrStatus = "approved";
             stopQrPolling();
-            const tok = await http.redeemQrLogin(qrReqId, qrPollSecret);
-            await app.completeQrLogin(target, tok, rawServer);
-            if (!shell && rawServer) {
-              localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: rawServer }));
+            try {
+              // 安全契约：核销后先展示将登录的 user_id 并让用户确认，确认前不建链、不落凭证。
+              qrPending = await http.redeemQrLogin(qrReqId, qrPollSecret);
+              qrStatus = "confirm";
+            } catch (e) {
+              qrStatus = "expired";
+              app.error = e instanceof Error ? e.message : String(e);
             }
           } else if (st.status === "rejected") {
             qrStatus = "rejected";
@@ -130,6 +149,39 @@
       app.error = e instanceof Error ? e.message : String(e);
     }
   }
+
+  /** 桌面端核销后的二次确认：只有用户确认是本人账号才建链落凭证（安全契约，防 QR 钓鱼）。 */
+  async function confirmQrLogin(): Promise<void> {
+    const pending = qrPending;
+    if (!pending || qrConfirming) return;
+    qrConfirming = true;
+    app.error = null;
+    try {
+      const target = qrTarget || server;
+      await app.completeQrLogin(target, pending, qrRawServer);
+      qrPending = null;
+      if (!shell && qrRawServer) {
+        localStorage.setItem("imtree.lastServer", JSON.stringify({ backend: qrRawServer }));
+      }
+    } catch (e) {
+      if (!app.error) app.error = e instanceof Error ? e.message : String(e);
+      qrPending = null;
+      qrStatus = "expired";
+    } finally {
+      qrConfirming = false;
+    }
+  }
+
+  function cancelQrLogin(): void {
+    stopQrPolling();
+    qrPending = null;
+    qrReqId = "";
+    qrPollSecret = "";
+    qrUrl = "";
+    qrStatus = "idle";
+    app.error = null;
+  }
+
   let username = $state("");
   let password = $state("");
   let confirmPassword = $state("");
@@ -570,7 +622,20 @@
           {@html qrSvg}
           <p class="frow__sub">请用已登录的手机 imtree「扫一扫」确认（剩余 {qrRemaining}s）</p>
         {:else if qrStatus === "approved"}
-          <p class="frow__name" style="color:var(--positive)">已确认，正在进入…</p>
+          <p class="frow__sub">手机已确认，正在核销登录请求…</p>
+        {:else if qrStatus === "confirm" && qrPending}
+          <p class="frow__sub" style="margin-bottom:6px">请核对将要登录的账号</p>
+          <p class="frow__name mono" style="font-size:15px;word-break:break-all;margin-bottom:8px">{qrPending.user_id}</p>
+          <p class="frow__sub" style="margin-bottom:10px">确认后将在这台设备创建独立临时会话，到期自动失效；不是你本人请取消。</p>
+          <div style="display:flex;gap:8px;justify-content:center">
+            <button class="btn btn--sm btn--quiet" type="button" disabled={qrConfirming} onclick={cancelQrLogin}>取消</button>
+            <button class="btn btn--sm" type="button" disabled={qrConfirming} onclick={() => void confirmQrLogin()}>
+              {qrConfirming ? "正在登录…" : "确认登录"}
+            </button>
+          </div>
+        {:else if qrStatus === "idle"}
+          <p class="frow__sub">已取消扫码登录</p>
+          <button class="btn btn--sm" type="button" onclick={() => void startQrFlow()}>重新生成二维码</button>
         {:else if qrStatus === "rejected"}
           <p class="frow__name" style="color:var(--negative)">手机端已拒绝登录</p>
           <button class="btn btn--sm" type="button" onclick={() => void startQrFlow()}>刷新二维码</button>

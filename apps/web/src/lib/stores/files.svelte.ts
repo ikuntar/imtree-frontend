@@ -177,6 +177,10 @@ export class FilesStore {
       this.app.error = "演示模式下不能上传文件：请先退出离线演示并登录服务器。";
       return;
     }
+    if (this.app.storage && this.app.storage.quotaBytes === 0) {
+      this.app.error = "管理员已将你的云盘配额设为 0（禁止上传）。";
+      return;
+    }
     this.uploadAbort?.abort();
     const ac = new AbortController();
     this.uploadAbort = ac;

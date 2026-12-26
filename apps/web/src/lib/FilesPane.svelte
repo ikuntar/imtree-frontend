@@ -61,6 +61,8 @@
   const maxFileLabel = $derived(
     app.storage?.maxFileBytes ? fileSize(app.storage.maxFileBytes) : "100 MiB",
   );
+  /** 管理员把配额设为 0 = 禁止上传（后端 initiate 会 507）；界面要显式说明而不是隐藏配额条。 */
+  const quotaBlocked = $derived(Boolean(app.storage && app.storage.quotaBytes === 0 && !app.demo));
 
   /** 打开「共享目录」页签:把所有可见目录聚合到一个本地根(按需映射上游),交给文件浏览器。 */
   async function openShared(): Promise<void> {
@@ -252,6 +254,10 @@
   }
 
   function pick(): void {
+    if (quotaBlocked) {
+      app.error = "管理员已将你的云盘配额设为 0（禁止上传）。";
+      return;
+    }
     input?.click();
   }
 
@@ -298,7 +304,7 @@
       <button class="seg__i" class:seg__i--on={tab === "shared"} type="button" role="tab" aria-selected={tab === "shared"} onclick={openShared}>共享目录</button>
     </div>
     {#if tab === "cloud" && !app.demo}
-      <button class="btn btn--sm" type="button" onclick={pick}>上传文件</button>
+      <button class="btn btn--sm" type="button" disabled={quotaBlocked} title={quotaBlocked ? "管理员已将配额设为 0（禁止上传）" : ""} onclick={pick}>上传文件</button>
     {/if}
     <input
       bind:this={input}
@@ -409,15 +415,21 @@
       <FileBrowser root={mountRoot} onclose={() => (app.filesTab = "cloud")} />
     {/if}
   {:else}
-  {#if !app.demo && app.storage && app.storage.quotaBytes > 0}
+  {#if !app.demo && app.storage}
     <div class="quota" style="margin-bottom:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-control);background:var(--surface)">
-      <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px">
+      <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:{app.storage.quotaBytes > 0 ? "6px" : "0"}">
         <span class="frow__sub">云盘配额</span>
-        <span class="num">{fileSize(app.storage.usedBytes)} / {fileSize(app.storage.quotaBytes)}（{quotaPct}%）</span>
+        {#if app.storage.quotaBytes > 0}
+          <span class="num">{fileSize(app.storage.usedBytes)} / {fileSize(app.storage.quotaBytes)}（{quotaPct}%）</span>
+        {:else}
+          <span class="num" style="color:var(--negative)">0（管理员已禁止上传）</span>
+        {/if}
       </div>
-      <div class="progress__bar">
-        <i style={`width:${quotaPct}%;${quotaPct >= 90 ? "background:var(--negative)" : quotaPct >= 75 ? "background:var(--warn)" : ""}`}></i>
-      </div>
+      {#if app.storage.quotaBytes > 0}
+        <div class="progress__bar">
+          <i style={`width:${quotaPct}%;${quotaPct >= 90 ? "background:var(--negative)" : quotaPct >= 75 ? "background:var(--warn)" : ""}`}></i>
+        </div>
+      {/if}
     </div>
   {/if}
   <div class="files__bar">

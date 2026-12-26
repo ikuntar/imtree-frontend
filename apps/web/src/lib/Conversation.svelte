@@ -35,7 +35,7 @@
     const el = e.currentTarget as HTMLInputElement;
     const list = el.files ? Array.from(el.files) : [];
     el.value = "";
-    if (list.length > 0) await app.attachFiles(list, buildHead());
+    await sendFiles(list);
   }
   // 手机上 "Shift+Enter" 没有意义,提示按输入设备切换
   let coarse = $state(false);
@@ -62,7 +62,7 @@
     const img = Array.from(files).find((f) => f.type.startsWith("image/"));
     if (!img) return;
     e.preventDefault();
-    void app.attachFile(img);
+    void sendFiles([img]);
   }
   /** 撤回两步确认中的消息 seq(null=未进入确认)。 */
   let confirmRevokeSeq = $state<number | null>(null);
@@ -188,6 +188,16 @@
     }
     return Object.keys(head).length > 0 ? head : undefined;
   }
+
+  /** 发送文件附件（统一入口）：携带当前引用/提及，发出即清空 composer 状态，避免下一条文本重复携带。 */
+  async function sendFiles(files: File[]): Promise<void> {
+    if (files.length === 0 || !conv || conv.frozen) return;
+    const head = buildHead();
+    replyTo = null;
+    mentionQuery = null;
+    pickedMentions = [];
+    await app.attachFiles(files, head);
+  }
   const rows = $derived(
     (conv?.messages ?? []).map((m, i, all) => {
       const prev = i > 0 ? all[i - 1] : undefined;
@@ -305,7 +315,7 @@
     dragDepth = 0;
     dropping = false;
     if (!conv || conv.frozen || !files?.length) return;
-    await app.attachFiles(Array.from(files), buildHead());
+    await sendFiles(Array.from(files));
   }
 
   function onScroll(e: Event): void {

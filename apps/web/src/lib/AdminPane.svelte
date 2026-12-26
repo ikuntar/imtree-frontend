@@ -75,6 +75,23 @@
     void fn();
   }
 
+  function diskLevelLabel(level: string | undefined): string {
+    switch (level) {
+      case "ok":
+        return "正常";
+      case "warn":
+        return "提示（≥75%）";
+      case "predict_alert":
+        return "预测告警（≥85%）";
+      case "write_protect":
+        return "写保护（≥90%）";
+      case "emergency":
+        return "紧急只读（≥96%）";
+      default:
+        return level || "未知";
+    }
+  }
+
   const meId = $derived(app.meId);
   const filteredUsers = $derived(
     app.adminUsers.filter((u) => {
@@ -367,7 +384,9 @@
             <span class="frow__sub">云盘文件与存储</span>
             <span class="frow__name num">
               {ov.counts.files_ready} 个文件（常驻 {ov.counts.files_pinned}）· 占用 {fileSize(ov.counts.blob_bytes)}
-              {#if ov.disk?.free_bytes} · 剩余 {fileSize(ov.disk.free_bytes)}{/if}
+              {#if ov.disk?.level}
+                · 磁盘水位 <span style={ov.disk.level !== "ok" ? "color:var(--negative)" : ""}>{diskLevelLabel(ov.disk.level)}</span>
+              {/if}
             </span>
           </div>
         </li>

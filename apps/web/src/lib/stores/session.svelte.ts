@@ -58,6 +58,8 @@ export class SessionStore {
   /** 待审批的扫码登录 request_id。 */
   qrApproveId = $state<string>("");
   private listenersInstalled = false;
+  /** 壳内 `--conv=`/Toast 冷启动带来的初始会话只取一次。 */
+  private initialConvChecked = false;
   private notifyLastAt = new Map<string, number>();
   /** 一次性提示(解散撤销了几条授权之类),5 秒后自动消失。 */
   private _notice = $state("");
@@ -632,7 +634,10 @@ export class SessionStore {
         history.replaceState(null, "", location.pathname + location.search);
         return;
       }
-      const qrMatch = h.match(/#\/?qr#([a-zA-Z0-9_-]+)/) || h.match(/^#qr=([a-zA-Z0-9_-]+)/);
+      const qrMatch =
+        h.match(/#\/?qr#([a-zA-Z0-9_-]+)/) ||
+        h.match(/^#qr=([a-zA-Z0-9_-]+)/) ||
+        (location.pathname === "/qr" ? h.match(/^#([a-zA-Z0-9_-]+)$/) : null);
       if (qrMatch && this.authed) {
         this.qrApproveId = qrMatch[1];
         this.dialog = "qr-approve";
@@ -650,11 +655,29 @@ export class SessionStore {
     this.app.select(id);
   }
 
+  /** 从扫码/深链文本里提取登录请求 id：兼容 `/qr#<id>`、`imtree://qr#<id>` 与落地页的 `imtree://qr?server=…&id=<id>`。 */
+  private extractQrRequestId(raw: string): string {
+    const s = raw.trim();
+    if (!s) return "";
+    const hashMatch = s.match(/\/qr#([A-Za-z0-9_-]+)/);
+    if (hashMatch) return hashMatch[1];
+    const schemeMatch = s.match(/^imtree:\/\/qr(?:[?#](.*))?$/i);
+    if (schemeMatch) {
+      const rest = schemeMatch[1] ?? "";
+      const byQuery = rest.match(/(?:^|&)id=([A-Za-z0-9_-]+)/);
+      if (byQuery) return byQuery[1];
+      const byHash = rest.match(/^([A-Za-z0-9_-]+)/);
+      if (byHash) return byHash[1];
+    }
+    const alt = s.match(/#\/?qr#([A-Za-z0-9_-]+)/) || s.match(/^#?qr=([A-Za-z0-9_-]+)/);
+    return alt ? alt[1] : "";
+  }
+
   handleQrLink(raw: string): void {
     const s = raw.trim();
-    const qrMatch = s.match(/\/qr#([a-zA-Z0-9_-]+)/) || s.match(/^imtree:\/\/qr#([a-zA-Z0-9_-]+)/i);
-    if (qrMatch) {
-      this.qrApproveId = qrMatch[1];
+    const qrId = this.extractQrRequestId(s);
+    if (qrId) {
+      this.qrApproveId = qrId;
       this.dialog = "qr-approve";
       return;
     }
@@ -752,6 +775,18 @@ export class SessionStore {
         void this.app.admin.loadRole();
         void this.tryAutoStartEngine({ allowPair: false });
         void this.tryAutoStartLocalNode();
+        if (!this.initialConvChecked) {
+          this.initialConvChecked = true;
+          const api = shellApp() as unknown as { TakeInitialConv?: () => Promise<string> } | undefined;
+          if (typeof api?.TakeInitialConv === "function") {
+            void api
+              .TakeInitialConv()
+              .then((cid) => {
+                if (typeof cid === "string" && cid) this.openConvById(cid);
+              })
+              .catch(() => {});
+          }
+        }
       }
       return;
     }
