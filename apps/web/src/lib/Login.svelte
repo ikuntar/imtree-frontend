@@ -25,13 +25,14 @@
     }
   }
   const stored = lastServer();
+  const shellAtInit = Boolean(shellApp());
   const defaultWebServer = import.meta.env.DEV
     ? "dev"
     : location.origin.startsWith("http")
       ? location.origin
       : "";
   let server = $state(
-    app.shellMode ? (fromQuery ?? stored?.backend ?? "") : (fromQuery ?? stored?.backend ?? defaultWebServer),
+    shellAtInit ? (fromQuery ?? stored?.backend ?? "") : (fromQuery ?? stored?.backend ?? defaultWebServer),
   );
   let mode = $state<"login" | "register" | "reset">("login");
   let loginMethod = $state<"password" | "email_code" | "qr">("password");

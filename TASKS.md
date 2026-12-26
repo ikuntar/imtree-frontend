@@ -268,7 +268,7 @@
 - [x] Phase 2.1 Windows 桌面常驻壳（系统托盘、单实例、Toast、开机自启、`installer/imtree.iss`、`AccountPane` 常驻开关）
 - [x] Phase 2.2 Android 本地通知（`MessageNotifier.kt`）、SAF 目录选择器、`CAMERA` 同源授权与 `imtree://qr` 深链、移动端 44px 触控与演示数据补齐
 - [x] Phase 2.3 高频 IM（引用回复、`@` 提及、本机历史搜索、未读分隔线、草稿、多附件≤8+取消续传）、离线冷启动、群角色与转让群主
-- [ ] Phase 2.4 扫码临时登录前后端全链路（`poll_secret` 隔离、`session_max_exp` 独立临时设备、`/qr` 落地页）——2026-12-26 审计修复已完成（深链格式/壳内 `qr_url`/桌面 `user_id` 确认，见下节），仅剩真机全链路复测
+- [x] Phase 2.4 扫码临时登录前后端全链路（`poll_secret` 隔离、`session_max_exp` 独立临时设备、`/qr` 落地页）——2026-12-26 审计修复完成，并在小米 13 Pro(Android 16)真机验证全链路 13/13 通过（见下节）
 - [x] Phase 3.1 零成本 wake-only 离线推送引擎（migration v21、零依赖 RFC 8291/VAPID、SSRF 阻断、5s 合并、410 删除、10 次禁用、吊销联动清理、`sw.js` v3 与 `AccountPane` 管理）
 - [x] Phase 3.2 一键部署与诊断（`web_dir` 仅主 mux 托管、WS 严格同源修复、`imtreed doctor`、`deploy/docker/`）
 - [x] Phase 3.3 管理台系统概览与按用户配额调整（`GET /v1/admin/overview`、`PUT /v1/admin/users/{id}/quota`、`AdminPane` 概览默认页签与配额编辑器）
@@ -287,4 +287,5 @@
 - [x] [L] 图片粘贴/选文件/拖拽统一走 `sendFiles()`：携带 `buildHead()` 并在发送后清空 `replyTo`/`pickedMentions`
 - [x] [L] 桌面 Toast 冷启动解析 `--conv=`/`imtree:conv=`（`TakeInitialConv()` + 前端上线取一次）；Android SAF 授权返回后 `onResume` 续用原目录且保存 `pendingDirReqId`/`pendingDirPosix`；`shell-shim.js` token 动态获取；installer 已 vendor `ChineseSimplified.isl`（Inno Setup 6.5.0+，含英文回退）
 - [x] [待拍板→已定] 本地通知保留发送者+正文摘要（消息已在本机解密；服务端 push 仍严格 wake-only 无正文）；如要锁屏隐私模式另立需求
-- [ ] [需实测] 扫码登录真机全链路 + 壳内 `qr_url` 可达性 + Toast 冷启动 + SAF 授权回跳 + 壳重启 token（自动化已过：`npm test` 101/101、`typecheck`、`web:build`、`e2e:web` 48/48、`go test ./...`、桌面 `desktop-build+verify-desktop` 9/9、Android `compileDebugKotlin`；真机待用户在场）
+- [x] 真机验证（2026-12-26，小米 13 Pro `<device-serial>`/Android 16，`adb reverse 8443/8444` + 开发网关换根 CA 签发 HTTPS 证书 + 新 APK）：扫码登录全链路 13/13 通过（宿主机登录页 → `/qr#id` 落地页 → `imtree://qr?server=…&id=…` 深链 → 真机 QrApproveDialog 展示设备信息并批准 → 宿主机核销展示 `u-alice` 二次确认 → 取消分支不建链 → 确认后登录为 alice）；壳内反代生成的 `qr_url` 为 `https://127.0.0.1:8443/qr#…`（非本机反代端口 47821）；冷启动带 `extra_conv_id` 直达 bob 会话并在线；顺带修掉真机发现的新壳首次登录服务器地址默认填成本机反代 origin 的问题（`Login.svelte` 改用 `shellApp()` 判断，重装清数据复验输入框为空）。脚本在 `workspace/real-qr-e2e.mjs`、`workspace/android-*.mjs`
+- [ ] [需人工/真机补测] 桌面 Windows Toast 点击冷启动（`--conv=`/`TakeInitialConv()` 代码与桌面构建+verify 9/9 通过，未实际点 Toast）；Android SAF 系统目录选择 UI 往返（设备锁屏需 PIN，无法操作 DocumentsUI；代码编译通过）；壳进程崩溃重启后 token 动态获取（需注入 native 进程重启）；Inno Setup 中文安装包实际编译（环境无 ISCC）；真机验证中 WebView 直接访问开发网关自签 HTTPS 会因系统不信任开发根 CA 失败（开发期固有限制，生产公网证书不受影响）
