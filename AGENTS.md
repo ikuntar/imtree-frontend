@@ -4,7 +4,7 @@
 - imtree 前端:Web(Svelte 5 + Vite)、桌面壳(Wails/Go)、Android WebView 壳、`packages/core-ts` 协议核心;设计与任务见 `DESIGN-FRONTEND.md`、`TASKS.md`、`docs/`。
 - 测试/构建:`npm test`、`npm run typecheck`、`npm run web:build`;`apps/desktop` 跑 `go test ./...`。
 - `apps/desktop/go.mod` 用 `replace imtree => ../../../imtree` 复用同级目录的后端克隆,本地需保持 `imtree` 与 `imtree-frontend` 同级。
-- `workspace/` 整个目录只放本地草稿、`dev-data/`、探针/真机测试脚本、截图(已整体 gitignore);构建产物 `apps/android/app/build`、`*.so`、`webdist` 等不入库。
+- `workspace/` 整个目录只放本地草稿、`dev-data/`、探针/真机测试脚本、截图、新产生的交接/协作底稿(如 `BACKEND-HANDOFF-*.md`)(已整体 gitignore);构建产物 `apps/android/app/build`、`*.so`、`webdist` 等不入库。
 
 ## 公开仓库与防泄露约定(强制:每次提交都要遵守)
 - 本仓库将公开到 GitHub;只提交可公开的代码与文档。任何提交前先过一遍本节。
