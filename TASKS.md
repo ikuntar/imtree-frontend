@@ -268,8 +268,23 @@
 - [x] Phase 2.1 Windows 桌面常驻壳（系统托盘、单实例、Toast、开机自启、`installer/imtree.iss`、`AccountPane` 常驻开关）
 - [x] Phase 2.2 Android 本地通知（`MessageNotifier.kt`）、SAF 目录选择器、`CAMERA` 同源授权与 `imtree://qr` 深链、移动端 44px 触控与演示数据补齐
 - [x] Phase 2.3 高频 IM（引用回复、`@` 提及、本机历史搜索、未读分隔线、草稿、多附件≤8+取消续传）、离线冷启动、群角色与转让群主
-- [x] Phase 2.4 扫码临时登录前后端全链路（`poll_secret` 隔离、`session_max_exp` 独立临时设备、`/qr` 落地页）
+- [ ] Phase 2.4 扫码临时登录前后端全链路（`poll_secret` 隔离、`session_max_exp` 独立临时设备、`/qr` 落地页）——审计 2026-12-26：后端已落地；前端深链格式/壳内 `qr_url`/桌面账号确认未完，见下节
 - [x] Phase 3.1 零成本 wake-only 离线推送引擎（migration v21、零依赖 RFC 8291/VAPID、SSRF 阻断、5s 合并、410 删除、10 次禁用、吊销联动清理、`sw.js` v3 与 `AccountPane` 管理）
 - [x] Phase 3.2 一键部署与诊断（`web_dir` 仅主 mux 托管、WS 严格同源修复、`imtreed doctor`、`deploy/docker/`）
 - [x] Phase 3.3 管理台系统概览与按用户配额调整（`GET /v1/admin/overview`、`PUT /v1/admin/users/{id}/quota`、`AdminPane` 概览默认页签与配额编辑器）
-- [x] Phase 3.4 文档同步（`API.md`、`PARAMS.md`、`RUNBOOK.md`、`DESIGN-FRONTEND.md`、`TASKS.md`）
+- [ ] Phase 3.4 文档同步（`API.md`、`PARAMS.md`、`RUNBOOK.md`、`DESIGN-FRONTEND.md`、`TASKS.md`）——审计 2026-12-26：`docs/` 仍是后端 `f82194d` 旧快照，实际未同步（见下节）
+
+## 前端 Phase 1–3 审计与契约对齐（2026-12-26，详见 `docs/AUDIT-PHASE1-3-20261226.md`）
+- [ ] [H] 扫码深链兼容落地页格式 `imtree://qr?server=…&id=…`（`session.svelte.ts:handleQrLink` 只认 `/qr#`；Android 原样透传）
+- [ ] [H] 壳内本地反代改写 `Host`（或部署强制 `public_url`）：修复桌面/Android 壳生成的 `qr_url`/临时分享链接指向回环（`proxy.go:347-357` + 后端 `qrPublicBase`）
+- [ ] [M] 桌面扫码核销后按安全契约展示 `user_id` 并请用户确认（`Login.svelte:107-116` 直接建链）
+- [ ] [M] 错误码表与夹具补 `ERR_QR_INVALID`（`packages/core-ts/src/errors.ts` + `conformance/errors.json` + 同步后的 `docs/ERRORS.md`）
+- [ ] [M] 重同步契约快照到后端 `818ce5d`（7 份差异文档 + `交付说明.md` 提交号；保留 `WINDOWS-MOUNT.md` §7）
+- [ ] [L] QR `redeem` 改 body `{poll_secret}` 为主（保留头兼容）
+- [ ] [L] 管理台概览显示 `disk.level` 水位档，删掉后端不存在的 `free_bytes/used_pct/total_bytes`
+- [ ] [L] 云盘配额为 0（禁止上传）时显式提示（`FilesPane.svelte:412` 现直接隐藏）
+- [ ] [L] 上传账本记录 `expectMessage`/`pinned`（冲突丢弃重建）；多附件取消时处理已 complete 的孤儿文件
+- [ ] [L] 图片粘贴补 `buildHead()`；选文件/拖拽发送后清空 `replyTo`/`pickedMentions`
+- [ ] [L] 桌面 Toast 冷启动解析 `imtree:conv=`；Android SAF 授权返回后重试原目录/保存 `pendingDirReqId`；`shell-shim.js` token 动态获取；installer 用中文语言文件
+- [ ] [待拍板] 本地通知是否显示消息正文摘要（现桌面/Android/浏览器通知都带，与服务端 wake-only 口径不一致）
+- [ ] [需实测] 扫码登录真机全链路 + 壳内 `qr_url` 可达性 + 上传账本跨意图复用 + Toast 冷启动 + 壳重启 token
