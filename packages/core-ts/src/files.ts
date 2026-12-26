@@ -81,6 +81,8 @@ export interface UploadSource {
   blob: Blob;
   /** 是否作为聊天附件发出（纯云盘上传传 false；默认 true 兼容旧调用方）。 */
   expectMessage?: boolean;
+  /** 是否作为个人云盘常驻文件保存（豁免 48h GC）。 */
+  pinned?: boolean;
 }
 
 export interface UploadResult {
@@ -102,6 +104,15 @@ export interface FileUploaderOptions {
   maxFileSize?: number;
   hardCap?: number;
   now?: () => number;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  throw signal.reason instanceof Error ? signal.reason : new DOMException("上传已取消", "AbortError");
+}
+
+function isAbortError(e: unknown): boolean {
+  return e instanceof Error && (e.name === "AbortError" || e.message === "上传已取消");
 }
 
 export class FileUploader {
@@ -127,34 +138,46 @@ export class FileUploader {
    * 上传一个文件。可重复调用同一内容(命中本地账 → 只补未完成的片)。
    * 失败抛 HttpError(服务端错误)或 UploadError(本地前置检查/状态)。
    */
-  async upload(src: UploadSource, onProgress?: (p: UploadProgress) => void): Promise<UploadResult> {
+  async upload(
+    src: UploadSource,
+    onProgress?: (p: UploadProgress) => void,
+    opts?: { signal?: AbortSignal },
+  ): Promise<UploadResult> {
+    const signal = opts?.signal;
     this.precheck(src.size);
+    throwIfAborted(signal);
 
     onProgress?.({ phase: "hash", done: 0, total: src.size });
-    const sha256 = await this.hashBlob(src.blob, src.size, (done) =>
-      onProgress?.({ phase: "hash", done, total: src.size }),
+    const sha256 = await this.hashBlob(
+      src.blob,
+      src.size,
+      (done) => onProgress?.({ phase: "hash", done, total: src.size }),
+      signal,
     );
     const mime = src.mime || "application/octet-stream";
 
+    throwIfAborted(signal);
     let ledger = await this.loadLedger(sha256, src.size, src.name);
     if (ledger) {
       onProgress?.({ phase: "chunk", done: ledger.done.length, total: ledger.chunkTotal, fileId: ledger.fileId });
     } else {
-      ledger = await this.initiate(src, sha256, mime);
+      ledger = await this.initiate(src, sha256, mime, signal);
     }
 
     try {
-      await this.pushMissing(ledger, src.blob, onProgress);
-      const result = await this.complete(ledger, src.blob, onProgress);
+      await this.pushMissing(ledger, src.blob, onProgress, signal);
+      const result = await this.complete(ledger, src.blob, onProgress, signal);
       await this.dropLedger(sha256, src.size, src.name);
       return { ...result, name: src.name, size: src.size, mime, sha256 };
     } catch (e) {
+      // 主动取消时保留账本,下次选同文件可直接断点续传。
+      if (signal?.aborted || isAbortError(e)) throw e;
       // 上传会话过期:服务端已经把这条 uploading 行清掉了 —— 丢账重开一次(仅一次)
       if (e instanceof HttpError && e.code === "ERR_UPLOAD_EXPIRED") {
         await this.dropLedger(sha256, src.size, src.name);
-        const fresh = await this.initiate(src, sha256, mime);
-        await this.pushMissing(fresh, src.blob, onProgress);
-        const result = await this.complete(fresh, src.blob, onProgress);
+        const fresh = await this.initiate(src, sha256, mime, signal);
+        await this.pushMissing(fresh, src.blob, onProgress, signal);
+        const result = await this.complete(fresh, src.blob, onProgress, signal);
         await this.dropLedger(sha256, src.size, src.name);
         return { ...result, name: src.name, size: src.size, mime, sha256 };
       }
@@ -174,13 +197,14 @@ export class FileUploader {
       );
   }
 
-  private async hashBlob(blob: Blob, size: number, tick: (done: number) => void): Promise<string> {
+  private async hashBlob(blob: Blob, size: number, tick: (done: number) => void, signal?: AbortSignal): Promise<string> {
     const hasher = new Sha256();
     const stream = (blob.stream?.() ?? undefined) as ReadableStream<Uint8Array> | undefined;
     if (stream && typeof stream.getReader === "function") {
       const reader = stream.getReader();
       let done = 0;
       for (;;) {
+        throwIfAborted(signal);
         const { done: end, value } = await reader.read();
         if (end) break;
         if (value) {
@@ -191,12 +215,13 @@ export class FileUploader {
       }
       return hasher.digestHex();
     }
+    throwIfAborted(signal);
     hasher.update(new Uint8Array(await blob.arrayBuffer()));
     tick(size);
     return hasher.digestHex();
   }
 
-  private async initiate(src: UploadSource, sha256: string, mime: string): Promise<UploadLedger> {
+  private async initiate(src: UploadSource, sha256: string, mime: string, signal?: AbortSignal): Promise<UploadLedger> {
     const res = await this.http.initiateUpload({
       name: src.name,
       size: src.size,
@@ -204,7 +229,9 @@ export class FileUploader {
       chunk_size: this.chunkSize,
       mime,
       expect_message: src.expectMessage ?? true,
+      ...(src.pinned !== undefined ? { pinned: src.pinned } : {}),
     });
+    throwIfAborted(signal);
     const chunkSize = Number(res.chunk_size ?? this.chunkSize);
     const chunkTotal = Number(res.chunk_total ?? planChunks(src.size, chunkSize).length);
     const ledger: UploadLedger = {
@@ -226,6 +253,7 @@ export class FileUploader {
     ledger: UploadLedger,
     blob: Blob,
     onProgress?: (p: UploadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<void> {
     const plan = planChunks(ledger.size, ledger.chunkSize);
     const missing = plan.filter((c) => !ledger.done.includes(c.idx));
@@ -235,6 +263,7 @@ export class FileUploader {
     const queue = [...missing];
     const worker = async (): Promise<void> => {
       for (;;) {
+        throwIfAborted(signal);
         const item = queue.shift();
         if (!item) return;
         const bytes = new Uint8Array(await blob.slice(item.start, item.end).arrayBuffer());
@@ -244,7 +273,7 @@ export class FileUploader {
             `分片长度不符:idx=${item.idx} 期望 ${item.length} 实际 ${bytes.length}`,
           );
         }
-        await this.http.uploadChunk(ledger.fileId, item.idx, bytes, blob.type || undefined);
+        await this.http.uploadChunk(ledger.fileId, item.idx, bytes, blob.type || undefined, signal);
         ledger.done.push(item.idx);
         finished++;
         await this.saveLedger(ledger);
@@ -259,11 +288,13 @@ export class FileUploader {
     ledger: UploadLedger,
     blob: Blob,
     onProgress?: (p: UploadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<Omit<UploadResult, "name" | "size" | "mime" | "sha256">> {
+    throwIfAborted(signal);
     onProgress?.({ phase: "complete", done: 0, total: 1, fileId: ledger.fileId });
     for (let round = 0; ; round++) {
       try {
-        const res = await this.http.completeUpload(ledger.fileId, { sha256: ledger.sha256 });
+        const res = await this.http.completeUpload(ledger.fileId, { sha256: ledger.sha256 }, signal);
         onProgress?.({ phase: "complete", done: 1, total: 1, fileId: ledger.fileId });
         return {
           fileId: ledger.fileId,
@@ -271,6 +302,7 @@ export class FileUploader {
           thumbStatus: res.thumb_status === undefined ? undefined : String(res.thumb_status),
         };
       } catch (e) {
+        if (signal?.aborted || isAbortError(e)) throw e;
         if (!(e instanceof HttpError) || e.code !== "ERR_HASH_MISMATCH" || round >= 2) throw e;
         const bad = Array.isArray(e.extra.bad_chunks) ? (e.extra.bad_chunks as number[]) : [];
         if (bad.length === 0) throw e;
@@ -279,8 +311,9 @@ export class FileUploader {
         const plan = planChunks(ledger.size, ledger.chunkSize).filter((c) => bad.includes(c.idx));
         let finished = ledger.done.length;
         for (const item of plan) {
+          throwIfAborted(signal);
           const bytes = new Uint8Array(await blob.slice(item.start, item.end).arrayBuffer());
-          await this.http.uploadChunk(ledger.fileId, item.idx, bytes);
+          await this.http.uploadChunk(ledger.fileId, item.idx, bytes, undefined, signal);
           ledger.done.push(item.idx);
           finished++;
           await this.saveLedger(ledger);

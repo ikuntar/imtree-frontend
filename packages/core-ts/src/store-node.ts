@@ -75,6 +75,10 @@ export class FileBackedStore implements Store {
     return this.inner.allMeta();
   }
 
+  searchMessages(query: string, opts?: { convId?: string; limit?: number }): Array<{ conv_id: string; msg: StoredMessage }> {
+    return this.inner.searchMessages(query, opts);
+  }
+
   snapshot(): StoreSnapshot {
     return this.inner.snapshot();
   }

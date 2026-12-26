@@ -42,6 +42,8 @@ export type {
   NodeRevokeResponse,
   AdminUserRow,
   AdminUserDetail,
+  AdminOverview,
+  PushSubscriptionRow,
   AdminInviteRow,
   AdminConvRow,
   AdminAuditEntry,
@@ -56,7 +58,7 @@ export { ConvDirectory } from "./convs.ts";
 export type { ConvListItem } from "./convs.ts";
 
 export { ChatService } from "./service.ts";
-export type { ChatServiceOptions, SelfIdentity, ServiceEvent } from "./service.ts";
+export type { ChatServiceOptions, SelfIdentity, ServiceEvent, StorageInfo } from "./service.ts";
 
 export { IdbKv, MemoryKv, KV_STORES } from "./kv.ts";
 export type { KvBackend } from "./kv.ts";

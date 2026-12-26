@@ -85,12 +85,20 @@ export type ServiceEvent =
   | { kind: "renewed"; expiresAt: string }
   | { kind: "error"; error: Error };
 
+export interface StorageInfo {
+  usedBytes: number;
+  quotaBytes: number;
+  maxFileBytes: number;
+  hardCapBytes: number;
+}
+
 export interface SelfIdentity {
   userId: string;
   name: string;
   role: string;
   deviceId: string;
   email: string;
+  storage?: StorageInfo;
 }
 
 export class ChatService {
@@ -269,7 +277,16 @@ export class ChatService {
         role: me.role,
         deviceId: me.device_id,
         email: me.email ?? "",
+        storage: me.storage
+          ? {
+              usedBytes: Number(me.storage.used_bytes ?? 0),
+              quotaBytes: Number(me.storage.quota_bytes ?? 0),
+              maxFileBytes: Number(me.storage.max_file_bytes ?? 0),
+              hardCapBytes: Number(me.storage.hard_cap_bytes ?? 0),
+            }
+          : undefined,
       };
+      this.uploader = null; // 拿到最新 storage 限额后重建上传器
       // 同一后端/同一本地库上若换了账号(如未登出直接重登),清掉上一个人的会话/消息/待发缓存
       const ownerKey = `${(this.opts.logicalServer || this.opts.httpBaseUrl).replace(/\/+$/, "")}|${this.self.userId}`;
       const prev = await this.opts.kv.get("kv", "account_owner");
@@ -285,11 +302,32 @@ export class ChatService {
       }
       this.convs.selfId = this.self.userId;
       await this.opts.kv.put("kv", "account_owner", ownerKey);
+      await this.opts.kv.put("kv", "self_profile", this.self);
     } catch (e) {
       this.emit({ kind: "error", error: e instanceof Error ? e : new Error(String(e)) });
     }
     this.scheduleRenewal(auth);
     await this.refreshConvs();
+  }
+
+  /**
+   * 离线冷启动恢复:在 WS 建链前从本地 kv 恢复 self_profile、user_names 与本地会话/消息缓存。
+   * 返回 true 表示本地已具备完整的缓存身份，可立即进入主界面。
+   */
+  async restoreOfflineCache(): Promise<boolean> {
+    try {
+      const savedSelf = (await this.opts.kv.get("kv", "self_profile")) as SelfIdentity | undefined;
+      if (!savedSelf || !savedSelf.userId) return false;
+      this.self = savedSelf;
+      this.convs.selfId = savedSelf.userId;
+      const savedNames = (await this.opts.kv.get("kv", "user_names")) as Record<string, string> | undefined;
+      this.convs.hydrateNames(savedNames);
+      const items = this.convs.list();
+      this.emit({ kind: "convs", items, names: this.convs.exportNames() });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ---------------------------------------------------------------- 会话
@@ -299,6 +337,7 @@ export class ChatService {
     await this.convs.sync();
     await this.syncAllChanges();
     const names = await this.convs.resolveConvMembers();
+    await this.opts.kv.put("kv", "user_names", names).catch(() => {});
     const items = this.convs.list();
     this.emit({ kind: "convs", items, names });
     return items;
@@ -388,8 +427,62 @@ export class ChatService {
 
   // ---------------------------------------------------------------- 命令
 
-  sendText(convId: string, body: string, opts?: { clientMsgId?: string }): Promise<SendResult> {
+  sendText(convId: string, body: string, opts?: { clientMsgId?: string; head?: Record<string, unknown> }): Promise<SendResult> {
     return this.client.sendText(convId, body, "text", opts);
+  }
+
+  searchLocalMessages(query: string, opts?: { convId?: string; limit?: number }): Array<{ conv_id: string; msg: StoredMessage }> {
+    return this.store.searchMessages(query, opts);
+  }
+
+  async setMemberRole(convId: string, userId: string, role: "admin" | "member"): Promise<void> {
+    await this.http.setMemberRole(convId, bareUserId(userId), role);
+    await this.refreshConvs();
+  }
+
+  async transferOwnership(convId: string, toUserId: string): Promise<void> {
+    await this.http.transferOwnership(convId, bareUserId(toUserId));
+    await this.refreshConvs();
+  }
+
+  inspectQrLogin(requestId: string) {
+    return this.http.inspectQrLogin(requestId);
+  }
+
+  approveQrLogin(requestId: string, sessionTtlSecs = 7200) {
+    return this.http.approveQrLogin(requestId, sessionTtlSecs);
+  }
+
+  rejectQrLogin(requestId: string) {
+    return this.http.rejectQrLogin(requestId);
+  }
+
+  getPushVapidKey() {
+    return this.http.getPushVapidKey();
+  }
+
+  listPushSubscriptions() {
+    return this.http.listPushSubscriptions();
+  }
+
+  upsertPushSubscription(body: Parameters<ImtreeHttp["upsertPushSubscription"]>[0]) {
+    return this.http.upsertPushSubscription(body);
+  }
+
+  deletePushSubscription(id: string) {
+    return this.http.deletePushSubscription(id);
+  }
+
+  testPushNotification(id?: string) {
+    return this.http.testPushNotification(id);
+  }
+
+  adminOverview() {
+    return this.http.adminOverview();
+  }
+
+  adminSetUserQuota(id: string, quotaBytes: number | null) {
+    return this.http.adminSetUserQuota(id, quotaBytes);
   }
 
   async markRead(convId: string, seq: number): Promise<void> {
@@ -442,10 +535,36 @@ export class ChatService {
   /** 群主解散群(p2p 不可解散;不可逆:成员关系清空、历史保留但一律 404)。 */
   // ---------------------------------------------------------------- 管理端(M5)
 
-  /** 我是谁(含 role):界面据此决定"管理"入口出不出。 */
-  async myProfile(): Promise<{ userId: string; name: string; role: string; deviceId: string }> {
+  /** 我是谁(含 role/storage):界面据此决定"管理"入口与配额展示。 */
+  async myProfile(): Promise<{
+    userId: string;
+    name: string;
+    role: string;
+    deviceId: string;
+    email?: string;
+    storage?: StorageInfo;
+  }> {
     const me = await this.http.me();
-    return { userId: me.user_id, name: me.name, role: me.role, deviceId: me.device_id };
+    const storage = me.storage
+      ? {
+          usedBytes: Number(me.storage.used_bytes ?? 0),
+          quotaBytes: Number(me.storage.quota_bytes ?? 0),
+          maxFileBytes: Number(me.storage.max_file_bytes ?? 0),
+          hardCapBytes: Number(me.storage.hard_cap_bytes ?? 0),
+        }
+      : undefined;
+    if (this.self) {
+      this.self.storage = storage;
+      if (me.email !== undefined) this.self.email = me.email;
+    }
+    return {
+      userId: me.user_id,
+      name: me.name,
+      role: me.role,
+      deviceId: me.device_id,
+      email: me.email,
+      storage,
+    };
   }
 
   async adminListUsers(params: { q?: string; role?: "admin" | "member"; status?: "active" | "disabled"; limit?: number; cursor?: string } = {}) {
@@ -564,15 +683,31 @@ export class ChatService {
   async shareService(opts: {
     serviceId: string;
     principal: string;
+    perm?: "svc:connect" | "svc:forward";
     expSeconds?: number;
   }): Promise<{ id: string; exp: number; principal: string }> {
     const r = await this.http.createGrant({
       resource: opts.serviceId.startsWith("svc:") ? opts.serviceId : `svc:${opts.serviceId}`,
       principal: opts.principal,
-      perm: "svc:connect",
+      perm: opts.perm ?? "svc:connect",
       exp_seconds: opts.expSeconds ?? 0,
     });
     return { id: r.id, exp: r.exp ? secToMs(r.exp) : 0, principal: r.principal };
+  }
+
+  /** 把共享目录按 ACL 授权给个人或群(长期策略行;支持多受众)。 */
+  async shareDirectory(opts: {
+    shareId: string;
+    principal: string;
+    perm?: "dav:mount" | "file:read";
+  }): Promise<{ id: string; principal: string }> {
+    const r = await this.http.createGrant({
+      resource: opts.shareId.startsWith("share:") ? opts.shareId : `share:${opts.shareId}`,
+      principal: opts.principal,
+      perm: opts.perm ?? "dav:mount",
+      kind: "acl",
+    });
+    return { id: r.id, principal: r.principal };
   }
 
   /** 撤销授权(幂等:`revoked=false` 表示本来就不存在/已撤销/不是你的)。 */
@@ -730,15 +865,69 @@ export class ChatService {
 
   // ---------------------------------------------------------------- 云盘(M3)
 
-  /** 上传器:复用同一 HTTP 客户端与 KV(账本落盘,刷新/断网后能续传)。 */
+  /** 上传器:复用同一 HTTP 客户端与 KV(账本落盘,刷新/断网后能续传);按 /v1/me.storage 动态注入单文件上限。 */
   private fileUploader(): FileUploader {
-    if (!this.uploader) this.uploader = new FileUploader({ http: this.http, kv: this.opts.kv });
+    if (!this.uploader) {
+      const st = this.self?.storage;
+      this.uploader = new FileUploader({
+        http: this.http,
+        kv: this.opts.kv,
+        ...(st && st.maxFileBytes > 0 ? { maxFileSize: st.maxFileBytes } : {}),
+        ...(st && st.hardCapBytes > 0 ? { hardCap: st.hardCapBytes } : {}),
+      });
+    }
     return this.uploader;
   }
 
-  /** 只上传、不发消息(云盘页用;默认 expectMessage=false)。 */
-  uploadFile(src: UploadSource, onProgress?: (p: UploadProgress) => void): Promise<UploadResult> {
-    return this.fileUploader().upload({ ...src, expectMessage: src.expectMessage ?? false }, onProgress);
+  /** 只上传、不发消息(云盘页用;默认 expectMessage=false, pinned=true 常驻云盘)。 */
+  uploadFile(
+    src: UploadSource,
+    onProgress?: (p: UploadProgress) => void,
+    opts?: { signal?: AbortSignal },
+  ): Promise<UploadResult> {
+    const expectMessage = src.expectMessage ?? false;
+    const pinned = src.pinned ?? !expectMessage;
+    return this.fileUploader().upload({ ...src, expectMessage, pinned }, onProgress, opts);
+  }
+
+  /** 设置/取消云盘常驻标记。 */
+  pinFile(fileId: string, pinned = true): Promise<{ file_id: string; pinned: boolean }> {
+    return this.http.pinFile(fileId, pinned);
+  }
+
+  /** 将云盘中已有文件发到会话(ready 直接挂接;linked 先零上传复制副本再挂接)。 */
+  async sendCloudFileToConv(
+    convId: string,
+    file: { id: string; name: string; mime: string; size: number; status: string },
+  ): Promise<SendResult> {
+    let targetId = file.id;
+    let name = file.name;
+    let mime = file.mime || "application/octet-stream";
+    let size = file.size;
+    let sha256 = "";
+    if (file.status === "linked") {
+      const copied = await this.http.copyFile(file.id);
+      targetId = copied.file_id;
+      name = copied.name || name;
+      mime = copied.mime || mime;
+      size = copied.size || size;
+      sha256 = copied.sha256 || "";
+    }
+    const kind = mime.startsWith("image/") ? "image" : "file";
+    return this.client.sendText(convId, "", kind, {
+      head: {
+        attachments: [
+          {
+            file_id: targetId,
+            kind,
+            name,
+            mime,
+            size,
+            ...(sha256 ? { sha256 } : {}),
+          },
+        ],
+      },
+    });
   }
 
   /**
@@ -751,14 +940,17 @@ export class ChatService {
     opts: {
       caption?: string;
       onProgress?: (p: UploadProgress) => void;
+      signal?: AbortSignal;
+      head?: Record<string, unknown>;
       /** 附加元数据(图片 w/h、音视频 dur):协议允许,≤4000 字节;对端据此预留占位、不跳动。 */
       meta?: Record<string, number | string>;
     } = {},
   ): Promise<{ file: UploadResult; send: SendResult }> {
-    const file = await this.uploadFile({ ...src, expectMessage: true }, opts.onProgress);
+    const file = await this.uploadFile({ ...src, expectMessage: true, pinned: false }, opts.onProgress, { signal: opts.signal });
     const kind = file.mime.startsWith("image/") ? "image" : "file";
     const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
       head: {
+        ...(opts.head ?? {}),
         attachments: [
           {
             file_id: file.fileId,
@@ -773,6 +965,50 @@ export class ChatService {
       },
     });
     return { file, send };
+  }
+
+  /** 批量上传最多 8 个附件并合并成一条消息发出(支持取消,保留分片账本)。 */
+  async sendAttachments(
+    convId: string,
+    sources: Array<{ src: UploadSource; meta?: Record<string, number | string> }>,
+    opts: {
+      caption?: string;
+      head?: Record<string, unknown>;
+      signal?: AbortSignal;
+      onProgress?: (index: number, totalFiles: number, p: UploadProgress) => void;
+    } = {},
+  ): Promise<{ files: UploadResult[]; send: SendResult }> {
+    if (sources.length === 0) throw new Error("没有要发送的文件");
+    if (sources.length > 8) throw new Error("单条消息最多发送 8 个附件");
+    const files: UploadResult[] = [];
+    const attachments: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < sources.length; i++) {
+      const { src, meta } = sources[i];
+      const file = await this.uploadFile(
+        { ...src, expectMessage: true, pinned: false },
+        (p) => opts.onProgress?.(i, sources.length, p),
+        { signal: opts.signal },
+      );
+      files.push(file);
+      const itemKind = file.mime.startsWith("image/") ? "image" : "file";
+      attachments.push({
+        file_id: file.fileId,
+        kind: itemKind,
+        name: file.name,
+        mime: file.mime,
+        size: file.size,
+        sha256: file.sha256,
+        ...(meta ?? {}),
+      });
+    }
+    const kind = attachments.every((a) => a.kind === "image") ? "image" : "file";
+    const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
+      head: {
+        ...(opts.head ?? {}),
+        attachments,
+      },
+    });
+    return { files, send };
   }
 
   /** 下载:必须带 Bearer → 一律 fetch 成 Blob(`<a href>` 带不了头)。 */
@@ -811,10 +1047,16 @@ export class ChatService {
     }
   }
 
-  /** 我的文件列表(云盘页)。 */
+  /** 我的文件列表(云盘页,仅数组,向后兼容)。 */
   async listFiles(params: { status?: "ready" | "linked" | "deleted"; limit?: number; cursor?: string } = {}) {
     const r = await this.http.files(params);
     return r.files ?? [];
+  }
+
+  /** 我的文件列表(保留分页游标 nextCursor)。 */
+  async listFilesPage(params: { status?: "ready" | "linked" | "deleted"; limit?: number; cursor?: string } = {}) {
+    const r = await this.http.files(params);
+    return { files: r.files ?? [], nextCursor: r.next_cursor ?? "" };
   }
 
   /**

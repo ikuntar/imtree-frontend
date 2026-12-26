@@ -22,8 +22,11 @@ export interface ConvListItem {
   type: string;
   /** 群名;p2p 为空串(界面显示对端用户名)。 */
   name: string;
+  /** 成员裸 id 列表。 */
   members: string[];
-  /** 我在该会话的角色(第三批 #5):v1 只会出现 owner/member。 */
+  /** 成员角色映射(user_id → owner|admin|member)。 */
+  membersRoles?: Record<string, "owner" | "admin" | "member">;
+  /** 我在该会话的角色(第三批 #5)。 */
   myRole: "owner" | "admin" | "member";
   /** 被管理员冻结(只读):发新消息/加人/踢人/改名会被拒,撤回仍可(消息不可编辑)。 */
   frozen: boolean;
@@ -77,6 +80,7 @@ export class ConvDirectory {
           type: r.type,
           name: r.name ?? "",
           members: (r.members ?? []).map(bareUserId),
+          members_roles: normalizeRoles((r as { members_roles?: Record<string, string> }).members_roles),
           members_read: normalizeReads(r.members_read),
           updated_ts: Number(r.updated_ts ?? 0),
           rev: Number((r as { rev?: number }).rev ?? 0),
@@ -127,6 +131,7 @@ export class ConvDirectory {
         type: meta?.type ?? "p2p",
         name: meta?.name ?? "",
         members,
+        membersRoles: meta?.members_roles,
         myRole: meta?.myRole ?? "member",
         frozen: Boolean(meta?.frozen),
         rev: meta?.rev ?? 0,
@@ -143,6 +148,19 @@ export class ConvDirectory {
   unread(convId: string): number {
     const state = this.store.getConv(convId);
     return Math.max(0, (state?.maxSeq ?? 0) - (state?.lastReadSeq ?? 0));
+  }
+
+  /** 导出当前缓存的 user_id → name 映射(持久化用)。 */
+  exportNames(): Record<string, string> {
+    return Object.fromEntries(this.names);
+  }
+
+  /** 恢复持久化缓存的 user_id → name 映射(离线冷启动用)。 */
+  hydrateNames(raw: Record<string, string> | undefined): void {
+    if (!raw) return;
+    for (const [k, v] of Object.entries(raw)) {
+      if (k && typeof v === "string" && v) this.names.set(bareUserId(k), v);
+    }
   }
 
   /** 单个用户名(缓存命中直接返回;未命中返回 undefined,由界面触发 resolveNames)。 */
@@ -189,4 +207,15 @@ function normalizeReads(raw: Record<string, number> | undefined): Record<string,
     out[bareUserId(k)] = Number(v);
   }
   return out;
+}
+
+function normalizeRoles(raw: Record<string, string> | undefined): Record<string, "owner" | "admin" | "member"> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const out: Record<string, "owner" | "admin" | "member"> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === "owner" || v === "admin" || v === "member") {
+      out[bareUserId(k)] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }

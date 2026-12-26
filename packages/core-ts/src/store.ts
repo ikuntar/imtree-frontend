@@ -48,6 +48,8 @@ export interface ConvMeta {
   name: string;
   /** 成员裸 user_id(服务端按角色排序)。 */
   members: string[];
+  /** 成员角色映射(user_id → owner|admin|member)。 */
+  members_roles?: Record<string, "owner" | "admin" | "member">;
   /** 各成员已读水位(`user_id → last_read_seq`),用于「对端已读」。 */
   members_read: Record<string, number>;
   /** 最后一条非墓碑消息时间(epoch **毫秒**;服务端字段,仅作分页序,本地排序另算)。 */
@@ -72,6 +74,8 @@ export interface Store {
   getMeta(convId: string): ConvMeta | undefined;
   putMeta(meta: ConvMeta): void;
   allMeta(): ConvMeta[];
+  /** 本地全文子串搜索(正文 + 附件名),按时间倒序,默认上限 50。 */
+  searchMessages(query: string, opts?: { convId?: string; limit?: number }): Array<{ conv_id: string; msg: StoredMessage }>;
   /** 快照(落盘/IndexedDB 持久化用)。 */
   snapshot(): StoreSnapshot;
   /** 从快照恢复(幂等:重复恢复同一快照结果一致)。 */
@@ -170,6 +174,36 @@ export class MemoryStore implements Store {
 
   allMeta(): ConvMeta[] {
     return [...this.metas.values()];
+  }
+
+  searchMessages(query: string, opts: { convId?: string; limit?: number } = {}): Array<{ conv_id: string; msg: StoredMessage }> {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const limit = Math.max(1, opts.limit ?? 50);
+    const hits: Array<{ conv_id: string; msg: StoredMessage }> = [];
+    const entries: Array<[string, Map<number, StoredMessage>]> = opts.convId
+      ? (this.msgs.has(opts.convId) ? [[opts.convId, this.msgs.get(opts.convId)!]] : [])
+      : [...this.msgs.entries()];
+    for (const [convId, box] of entries) {
+      for (const m of box.values()) {
+        if (m.tombstone || m.kind === "revoke") continue;
+        const bodyHit = typeof m.body === "string" && m.body.toLowerCase().includes(q);
+        let attHit = false;
+        const atts = m.head && Array.isArray(m.head.attachments) ? m.head.attachments : undefined;
+        if (atts) {
+          for (const a of atts) {
+            const name = a && typeof a === "object" && "name" in a ? String((a as { name?: unknown }).name ?? "") : "";
+            if (name && name.toLowerCase().includes(q)) {
+              attHit = true;
+              break;
+            }
+          }
+        }
+        if (bodyHit || attHit) hits.push({ conv_id: convId, msg: m });
+      }
+    }
+    hits.sort((a, b) => (b.msg.msg_ts ?? 0) - (a.msg.msg_ts ?? 0) || b.msg.seq - a.msg.seq);
+    return hits.slice(0, limit);
   }
 
   snapshot(): StoreSnapshot {

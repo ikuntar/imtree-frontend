@@ -216,7 +216,49 @@ export interface AdminUserDetail extends AdminUserRow {
   disabled_at: number;
   devices: Array<{ id: string; ua: string; last_seen: number; revoked: boolean }>;
   conv_count: number;
-  storage?: { used_bytes: number; quota_bytes: number };
+  storage?: {
+    used_bytes: number;
+    quota_bytes: number;
+    quota_is_custom?: boolean;
+    default_quota_bytes?: number;
+    effective_quota_bytes?: number;
+  };
+}
+
+export interface PushSubscriptionRow {
+  id: string;
+  device_id: string;
+  kind: "webpush" | "unifiedpush" | "webhook";
+  endpoint: string;
+  fail_count: number;
+  disabled: boolean;
+  has_secret: boolean;
+  created_at: number;
+  updated_at: number;
+  last_ok_at: number;
+}
+
+export interface AdminOverview {
+  counts: {
+    users_total: number;
+    users_disabled: number;
+    convs_total: number;
+    messages_total: number;
+    files_ready: number;
+    files_pinned: number;
+    blob_bytes: number;
+    push_subs_active: number;
+    temp_shares_active: number;
+    audit_last_24h: number;
+    schema_version: number;
+  };
+  online: { users: number; agents: number; nodes: number };
+  disk?: { level?: string; used_pct?: number; free_bytes?: number; total_bytes?: number } | null;
+  backup?: { snapshots?: number; missing_manifests?: number; latest_snapshot_unix?: number; latest_size_bytes?: number } | null;
+  mail?: { enabled?: boolean; sent_today?: number; failed_today?: number; daily_limit?: number; remaining_today?: number } | null;
+  push: { enabled: boolean; active_subscriptions: number };
+  uptime_secs: number;
+  schema_version: number;
 }
 
 export interface AdminInviteRow {
@@ -354,6 +396,8 @@ export interface RequestOptions {
   noRetry?: boolean;
   /** 额外请求头(分片上传要按片声明 Content-Type;信封错误时仍按码表处理)。 */
   headers?: Record<string, string>;
+  /** 外部取消信号(上传取消等)。 */
+  signal?: AbortSignal;
 }
 
 export class ImtreeHttp {
@@ -416,7 +460,19 @@ export class ImtreeHttp {
   // ---------------------------------------------------------------- 端点便捷封装
 
   /** GET /v1/me(当前身份;device_id = access 所属设备)。 */
-  me(): Promise<{ user_id: string; name: string; role: string; device_id: string; email?: string }> {
+  me(): Promise<{
+    user_id: string;
+    name: string;
+    role: string;
+    device_id: string;
+    email?: string;
+    storage?: {
+      used_bytes: number;
+      quota_bytes: number;
+      max_file_bytes: number;
+      hard_cap_bytes: number;
+    };
+  }> {
     return this.get("/v1/me");
   }
 
@@ -427,6 +483,7 @@ export class ImtreeHttp {
       type: string;
       name: string;
       members: string[];
+      members_roles?: Record<string, string>;
       members_read: Record<string, number>;
       max_seq: number;
       last_read_seq: number;
@@ -448,6 +505,125 @@ export class ImtreeHttp {
   /** POST /v1/convs/{id}/name(仅群 owner/群 admin)。 */
   renameConv(convId: string, name: string): Promise<{ status?: string }> {
     return this.post(`/v1/convs/${encodeURIComponent(convId)}/name`, { name });
+  }
+
+  /** POST /v1/convs/{id}/members/{uid}/role(仅群主可设/取消管理员)。 */
+  setMemberRole(convId: string, userId: string, role: "admin" | "member"): Promise<{ conv_id: string; user_id: string; role: string }> {
+    return this.post(`/v1/convs/${encodeURIComponent(convId)}/members/${encodeURIComponent(userId)}/role`, { role });
+  }
+
+  /** POST /v1/convs/{id}/transfer(群主转让群主)。 */
+  transferOwnership(convId: string, toUserId: string): Promise<{ conv_id: string; new_owner: string; old_owner: string }> {
+    return this.post(`/v1/convs/${encodeURIComponent(convId)}/transfer`, { to_user_id: toUserId });
+  }
+
+  // ---------------------------------------------------------------- 扫码临时登录
+
+  startQrLogin(body: { device_id?: string; device_name?: string; ua?: string } = {}): Promise<{
+    request_id: string;
+    poll_secret: string;
+    qr_url: string;
+    expires_at: number;
+    expires_in: number;
+  }> {
+    return this.post("/v1/qr/login/start", body, { noRetry: true });
+  }
+
+  pollQrLoginStatus(requestId: string, pollSecret: string): Promise<{
+    request_id: string;
+    status: "pending" | "approved" | "rejected" | "expired" | "consumed";
+    expires_at: number;
+  }> {
+    return this.get(`/v1/qr/login/${encodeURIComponent(requestId)}/status`, {
+      noRetry: true,
+      headers: { "X-QR-Poll-Secret": pollSecret },
+    });
+  }
+
+  redeemQrLogin(requestId: string, pollSecret: string): Promise<{
+    user_id: string;
+    device_id: string;
+    access_token: string;
+    refresh_token: string;
+    expires_at: string;
+    session_max_exp: number;
+  }> {
+    return this.post(
+      `/v1/qr/login/${encodeURIComponent(requestId)}/redeem`,
+      {},
+      { noRetry: true, headers: { "X-QR-Poll-Secret": pollSecret } },
+    );
+  }
+
+  inspectQrLogin(requestId: string): Promise<{
+    request_id: string;
+    device_name: string;
+    ua: string;
+    ip: string;
+    status: "pending" | "approved" | "rejected" | "expired" | "consumed";
+    expires_at: number;
+  }> {
+    return this.get(`/v1/qr/login/${encodeURIComponent(requestId)}`, { noRetry: true });
+  }
+
+  approveQrLogin(requestId: string, sessionTtlSecs = 7200): Promise<{
+    request_id: string;
+    status: string;
+    session_ttl_secs: number;
+  }> {
+    return this.post(
+      `/v1/qr/login/${encodeURIComponent(requestId)}/approve`,
+      { session_ttl_secs: sessionTtlSecs },
+      { noRetry: true },
+    );
+  }
+
+  rejectQrLogin(requestId: string): Promise<{ request_id: string; status: string }> {
+    return this.post(`/v1/qr/login/${encodeURIComponent(requestId)}/reject`, {}, { noRetry: true });
+  }
+
+  // ---------------------------------------------------------------- 离线唤醒推送
+
+  getPushVapidKey(): Promise<{ enabled: boolean; public_key: string }> {
+    return this.get("/v1/push/vapid-key", { noRetry: true });
+  }
+
+  listPushSubscriptions(): Promise<{ subscriptions: PushSubscriptionRow[] }> {
+    return this.get("/v1/push/subscriptions", { noRetry: true });
+  }
+
+  upsertPushSubscription(body: {
+    kind: "webpush" | "unifiedpush" | "webhook";
+    endpoint: string;
+    p256dh?: string;
+    auth_secret?: string;
+    secret_token?: string;
+  }): Promise<{ id: string; device_id: string; kind: string; endpoint: string }> {
+    return this.post("/v1/push/subscriptions", body, { noRetry: true });
+  }
+
+  deletePushSubscription(id: string): Promise<{ id: string; deleted: boolean }> {
+    return this.del(`/v1/push/subscriptions/${encodeURIComponent(id)}`, { noRetry: true });
+  }
+
+  testPushNotification(id?: string): Promise<{ ok: boolean; status: number; error?: string }> {
+    return this.post("/v1/push/test", id ? { id } : {}, { noRetry: true });
+  }
+
+  // ---------------------------------------------------------------- 管理台概览 / 配额
+
+  adminOverview(): Promise<AdminOverview> {
+    return this.get("/v1/admin/overview", { noRetry: true });
+  }
+
+  adminSetUserQuota(id: string, quotaBytes: number | null): Promise<{
+    user_id: string;
+    quota_bytes: number;
+    quota_is_custom: boolean;
+    default_quota_bytes: number;
+    effective_quota_bytes: number;
+  }> {
+    return this.put(`/v1/admin/users/${encodeURIComponent(id)}/quota`, { quota_bytes: quotaBytes }, { noRetry: true });
   }
 
   /** GET /v1/users(二选一:q 模糊 或 ids 批量)。 */
@@ -499,6 +675,7 @@ export class ImtreeHttp {
       conv_id?: string;
       created_at: number;
       hold_until?: number;
+      pinned?: boolean;
       thumb_status?: string;
     }>;
     next_cursor?: string;
@@ -511,6 +688,23 @@ export class ImtreeHttp {
     return this.get(`/files${q ? `?${q}` : ""}`);
   }
 
+  /** POST /files/{id}/pin —— 设置/取消云盘常驻(豁免 48h GC)。 */
+  pinFile(fileId: string, pinned = true): Promise<{ file_id: string; pinned: boolean }> {
+    return this.post(`/files/${encodeURIComponent(fileId)}/pin`, { pinned }, { noRetry: true });
+  }
+
+  /** POST /files/{id}/copy —— 复制本人已有文件出独立 ready 副本(零上传转发到会话)。 */
+  copyFile(fileId: string): Promise<{
+    file_id: string;
+    name: string;
+    size: number;
+    mime: string;
+    sha256: string;
+    status: string;
+  }> {
+    return this.post(`/files/${encodeURIComponent(fileId)}/copy`, {}, { noRetry: true });
+  }
+
   /** POST /files —— initiate(未知字段被忽略;`chunks` 恒空 → 续传账在客户端,见 files.ts)。 */
   initiateUpload(body: {
     name: string;
@@ -519,6 +713,7 @@ export class ImtreeHttp {
     chunk_size?: number;
     mime?: string;
     expect_message?: boolean;
+    pinned?: boolean;
   }): Promise<{ file_id: string; upload_url: string; chunk_size: number; chunk_total: number; chunks: unknown[] }> {
     // 429 KindUpload(10/分钟)不该被自动重放:重试只会更慢,交给界面提示
     return this.post("/files", body, { noRetry: true });
@@ -530,12 +725,14 @@ export class ImtreeHttp {
     idx: number,
     bytes: Uint8Array,
     mime?: string,
+    signal?: AbortSignal,
   ): Promise<{ file_id: string; idx: number; size: number; received: boolean }> {
     const headers: Record<string, string> = {};
     if (mime) headers["Content-Type"] = mime;
     return this.request("PUT", `/files/${encodeURIComponent(fileId)}/chunks/${idx}`, bytes, {
       timeoutMs: 120000,
       headers,
+      signal,
     });
   }
 
@@ -543,8 +740,13 @@ export class ImtreeHttp {
   completeUpload(
     fileId: string,
     body: { sha256?: string; chunks?: Array<{ idx: number; hash: string }> } = {},
+    signal?: AbortSignal,
   ): Promise<{ file_id: string; status: string; size?: number; thumb_status?: string }> {
-    return this.post(`/files/${encodeURIComponent(fileId)}/complete`, body, { noRetry: true, timeoutMs: 120000 });
+    return this.post(`/files/${encodeURIComponent(fileId)}/complete`, body, {
+      noRetry: true,
+      timeoutMs: 120000,
+      signal,
+    });
   }
 
   /** DELETE /files/{id} —— 删自己的文件(释放配额;历史消息里留"已删除"墓碑)。 */
@@ -630,7 +832,7 @@ export class ImtreeHttp {
   createGrant(body: {
     resource: string;
     principal: string;
-    perm?: "svc:connect" | "dav:mount" | "file:read";
+    perm?: "svc:connect" | "svc:forward" | "dav:mount" | "file:read";
     /** acl=长期策略(exp 恒 0);缺省 token。share: 资源缺省按 acl。 */
     kind?: "token" | "acl";
     exp_seconds?: number;
@@ -783,6 +985,28 @@ export class ImtreeHttp {
     return this.post(
       "/v1/auth/email-code",
       { email: email.trim().toLowerCase(), purpose: "register", invite_code: inviteCode },
+      { noRetry: true },
+    );
+  }
+
+  /** POST /v1/auth/email-code —— 发送忘记密码邮箱验证码。 */
+  sendResetPasswordEmailCode(email: string): Promise<{ status: string; cooldown_secs: number }> {
+    return this.post(
+      "/v1/auth/email-code",
+      { email: email.trim().toLowerCase(), purpose: "reset_password" },
+      { noRetry: true },
+    );
+  }
+
+  /** POST /v1/auth/password-reset —— 凭邮箱验证码重设口令(未登录)。 */
+  resetPasswordByEmailCode(
+    email: string,
+    code: string,
+    newPassword: string,
+  ): Promise<{ status: string }> {
+    return this.post(
+      "/v1/auth/password-reset",
+      { email: email.trim().toLowerCase(), code: code.trim(), new_password: newPassword },
       { noRetry: true },
     );
   }
@@ -973,6 +1197,15 @@ export class ImtreeHttp {
       }
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const extSignal = opts.signal;
+      const onExtAbort = () => controller.abort(extSignal?.reason);
+      if (extSignal) {
+        if (extSignal.aborted) {
+          clearTimeout(timer);
+          throw extSignal.reason instanceof Error ? extSignal.reason : new DOMException("已取消", "AbortError");
+        }
+        extSignal.addEventListener("abort", onExtAbort, { once: true });
+      }
       let res: Response;
       try {
         res = await this.fetchImpl(this.baseUrl + path, {
@@ -983,12 +1216,17 @@ export class ImtreeHttp {
         });
       } catch (e) {
         clearTimeout(timer);
+        if (extSignal) extSignal.removeEventListener("abort", onExtAbort);
+        if (extSignal?.aborted) {
+          throw extSignal.reason instanceof Error ? extSignal.reason : new DOMException("已取消", "AbortError");
+        }
         // 网络层错误:不算 5xx,按可重试处理(断网/超时)
         if (attempt >= maxAttempts) throw new Error(`HTTP 请求失败(${method} ${path}):${(e as Error).message}`);
         await sleep(backoffMs(attempt, undefined, this.opts.maxBackoffMs));
         continue;
       }
       clearTimeout(timer);
+      if (extSignal) extSignal.removeEventListener("abort", onExtAbort);
 
       if (res.ok) return res;
 
