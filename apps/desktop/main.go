@@ -9,11 +9,21 @@ package main
 
 import (
 	"embed"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
+
+func hasArg(flag string) bool {
+	for _, a := range os.Args[1:] {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
 
 // 前端产物在打包前由 scripts/desktop-build.sh 从 apps/web/dist 拷到 frontend/dist。
 //
@@ -26,18 +36,27 @@ func main() {
 		Title:     "imtree",
 		// 尺寸是 DIP:150% 缩放的 1920x1080 屏上,1280x860 会被放大成 1920x1290 物理像素,
 		// 比屏幕还高 200px(实测底部被裁)。默认最大化,窗口尺寸只作为"未最大化"时的下限。
-		WindowStartState: options.Maximised,
-		Width:     1180,
-		Height:    760,
-		MinWidth:  960,
-		MinHeight: 640,
+		WindowStartState:  options.Maximised,
+		Width:             1180,
+		Height:            760,
+		MinWidth:          960,
+		MinHeight:         640,
+		StartHidden:       hasArg("--minimized"),
+		// 保持 false:Wails Windows 实现里 HideWindowOnClose=true 会跳过 OnBeforeClose;
+		// 关闭最小化到托盘由 app.beforeClose 统一控制。
+		HideWindowOnClose: false,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		// 骨架无品牌色(DESIGN achromatic-ledger):窗口底色用地面色,避免白闪
 		BackgroundColour: &options.RGBA{R: 242, G: 244, B: 246, A: 1},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               "com.imtree.desktop",
+			OnSecondInstanceLaunch: app.onSecondInstance,
+		},
 		Bind: []interface{}{
 			app,
 		},

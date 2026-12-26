@@ -17,7 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"imtreefrontend/desktop/internal/engine"
@@ -46,16 +48,23 @@ type App struct {
 	proxyURL string
 	proxySrv *proxy.Server
 	// 聚合挂载根:多个共享目录挂在一个本地根下,Windows 只挂一个盘符(W:)
-	mountSrv    *mount.Server
-	mountToken  string
+	mountSrv     *mount.Server
+	mountToken   string
 	mountedDrive string
+	// 常驻托盘与偏好
+	tray        *trayController
+	quitting    atomic.Bool
+	closeToTray bool
 }
 
 // EngineStatus 是给界面看的状态快照(不含凭据)。字段名与 internal/engine.Status 一致。
 type EngineStatus = engine.Status
 
 func NewApp() *App {
-	a := &App{}
+	prefs := loadPrefs()
+	a := &App{
+		closeToTray: prefs.CloseToTray,
+	}
 	a.mgr = engine.New(func(ev engine.Event) {
 		if a.ctx == nil {
 			return
@@ -76,11 +85,101 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.tray = startTray(func() {
+		a.showMainWindow()
+	}, func() {
+		a.QuitApp()
+	})
 	runtime.EventsEmit(ctx, "engine:status", a.mgr.Status())
 	runtime.EventsEmit(ctx, "node:status", a.nodeMgr.Status())
 }
 
+func (a *App) beforeClose(ctx context.Context) bool {
+	if !a.quitting.Load() && a.GetCloseToTray() {
+		runtime.WindowHide(ctx)
+		return true
+	}
+	return false
+}
+
+func (a *App) showMainWindow() {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowShow(a.ctx)
+	runtime.WindowUnminimise(a.ctx)
+	bringWindowToFront()
+}
+
+func parseConvArg(args []string) string {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "--conv=") {
+			return strings.TrimSpace(strings.TrimPrefix(arg, "--conv="))
+		}
+		if strings.HasPrefix(arg, "imtree:conv=") {
+			return strings.TrimSpace(strings.TrimPrefix(arg, "imtree:conv="))
+		}
+	}
+	return ""
+}
+
+func (a *App) onSecondInstance(data options.SecondInstanceData) {
+	a.showMainWindow()
+	if convID := parseConvArg(data.Args); convID != "" && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:open-conv", convID)
+	}
+}
+
+// QuitApp 真正退出应用(跳过关闭最小化到托盘)。
+func (a *App) QuitApp() {
+	a.quitting.Store(true)
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+// GetCloseToTray 返回关闭窗口时是否最小化到托盘。
+func (a *App) GetCloseToTray() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.closeToTray
+}
+
+// SetCloseToTray 设置并持久化关闭窗口时最小化到托盘。
+func (a *App) SetCloseToTray(v bool) error {
+	a.mu.Lock()
+	a.closeToTray = v
+	a.mu.Unlock()
+	return savePrefs(desktopPrefs{CloseToTray: v})
+}
+
+// GetAutoStart 查询当前开机自启状态(Windows 注册表)。
+func (a *App) GetAutoStart() bool {
+	return getAutoStartEnabled()
+}
+
+// SetAutoStart 开关开机自启(Windows 注册表,默认关闭)。
+func (a *App) SetAutoStart(enable bool) error {
+	return setAutoStartEnabled(enable)
+}
+
+// Notify 弹出系统通知(Windows Toast)。
+func (a *App) Notify(title, body, convID string) error {
+	return sendDesktopToast(title, body, convID)
+}
+
+// FocusConv 唤醒主窗口并跳转到指定会话。
+func (a *App) FocusConv(convID string) {
+	a.showMainWindow()
+	if convID != "" && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:open-conv", convID)
+	}
+}
+
 func (a *App) shutdown(_ context.Context) {
+	if a.tray != nil {
+		a.tray.stop()
+	}
 	a.mu.Lock()
 	mounted := a.mountedDrive
 	a.mu.Unlock()
