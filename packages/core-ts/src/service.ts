@@ -948,23 +948,29 @@ export class ChatService {
   ): Promise<{ file: UploadResult; send: SendResult }> {
     const file = await this.uploadFile({ ...src, expectMessage: true, pinned: false }, opts.onProgress, { signal: opts.signal });
     const kind = file.mime.startsWith("image/") ? "image" : "file";
-    const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
-      head: {
-        ...(opts.head ?? {}),
-        attachments: [
-          {
-            file_id: file.fileId,
-            kind,
-            name: file.name,
-            mime: file.mime,
-            size: file.size,
-            sha256: file.sha256,
-            ...(opts.meta ?? {}),
-          },
-        ],
-      },
-    });
-    return { file, send };
+    try {
+      const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
+        head: {
+          ...(opts.head ?? {}),
+          attachments: [
+            {
+              file_id: file.fileId,
+              kind,
+              name: file.name,
+              mime: file.mime,
+              size: file.size,
+              sha256: file.sha256,
+              ...(opts.meta ?? {}),
+            },
+          ],
+        },
+      });
+      return { file, send };
+    } catch (e) {
+      // 消息没发出去：上传好的文件是孤儿（30 天 hold 还占配额），尽力删掉再抛。
+      await this.http.deleteFile(file.fileId).catch(() => {});
+      throw e;
+    }
   }
 
   /** 批量上传最多 8 个附件并合并成一条消息发出(支持取消,保留分片账本)。 */
@@ -982,32 +988,39 @@ export class ChatService {
     if (sources.length > 8) throw new Error("单条消息最多发送 8 个附件");
     const files: UploadResult[] = [];
     const attachments: Array<Record<string, unknown>> = [];
-    for (let i = 0; i < sources.length; i++) {
-      const { src, meta } = sources[i];
-      const file = await this.uploadFile(
-        { ...src, expectMessage: true, pinned: false },
-        (p) => opts.onProgress?.(i, sources.length, p),
-        { signal: opts.signal },
-      );
-      files.push(file);
-      const itemKind = file.mime.startsWith("image/") ? "image" : "file";
-      attachments.push({
-        file_id: file.fileId,
-        kind: itemKind,
-        name: file.name,
-        mime: file.mime,
-        size: file.size,
-        sha256: file.sha256,
-        ...(meta ?? {}),
+    let send: SendResult;
+    try {
+      for (let i = 0; i < sources.length; i++) {
+        const { src, meta } = sources[i];
+        const file = await this.uploadFile(
+          { ...src, expectMessage: true, pinned: false },
+          (p) => opts.onProgress?.(i, sources.length, p),
+          { signal: opts.signal },
+        );
+        files.push(file);
+        const itemKind = file.mime.startsWith("image/") ? "image" : "file";
+        attachments.push({
+          file_id: file.fileId,
+          kind: itemKind,
+          name: file.name,
+          mime: file.mime,
+          size: file.size,
+          sha256: file.sha256,
+          ...(meta ?? {}),
+        });
+      }
+      const kind = attachments.every((a) => a.kind === "image") ? "image" : "file";
+      send = await this.client.sendText(convId, opts.caption ?? "", kind, {
+        head: {
+          ...(opts.head ?? {}),
+          attachments,
+        },
       });
+    } catch (e) {
+      // 取消/失败时已 complete 的文件不会随消息发出：尽力删除，避免留下占配额的孤儿文件。
+      await Promise.all(files.map((f) => this.http.deleteFile(f.fileId).catch(() => {})));
+      throw e;
     }
-    const kind = attachments.every((a) => a.kind === "image") ? "image" : "file";
-    const send = await this.client.sendText(convId, opts.caption ?? "", kind, {
-      head: {
-        ...(opts.head ?? {}),
-        attachments,
-      },
-    });
     return { files, send };
   }
 

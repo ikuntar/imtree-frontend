@@ -54,6 +54,9 @@ export interface UploadLedger {
   /** 已确认成功的分片下标。 */
   done: number[];
   createdAt: number;
+  /** 首次 initiate 时的上传意图：复用账本前必须核对，否则会把云盘常驻/会话附件语义串用。 */
+  expectMessage?: boolean;
+  pinned?: boolean;
 }
 
 export class UploadError extends Error {
@@ -157,11 +160,23 @@ export class FileUploader {
     const mime = src.mime || "application/octet-stream";
 
     throwIfAborted(signal);
+    const expectMessage = src.expectMessage ?? true;
+    const pinned = src.pinned ?? false;
+    const intentSrc: UploadSource = { ...src, expectMessage, pinned };
     let ledger = await this.loadLedger(sha256, src.size, src.name);
+    if (
+      ledger &&
+      (ledger.expectMessage !== undefined || ledger.pinned !== undefined) &&
+      ((ledger.expectMessage ?? true) !== expectMessage || Boolean(ledger.pinned) !== pinned)
+    ) {
+      // 同一内容换了上传意图(如曾取消的云盘上传 → 当附件发送)：旧 file_id 的 flags 不对，丢弃账本重新 initiate。
+      await this.dropLedger(sha256, src.size, src.name);
+      ledger = null;
+    }
     if (ledger) {
       onProgress?.({ phase: "chunk", done: ledger.done.length, total: ledger.chunkTotal, fileId: ledger.fileId });
     } else {
-      ledger = await this.initiate(src, sha256, mime, signal);
+      ledger = await this.initiate(intentSrc, sha256, mime, signal);
     }
 
     try {
@@ -175,7 +190,7 @@ export class FileUploader {
       // 上传会话过期:服务端已经把这条 uploading 行清掉了 —— 丢账重开一次(仅一次)
       if (e instanceof HttpError && e.code === "ERR_UPLOAD_EXPIRED") {
         await this.dropLedger(sha256, src.size, src.name);
-        const fresh = await this.initiate(src, sha256, mime, signal);
+        const fresh = await this.initiate({ ...src, expectMessage, pinned }, sha256, mime, signal);
         await this.pushMissing(fresh, src.blob, onProgress, signal);
         const result = await this.complete(fresh, src.blob, onProgress, signal);
         await this.dropLedger(sha256, src.size, src.name);
@@ -243,6 +258,8 @@ export class FileUploader {
       chunkTotal,
       done: [],
       createdAt: this.now(),
+      expectMessage: src.expectMessage ?? true,
+      pinned: src.pinned ?? false,
     };
     await this.saveLedger(ledger);
     return ledger;

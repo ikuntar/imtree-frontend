@@ -112,6 +112,86 @@ describe("Phase 2 IM core helpers", () => {
     assert.deepEqual(uploadedIdx, [0, 1, 1, 2]);
   });
 
+  it("FileUploader drops ledger when upload intent flags change (pinned/expectMessage)", async () => {
+    const kv = new MemoryKv();
+    const initBodies: Array<Record<string, unknown>> = [];
+    const ac = new AbortController();
+    let fileSeq = 0;
+    const http = new ImtreeHttp({
+      baseUrl: "https://example.test",
+      accessToken: () => "tok",
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/files") && init?.method === "POST") {
+          initBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+          fileSeq++;
+          return new Response(
+            JSON.stringify({ file_id: `f-${fileSeq}`, upload_url: `/files/f-${fileSeq}`, chunk_size: 4, chunk_total: 3, chunks: [] }),
+            { status: 200 },
+          );
+        }
+        const m = url.match(/\/files\/(f-\d+)\/chunks\/(\d+)$/);
+        if (m) {
+          const idx = Number(m[2]);
+          if (fileSeq === 1 && idx === 0) {
+            ac.abort();
+            throw new DOMException("aborted", "AbortError");
+          }
+          return new Response(JSON.stringify({ file_id: m[1], idx, size: 4, received: true }), { status: 200 });
+        }
+        if (url.endsWith("/complete")) {
+          const id = url.match(/\/files\/(f-\d+)\/complete$/)?.[1] ?? "";
+          return new Response(JSON.stringify({ file_id: id, status: "ready" }), { status: 200 });
+        }
+        return new Response("{}", { status: 200 });
+      },
+    });
+    const uploader = new FileUploader({ http, kv, chunkSize: 4, concurrency: 1 });
+    const blob = new Blob([new Uint8Array(12).fill(9)]);
+    // 1) 云盘上传（pinned=true, expect_message=false）被取消，留下账本
+    await assert.rejects(
+      () =>
+        uploader.upload(
+          { name: "same.bin", size: 12, blob, expectMessage: false, pinned: true },
+          undefined,
+          { signal: ac.signal },
+        ),
+      (e: Error) => e.name === "AbortError",
+    );
+    // 2) 同一内容改当会话附件发（expect_message=true, pinned=false）：必须丢弃旧账本重新 initiate
+    const res = await uploader.upload({ name: "same.bin", size: 12, blob, expectMessage: true, pinned: false });
+    assert.equal(res.fileId, "f-2");
+    assert.equal(initBodies.length, 2);
+    assert.equal(initBodies[0].pinned, true);
+    assert.equal(initBodies[0].expect_message, false);
+    assert.equal(initBodies[1].pinned, false);
+    assert.equal(initBodies[1].expect_message, true);
+  });
+
+  it("ImtreeHttp.redeemQrLogin sends poll_secret in body and header", async () => {
+    const calls: Array<{ url: string; body: unknown; header: string | null }> = [];
+    const http = new ImtreeHttp({
+      baseUrl: "https://example.test",
+      accessToken: () => undefined,
+      fetchImpl: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+          header: headers.get("X-QR-Poll-Secret"),
+        });
+        return new Response(JSON.stringify({ user_id: "u1" }), { status: 200 });
+      },
+    });
+    await http.redeemQrLogin("req1", "secret1");
+    assert.deepEqual(calls, [
+      {
+        url: "https://example.test/v1/qr/login/req1/redeem",
+        body: { poll_secret: "secret1" },
+        header: "secret1",
+      },
+    ]);
+  });
+
   it("ChatService.restoreOfflineCache hydrates self_profile and user_names", async () => {
     const kv = new MemoryKv();
     await kv.put("kv", "self_profile", {

@@ -185,6 +185,10 @@
       "retryable": false,
       "action": "fail_human"
     },
+    "ERR_QR_INVALID": {
+      "retryable": false,
+      "action": "fail_human"
+    },
     "ERR_NOT_FOUND": {
       "retryable": false,
       "action": "refresh_state"

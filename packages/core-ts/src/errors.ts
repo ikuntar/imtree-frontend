@@ -73,6 +73,7 @@ export const HTTP_ERRORS: Record<string, ErrPolicy> = {
   ERR_RATE_LIMITED: { retryable: true, action: "retry_backoff" },
   ERR_BAD_REQUEST: { retryable: false, action: "fail_human" },
   ERR_METHOD_NOT_ALLOWED: { retryable: false, action: "fail_human" },
+  ERR_QR_INVALID: { retryable: false, action: "fail_human" },
   ERR_CONV_FROZEN: { retryable: false, action: "fail_human" },
   ERR_ACCOUNT_DISABLED: { retryable: false, action: "fail_human" },
   ERR_NOT_FOUND: { retryable: false, action: "refresh_state" },

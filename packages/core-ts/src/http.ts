@@ -253,7 +253,7 @@ export interface AdminOverview {
     schema_version: number;
   };
   online: { users: number; agents: number; nodes: number };
-  disk?: { level?: string; used_pct?: number; free_bytes?: number; total_bytes?: number } | null;
+  disk?: { level?: string } | null;
   backup?: { snapshots?: number; missing_manifests?: number; latest_snapshot_unix?: number; latest_size_bytes?: number } | null;
   mail?: { enabled?: boolean; sent_today?: number; failed_today?: number; daily_limit?: number; remaining_today?: number } | null;
   push: { enabled: boolean; active_subscriptions: number };
@@ -550,7 +550,7 @@ export class ImtreeHttp {
   }> {
     return this.post(
       `/v1/qr/login/${encodeURIComponent(requestId)}/redeem`,
-      {},
+      { poll_secret: pollSecret },
       { noRetry: true, headers: { "X-QR-Poll-Secret": pollSecret } },
     );
   }
