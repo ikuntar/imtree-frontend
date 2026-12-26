@@ -1,6 +1,10 @@
 node_modules/
-workspace/**/probe
-workspace/fixcheck/
+# 本地草稿/探针工作区:一律不进公开仓库(只保留在磁盘)
+/workspace/
+.env
+.env.*
+*.jks
+*.keystore
 *.exe
 state*.json
 dist/
