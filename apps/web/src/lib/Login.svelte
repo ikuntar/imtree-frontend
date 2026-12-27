@@ -29,11 +29,10 @@
   }
   const stored = lastServer();
   const shellAtInit = Boolean(shellApp());
+  const envDefaultServer = (import.meta.env.VITE_DEFAULT_SERVER ?? "").trim();
   const defaultWebServer = import.meta.env.DEV
     ? "dev"
-    : location.origin.startsWith("http")
-      ? location.origin
-      : "";
+    : envDefaultServer || (location.origin.startsWith("http") ? location.origin : "");
   let server = $state(
     shellAtInit ? (fromQuery ?? stored?.backend ?? "") : (fromQuery ?? stored?.backend ?? defaultWebServer),
   );

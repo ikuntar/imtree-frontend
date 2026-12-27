@@ -95,6 +95,15 @@ Android 壳的调试说明、真机测试与仅转发模式见 `docs/ANDROID.md`
 - 填写完服务器地址后会立即校验：格式错误、非 imtree 服务、跨源白名单未放行、地址不可达或 HTTPS 证书不受信任都会在输入框下方给出提示。浏览器端遇到自签证书需要在本机系统/浏览器中手动安装并信任该证书，或让服务器改用受信任证书。
 - 手机/桌面扫码登录的二维码地址由后端生成；API 与协议细节见 [后端文档](https://github.com/ikuntar/imtree/tree/dev/docs)。
 
+## 部署 Web 版到 GitHub Pages
+
+仓库提供了 `.github/workflows/pages.yml`，构建 `apps/web/dist` 并发布到 Pages。页面使用根路径（manifest/sw/图标均为 `/` 开头），因此需要绑定自定义域名（例如 `app.example.com`，DNS CNAME 到 `<user>.github.io`）；如果使用 `https://<user>.github.io/imtree-frontend/` 这种项目子路径，需要额外调整 `VITE_BASE`、manifest、图标和 Service Worker 路径。
+
+1. 在仓库 `Settings → Secrets and variables → Actions → Variables` 添加 `IMTREE_DEFAULT_SERVER`，填后端公网地址（例如 `https://api.example.com:8443`）；构建时会注入为 `VITE_DEFAULT_SERVER`，登录页默认填入该地址，浏览器也可手动修改。
+2. 在仓库 `Settings → Pages` 将 Source 设为 **GitHub Actions**，并填写自定义域名；Page 的 CNAME 记录指向 `<user>.github.io`（不要在 CDN 上开启代理，否则自定义域验证/证书可能失败）。
+3. 后端需要：把 Pages 的 Origin（不含路径，例如 `https://app.example.com`）加入 `allowed_origins`；为 API 配置浏览器信任的 HTTPS 证书（自签证书不会被浏览器 `fetch`/WebSocket 接受）；如用到扫码/临时分享链接，把 `public_url` 设为 API 公网基地址。
+4. 推送到 `main`（或手动触发 `Deploy web to GitHub Pages`），等待 Actions 部署完成，再用 Pages 域名打开登录页验证：地址已预填、`/v1/auth/capabilities` 可访问、WS 能连接。
+
 ## 文档
 
 | 文档 | 内容 |
