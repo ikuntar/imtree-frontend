@@ -225,7 +225,7 @@
 - [x] `SEC-04` 桌面/Android `engine.json` 接入系统凭据库/Keystore 加密（Windows DPAPI + Android Keystore AES-256-GCM）；移除 Git 跟踪的 `workspace/wintest-pki/*.key` 并收口脚本硬编码口令与 `trust-ca.cmd` 指纹核验（待 Windows/Android 真机复测）
 
 ### P1（中危安全与核心业务缺陷）
-- [x] `BIZ-02` Web 裸访 `/` 默认进登录页（仅 `?demo=1` 或登录页按钮进演示），清理生产 UI 中的 `?server=dev` 文案
+- [x] `BIZ-02` Web 裸访 `/` 默认进登录页（演示入口默认隐藏；仅 `VITE_ENABLE_DEMO=1` 或 `localStorage.imtree.demoEnabled=1` 才在登录页显示按钮，`?demo=1` 直接进入演示），清理生产 UI 中的 `?server=dev` 文案
 - [x] `BIZ-03` 接入 `BroadcastChannel` 修复多标签页“在这里接管”并发冲突与全端吊销；持久化 `spentRefreshHash` 防止刷新重放
 - [x] `SEC-05` 修复 `NodeTcpTransport` 默认 TLS 校验、桌面 `StartProxy` URL scheme 校验、桌面 `StartEngine` 公网系统根与 Android `devca` build tag
 - [x] `SEC-06` Android `ShellBridge.saves` 增加大小/并发上限与超时回收；`imtree-open` 校验端口属于当前映射

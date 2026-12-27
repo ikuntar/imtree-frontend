@@ -4,7 +4,10 @@
   import { ImtreeHttp, isReservedUserIdName } from "@imtree/core/browser";
   import { app, deviceName, shellApp } from "./state.svelte.ts";
   import { deriveCloudAddr } from "./stores/errors.ts";
+  import { demoEnabled } from "./demoFlag.ts";
   import Mark from "./Mark.svelte";
+
+  const demoOn = demoEnabled();
 
   const fromQuery = new URLSearchParams(location.search).get("server");
   /** 上次连过的后端(壳里反代端口每次启动都变,普通浏览器裸访 `/` 也用它自动恢复);坏了就当没有。 */
@@ -716,7 +719,9 @@
           忘记口令？
         </button>
       {/if}
-      <button class="btn btn--text" type="button" onclick={() => app.enterDemo()}>查看离线演示</button>
+      {#if demoOn}
+        <button class="btn btn--text" type="button" onclick={() => app.enterDemo()}>查看离线演示</button>
+      {/if}
     </div>
 
     {#if infoHint}

@@ -8,6 +8,7 @@
 import { ChatService, IdbKv, ImtreeClient, ImtreeHttp, MemoryCredentials, WebSocketTransport } from "@imtree/core/browser";
 import type { AuthOk, ServiceEvent, StorageInfo } from "@imtree/core/browser";
 import { demoConvs } from "../demo.ts";
+import { demoEnabled } from "../demoFlag.ts";
 import { blobUrls } from "../blobs.ts";
 import type { AppState, Connection, Screen } from "../state.svelte.ts";
 import { endpoints, deviceId, deviceName, kvDbName, simpleHash, shellApp, deriveCloudAddr } from "./errors.ts";
@@ -151,12 +152,13 @@ export class SessionStore {
 
   // ---------------------------------------------------------------- 模式装配
 
-  /** 启动:默认 demo;带 `?server=` 则连真链;桌面/手机壳里没有 query → 登录页(让用户填服务器)。
-   *  `?demo=1` 强制演示(壳里也能看),登录页的“查看离线演示”走 enterDemo()。 */
+  /** 启动:默认登录页;带 `?server=` 则连真链;桌面/手机壳里没有 query → 登录页(让用户填服务器)。
+   *  离线演示默认关闭；只有配置/设置显式开启（VITE_ENABLE_DEMO=1、localStorage imtree.demoEnabled=1）后
+   *  登录页才显示入口；`?demo=1` 仍作为显式开关直接进入演示。 */
   async boot(forceLeader = false): Promise<void> {
     const params = new URLSearchParams(location.search);
     const server = params.get("server");
-    const wantDemo = params.get("demo") === "1";
+    const wantDemo = params.get("demo") === "1" && demoEnabled();
     // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
     const inShell = Boolean(shellApp());
     this.shellMode = inShell;

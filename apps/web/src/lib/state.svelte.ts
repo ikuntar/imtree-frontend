@@ -7,7 +7,7 @@
  * 所有 `app.xxx` 字段/方法与拆分前完全一致。
  *
  * 两种模式:
- *  - demo(默认,`?server=` 缺省):内置数据,用来设计与验收布局;发送是本地模拟。
+ *  - demo(默认关闭,仅显式配置/设置开启):内置数据,用来设计与验收布局;发送是本地模拟。
  *  - real(`?server=https://host:port`):接 `@imtree/core` 的 ChatService,数据来自本地 IndexedDB 与真链。
  */
 
