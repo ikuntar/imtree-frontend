@@ -196,6 +196,9 @@
   let emailCodeEnabled = $state<boolean | null>(null);
   let emailLoginEnabled = $state<boolean | null>(null);
   let checkedServer = "";
+  type ServerCheck = { state: "idle" | "checking" | "ok" | "error"; message: string };
+  let serverCheck = $state<ServerCheck>({ state: "idle", message: "" });
+  let serverCheckSeq = 0;
   let codeBusy = $state(false);
   let codeCooldown = $state(0);
   let codeHint = $state<string | null>(null);
@@ -267,6 +270,143 @@
   let caPath = $state(stored?.caPath ?? "");
   let busy = $state(false);
 
+  async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: ctrl.signal, cache: "no-store" });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** 填写完成时校验服务器地址：格式错误、地址/端口不通、不是 imtree、以及浏览器证书/CORS 拦截都给出可操作提示。 */
+  async function validateServer(): Promise<void> {
+    const raw = server.trim();
+    const seq = ++serverCheckSeq;
+    const commit = (state: ServerCheck["state"], message: string) => {
+      if (seq === serverCheckSeq) serverCheck = { state, message };
+    };
+    if (!raw) {
+      commit("error", "请填写服务器地址，例如 https://你的服务器:8443。");
+      return;
+    }
+    const addr = normalizeServer(raw);
+    if (shell && addr === "dev") {
+      commit("error", "桌面/手机壳不支持 dev，请填写完整的服务器地址，例如 https://你的服务器:8443。");
+      return;
+    }
+    if (/\s/.test(raw)) {
+      commit("error", "服务器地址格式不正确，请填写类似 https://你的服务器:8443 的地址。");
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(addr === "dev" ? location.origin : addr);
+    } catch {
+      commit("error", "服务器地址格式不正确，请填写类似 https://你的服务器:8443 的地址。");
+      return;
+    }
+    const host = parsed.hostname;
+    const validHost = host.startsWith("[")
+      ? /^\[[0-9a-fA-F:.]+\]$/.test(host)
+      : /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/.test(host);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !host || !validHost) {
+      commit("error", "服务器地址格式不正确，请填写类似 https://你的服务器:8443 的地址。");
+      return;
+    }
+    if (addr !== "dev" && location.protocol === "https:" && parsed.protocol === "http:") {
+      commit("error", "当前页面是 HTTPS，不能连接 http:// 服务器（浏览器会拦截混合内容）。请改用 https:// 地址。");
+      return;
+    }
+
+    commit("checking", "正在检查服务器连接…");
+    try {
+      let target = addr === "dev" ? location.origin : addr;
+      if (shell) {
+        target = await shell.StartProxy(addr, caMode, caPath);
+      }
+      const url = target.replace(/\/+$/, "") + "/v1/auth/capabilities";
+      let res: Response | null = null;
+      try {
+        res = await fetchWithTimeout(url);
+      } catch {
+        res = null;
+      }
+      if (!res) {
+        if (shell) {
+          commit(
+            "error",
+            "连接失败：请检查服务器地址/端口、网络，以及证书设置。若使用自签 HTTPS 证书，请在「高级网络设置（自签证书）」选择「自签 CA」并指定根证书文件（或留空使用 %APPDATA%\\imtree\\root_ca.crt）。",
+          );
+          return;
+        }
+        let reachable = false;
+        try {
+          await fetchWithTimeout(url, { mode: "no-cors" }, 4000);
+          reachable = true;
+        } catch {
+          /* no-cors 也失败:网络/地址不可达或证书不受信任 */
+        }
+        if (reachable) {
+          commit(
+            "error",
+            `服务器可达，但浏览器拒绝了当前站点的跨源访问：请管理员确认后端 allowed_origins 已包含 ${location.origin}（HTTP/WS 同白名单），并检查 HTTPS 证书。`,
+          );
+        } else {
+          commit(
+            "error",
+            "连接失败：请检查服务器地址/端口是否正确、服务器是否可达；如果服务器使用自签名 HTTPS 证书，浏览器不会信任它，需要在本机手动安装并信任该证书（或改用受信任证书）。",
+          );
+        }
+        return;
+      }
+      if (shell && res.status === 502) {
+        commit(
+          "error",
+          "连接失败（HTTP 502）：请检查服务器地址/端口；若使用自签 HTTPS 证书，请在「高级网络设置（自签证书）」选择「自签 CA」并指定根证书文件（或留空使用 %APPDATA%\\imtree\\root_ca.crt）。",
+        );
+        return;
+      }
+      if (res.status === 404) {
+        commit("error", "地址可以访问，但不是 imtree 服务器（/v1/auth/capabilities 返回 404），请检查地址、端口或路径。");
+        return;
+      }
+      if (!res.ok) {
+        commit("error", `服务器返回 HTTP ${res.status}，无法确认是 imtree 服务器；请检查地址/端口或服务状态。`);
+        return;
+      }
+      let caps: unknown;
+      try {
+        caps = await res.json();
+      } catch {
+        caps = null;
+      }
+      const obj = caps as { email_code_enabled?: unknown; email_login_enabled?: unknown } | null;
+      if (!obj || typeof obj.email_code_enabled !== "boolean") {
+        commit("error", "地址可以访问，但返回内容不是 imtree 服务响应；请检查地址、端口或反向代理。");
+        return;
+      }
+      emailCodeEnabled = obj.email_code_enabled;
+      emailLoginEnabled =
+        typeof obj.email_login_enabled === "boolean" ? obj.email_login_enabled : obj.email_code_enabled;
+      if (mode === "login" && loginMethod === "email_code" && emailLoginEnabled === false) {
+        loginMethod = "password";
+      }
+      commit("ok", "连接正常");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (shell && /x509|certificate|证书|根 CA|TLS/i.test(msg)) {
+        commit(
+          "error",
+          "证书校验失败：若服务器使用自签证书，请在「高级网络设置（自签证书）」选择「自签 CA」并指定根证书文件；或改用受信任证书。",
+        );
+      } else {
+        commit("error", `连接检查失败：${msg}`);
+      }
+    }
+  }
+
   /** 内部错误翻成人话(界面不把技术措辞丢给用户)。 */
   function friendly(msg: string): string {
     if (msg.includes("缺少可用凭证")) return "还没有登录。用用户名、用户 ID、邮箱和口令登录一次,之后会自动续上。";
@@ -294,7 +434,7 @@
         ? msg
         : "邀请码无效、过期或已用完。找管理员再要一个。";
     if (msg.toLowerCase().includes("fetch") || msg.includes("ws "))
-      return "连不上服务器。确认地址、端口,以及服务器是否在运行。";
+      return "连不上服务器。确认地址、端口和网络；如果服务器使用自签名 HTTPS 证书，浏览器需要在本机手动安装并信任该证书（或改用受信任证书）。";
     return msg;
   }
 
@@ -464,8 +604,11 @@
 
     <label class="field">
       <span>服务器地址</span>
-      <input bind:value={server} onblur={() => void probeEmailCapability()} placeholder={import.meta.env.DEV ? "dev(本机联调)或 https://你的服务器:8443" : "https://你的服务器:8443"} autocomplete="url" required />
+      <input bind:value={server} oninput={() => { if (serverCheck.state !== "idle") serverCheck = { state: "idle", message: "" }; }} onblur={() => void validateServer()} placeholder={import.meta.env.DEV ? "dev(本机联调)或 https://你的服务器:8443" : "https://你的服务器:8443"} autocomplete="url" required />
     </label>
+    {#if serverCheck.state !== "idle"}
+      <p class="login__lede" style={serverCheck.state === "ok" ? "color:var(--positive);font-size:12px;margin-top:-4px" : serverCheck.state === "error" ? "color:var(--negative);font-size:12px;margin-top:-4px" : "font-size:12px;margin-top:-4px"}>{serverCheck.message}</p>
+    {/if}
 
     {#if shell}
       <details class="login__adv" open={Boolean(caPath)}>
