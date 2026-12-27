@@ -26,8 +26,11 @@ jobs:
       - run: npm ci
       - name: Build web
         env:
+          # 公开演示站默认显示离线演示入口；个人自用构建不设置该变量
+          VITE_ENABLE_DEMO: "1"
           VITE_DEFAULT_SERVER: ${{ vars.IMTREE_DEFAULT_SERVER }}
-        run: npm run web:build
+        # GitHub Pages 项目站点位于 /<repo>/ 子路径；若改为自定义域名根路径，改成 /
+        run: VITE_BASE="/${GITHUB_REPOSITORY#*/}/" npm run web:build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

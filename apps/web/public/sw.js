@@ -7,8 +7,10 @@
  *   - 导航请求 network-first,断网时回退到缓存的壳(离线也能打开,数据由 IndexedDB 供);
  *   - 带内容哈希的 /assets/* 走 cache-first(文件名变了就是新资源,永不脏)。
  */
-const VERSION = "imtree-v3";
-const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png"];
+const VERSION = "imtree-v4";
+// 部署在项目子路径（如 GitHub Pages 的 /imtree-frontend/）时，SW 的缓存与回退路径都要带上该前缀。
+const BASE = new URL("./", self.location).pathname;
+const SHELL = [BASE, BASE + "index.html", BASE + "manifest.webmanifest", BASE + "icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -60,15 +62,15 @@ self.addEventListener("fetch", (event) => {
         try {
           const fresh = await fetch(req);
           const ct = (fresh.headers.get("content-type") || "").toLowerCase();
-          const isShellPath = url.pathname === "/" || url.pathname === "/index.html";
+          const isShellPath = url.pathname === BASE || url.pathname === BASE + "index.html";
           if (fresh.ok && fresh.status === 200 && !fresh.redirected && ct.includes("text/html") && isShellPath) {
             const cache = await caches.open(VERSION);
-            cache.put("/index.html", fresh.clone());
+            cache.put(BASE + "index.html", fresh.clone());
           }
           return fresh;
         } catch {
           const cache = await caches.open(VERSION);
-          return (await cache.match("/index.html")) ?? (await cache.match("/")) ?? Response.error();
+          return (await cache.match(BASE + "index.html")) ?? (await cache.match(BASE)) ?? Response.error();
         }
       })(),
     );
@@ -76,7 +78,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   // 静态资源:cache-first(带哈希,不会脏)
-  if (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/")) {
+  if (url.pathname.startsWith(BASE + "assets/") || url.pathname.startsWith(BASE + "icons/")) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(VERSION);
@@ -132,7 +134,7 @@ self.addEventListener("notificationclick", (event) => {
           return;
         }
       }
-      const target = convId ? "/#conv=" + encodeURIComponent(convId) : "/";
+      const target = convId ? BASE + "#conv=" + encodeURIComponent(convId) : BASE;
       await self.clients.openWindow(target);
     })(),
   );

@@ -12,7 +12,8 @@ export default mount(App, { target });
 // 只缓存静态壳的 SW,见 public/sw.js —— API(/v1、/files、/ws)一律不经过缓存。
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => {
+    const base = import.meta.env.BASE_URL;
+    void navigator.serviceWorker.register(`${base}sw.js`, { scope: base }).catch(() => {
       /* 注册失败不影响使用(可能是不安全上下文或隐私模式) */
     });
   });
