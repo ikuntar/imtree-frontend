@@ -9,7 +9,7 @@
 ## 公开仓库与防泄露约定(强制:每次提交都要遵守)
 - 本仓库将公开到 GitHub;只提交可公开的代码与文档。任何提交前先过一遍本节。
 - 禁止入库:真实密码/口令/token/cookie、`*.key`/私钥 `*.pem`、`.env*`、`*.jks`/`*.keystore`、`*.db`/`*.sqlite`、日志/备份/转储、`dist/`、`webdist/`、`*.apk`/`*.exe`/`*.so`、设备序列号;测试私钥测试运行时生成,不写死。
-- 文字脱敏:不写真实公网/内网 IP、域名、主机名、账号、手机号/邮箱、个人本机路径(`/home/<user>`、`C:\Users\...`)、安全组/端口细节、内部事故/审计/交接文档;占位统一用 `203.0.113.10`、`server.example.com`、`user@example.com`、`/opt/imtree`、`/home/dev`。
+- 文字脱敏:不写真实公网/内网 IP、域名、主机名、账号、手机号/邮箱、个人本机路径(如 `/home/<user>`、`C:\Users\<user>`)、安全组/端口细节、内部事故/审计/交接文档;占位统一用 `203.0.113.10`、`server.example.com`、`user@example.com`、`/opt/imtree`、`/home/dev`。
 - `docs/` 契约文档由后端仓库同步而来:同步/改动后 grep 敏感模式,避免把内部地址/信息带进前端仓库。
 - 提交前:逐文件 `git add <path>`(别 `git add -A`);检查 `git status --short` 与 `git diff --cached`;扫描 staged diff 的 `PRIVATE KEY|password|secret|token|/home/|/Users/|真实 IP`;建议跑 gitleaks。
 - 绝不提交/分享 `.git/config`、git bundle、备份目录、`~/.git-credentials`;remote URL 不带密码,用 SSH/credential helper。
