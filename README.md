@@ -99,13 +99,12 @@ Android 壳的调试说明、真机测试与仅转发模式见 `docs/ANDROID.md`
 
 同一份前端产物支持两种静态托管，互不影响：
 
-- **GitHub Pages（公开展示 / 给其他人用）**：`.github/workflows/pages.yml` 自动构建部署到 `https://<user>.github.io/<repo>/`。构建时 `VITE_BASE` 自动取 `/<repo>/`，并默认打开 `VITE_ENABLE_DEMO=1`（登录页显示离线演示入口）；`VITE_DEFAULT_SERVER` 通过仓库 Actions 变量 `IMTREE_DEFAULT_SERVER` 注入。
-  1. `Settings → Secrets and variables → Actions → Variables` 添加 `IMTREE_DEFAULT_SERVER`（后端公网地址，例如 `https://api.example.com:8443`，也可留空仅用离线演示）；
-  2. `Settings → Pages` 的 Source 设为 **GitHub Actions**；
-  3. 推送到 `main`，或手动触发 `Deploy web to GitHub Pages`。
-  如果改用自定义域名根路径（例如 `https://imtree.example.com`），把 workflow 里的 `VITE_BASE` 改为 `/`，并在 Pages 设置里填写自定义域名。
-- **Cloudflare Pages（个人自用）**：在 Cloudflare Dashboard 用 Git 连接本仓库，Root directory 留空，Build command 填 `npm run web:build`，Output directory 填 `apps/web/dist`，环境变量设置 `NODE_VERSION=22.6`（或依赖仓库 `.nvmrc`）与 `VITE_DEFAULT_SERVER`；不要设置 `VITE_ENABLE_DEMO`。绑定自定义域名（如 `app.example.com`）后，可在 Cloudflare Zero Trust 中为该域名加 Access 策略只允许自己的邮箱；Pages 默认的 `*.pages.dev` 需另加 Access 或 Bulk Redirect 到自定义域名，避免绕过限制。
-- **后端配合（两种部署都要）**：把两个前端 Origin 都加入 `/var/lib/imtree/config.json` 的 `allowed_origins`——GitHub Pages 的 Origin 是 `https://<user>.github.io`（不带项目子路径），Cloudflare 是 `https://app.example.com`；API 必须配置浏览器信任的 HTTPS 证书（自签证书会被浏览器 `fetch`/WebSocket 拒绝）；如使用扫码登录/临时分享，把 `public_url` 设为 API 公网基地址。跨域白名单、`public_url` 与证书细节见后端 README / RUNBOOK。
+- **GitHub Pages（公开展示 / 给其他人用，纯离线演示）**：`.github/workflows/pages.yml` 自动构建部署到 `https://<user>.github.io/<repo>/`。构建时 `VITE_BASE` 自动取 `/<repo>/`，设置 `VITE_DEMO_ONLY=1`，打开页面直接进入离线演示，不连接任何后端；不配置 `VITE_DEFAULT_SERVER`、不申请 ECS/API 的 CORS 白名单。
+  1. `Settings → Pages` 的 Source 设为 **GitHub Actions**；
+  2. 推送到 `main`，或手动触发 `Deploy web to GitHub Pages`；
+  3. 如果改用自定义域名根路径（例如 `https://show.example.com`），把 workflow 里的 `VITE_BASE` 改为 `/`，并在 Pages 设置里填写自定义域名。
+- **Cloudflare Pages（个人自用，连接真实后端）**：在 Cloudflare Dashboard 用 Git 连接本仓库，Root directory 留空，Build command 填 `npm run web:build`，Output directory 填 `apps/web/dist`，环境变量设置 `NODE_VERSION=22.6`（或依赖仓库 `.nvmrc`）与 `VITE_DEFAULT_SERVER`（后端 API 公网地址）；不要设置 `VITE_DEMO_ONLY` / `VITE_ENABLE_DEMO`。绑定自定义域名（如 `app.example.com`）后，可在 Cloudflare Zero Trust 中为该域名加 Access 策略只允许自己的邮箱；Pages 默认的 `*.pages.dev` 需另加 Access 或 Bulk Redirect 到自定义域名，避免绕过限制。
+- **后端配合（只有 Cloudflare 个人站需要）**：把 Cloudflare 前端 Origin（例如 `https://app.example.com`）加入 `/var/lib/imtree/config.json` 的 `allowed_origins`；GitHub Pages 演示站不连后端，无需加入白名单。API 必须配置浏览器信任的 HTTPS 证书（自签证书会被浏览器 `fetch`/WebSocket 拒绝）；如使用扫码登录/临时分享，把 `public_url` 设为 API 公网基地址。跨域白名单、`public_url` 与证书细节见后端 README / RUNBOOK。
 
 ## 文档
 

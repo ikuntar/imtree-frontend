@@ -8,7 +8,7 @@
 import { ChatService, IdbKv, ImtreeClient, ImtreeHttp, MemoryCredentials, WebSocketTransport } from "@imtree/core/browser";
 import type { AuthOk, ServiceEvent, StorageInfo } from "@imtree/core/browser";
 import { demoConvs } from "../demo.ts";
-import { demoEnabled } from "../demoFlag.ts";
+import { demoEnabled, demoOnly } from "../demoFlag.ts";
 import { blobUrls } from "../blobs.ts";
 import type { AppState, Connection, Screen } from "../state.svelte.ts";
 import { endpoints, deviceId, deviceName, kvDbName, simpleHash, shellApp, deriveCloudAddr } from "./errors.ts";
@@ -158,7 +158,7 @@ export class SessionStore {
   async boot(forceLeader = false): Promise<void> {
     const params = new URLSearchParams(location.search);
     const server = params.get("server");
-    const wantDemo = params.get("demo") === "1" && demoEnabled();
+    const wantDemo = (demoOnly() || params.get("demo") === "1") && demoEnabled();
     // 壳里(有 window.go)拿不到 ?server=:不能让用户卡在演示数据里,直接进登录页填地址
     const inShell = Boolean(shellApp());
     this.shellMode = inShell;

@@ -4,7 +4,7 @@
   import { ImtreeHttp, isReservedUserIdName } from "@imtree/core/browser";
   import { app, deviceName, shellApp } from "./state.svelte.ts";
   import { deriveCloudAddr } from "./stores/errors.ts";
-  import { demoEnabled } from "./demoFlag.ts";
+  import { demoEnabled, demoOnly } from "./demoFlag.ts";
   import Mark from "./Mark.svelte";
 
   const demoOn = demoEnabled();
@@ -29,10 +29,13 @@
   }
   const stored = lastServer();
   const shellAtInit = Boolean(shellApp());
+  const demoOnlyOn = demoOnly();
   const envDefaultServer = (import.meta.env.VITE_DEFAULT_SERVER ?? "").trim();
   const defaultWebServer = import.meta.env.DEV
     ? "dev"
-    : envDefaultServer || (location.origin.startsWith("http") ? location.origin : "");
+    : demoOnlyOn
+      ? ""
+      : envDefaultServer || (location.origin.startsWith("http") ? location.origin : "");
   let server = $state(
     shellAtInit ? (fromQuery ?? stored?.backend ?? "") : (fromQuery ?? stored?.backend ?? defaultWebServer),
   );
