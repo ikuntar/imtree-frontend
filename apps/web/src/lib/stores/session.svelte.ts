@@ -215,11 +215,14 @@ export class SessionStore {
     await this.connectReal(server);
   }
 
-  /** 进入离线演示:不连后端、不写真实账号库;壳里也允许。 */
+  /** 进入离线演示:不连后端、不写真实账号库;壳里也允许。
+   *  纯演示站(VITE_DEMO_ONLY)直接落在「服务」页:演示重点是用户/群关系转发资源,
+   *  聊天只是载体;普通演示入口(?demo=1 / 设置开启)仍落在对话页。 */
   enterDemo(): void {
     this.authed = false;
     this.demo = true;
-    this.screen = "chats";
+    this.screen = demoOnly() ? "services" : "chats";
+    if (demoOnly()) this.app.servicesTab = "services";
     this.connection = "offline";
     this.offlineAt = null;
     this.error = null;

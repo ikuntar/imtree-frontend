@@ -289,3 +289,9 @@
 - [x] [待拍板→已定] 本地通知保留发送者+正文摘要（消息已在本机解密；服务端 push 仍严格 wake-only 无正文）；如要锁屏隐私模式另立需求
 - [x] 真机验证（2026-12-26，小米 13 Pro / Android 16，`adb reverse 8443/8444` + 开发网关换根 CA 签发 HTTPS 证书 + 新 APK）：扫码登录全链路 13/13 通过（宿主机登录页 → `/qr#id` 落地页 → `imtree://qr?server=…&id=…` 深链 → 真机 QrApproveDialog 展示设备信息并批准 → 宿主机核销展示 `u-alice` 二次确认 → 取消分支不建链 → 确认后登录为 alice）；壳内反代生成的 `qr_url` 为 `https://127.0.0.1:8443/qr#…`（非本机反代端口 47821）；冷启动带 `extra_conv_id` 直达 bob 会话并在线；顺带修掉真机发现的新壳首次登录服务器地址默认填成本机反代 origin 的问题（`Login.svelte` 改用 `shellApp()` 判断，重装清数据复验输入框为空）。脚本在 `workspace/real-qr-e2e.mjs`、`workspace/android-*.mjs`
 - [ ] [需人工/真机补测] 桌面 Windows Toast 点击冷启动（`--conv=`/`TakeInitialConv()` 代码与桌面构建+verify 9/9 通过，未实际点 Toast）；Android SAF 系统目录选择 UI 往返（设备锁屏需 PIN，无法操作 DocumentsUI；代码编译通过）；壳进程崩溃重启后 token 动态获取（需注入 native 进程重启）；Inno Setup 中文安装包实际编译（环境无 ISCC）；真机验证中 WebView 直接访问开发网关自签 HTTPS 会因系统不信任开发根 CA 失败（开发期固有限制，生产公网证书不受影响）
+
+## GitHub 展示与离线演示改版（2026-12-31）
+- [x] README 重写：前后端都以「用即时通讯的用户 / 群关系转发内网资源」为主线，补充适用场景、核心模型、在线演示入口、客户端形态与截图；资源转发功能排在常规聊天 / 云盘之前
+- [x] 离线演示数据改为资源转发主题（`demo.ts`）：服务覆盖 HTTP / TCP / UDP（SSH、Jellyfin、Ollama、PostgreSQL、Minecraft、WebDAV 共享目录、节点离线示例）；会话改写为群授权 / 个人授权 / 临时分享 / 端口映射讨论；补 `demoGrants()`/`demoTempShares()` 供「我分享的」只读展示
+- [x] 纯演示站（`VITE_DEMO_ONLY`）默认落「服务」页，新增 `.demo-intro` 导览（节点注册 → 按关系授权 → 客户端映射），服务行可点「连接 / 打开」模拟 `127.0.0.1:<端口>` 映射并可停止 / 复制；纯演示站隐藏「退出离线演示并登录 / 返回登录」按钮；UI-SPEC 登记 §9
+- [x] 验证：`npm test`（101/101）、`npm run typecheck`、`npm run web:build`；`VITE_DEMO_ONLY=1` 构建 + Playwright 验证默认落服务页、8 个示例服务、映射/停止/复制、我分享的（临时分享 2 + 授权 3）、群聊/文件/共享目录切换；1440×1000 与 390×844 无横向溢出（`scrollWidth === innerWidth`）；默认构建裸访 `/` 仍停登录页、`?demo=1` 仍落对话页

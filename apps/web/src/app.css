@@ -1688,6 +1688,99 @@ dialog.dlg:not([open]) {
   align-self: flex-start;
 }
 
+/* 离线演示导览(纯演示站落到服务页时解释"用 IM 用户关系转发资源"的模型) */
+.demo-intro {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.demo-intro__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.demo-intro__eyebrow {
+  font: 500 var(--fs-meta) / 1.2 var(--mono);
+  color: var(--hue);
+  letter-spacing: 0.02em;
+}
+
+.demo-intro__meta {
+  font-size: var(--fs-meta);
+  color: var(--faint);
+}
+
+.demo-intro__title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.demo-intro__lede {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-small);
+  line-height: 1.7;
+  max-width: 78ch;
+}
+
+.demo-intro__steps {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.demo-intro__steps li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--ground);
+  padding: 8px 10px;
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.demo-intro__steps li b {
+  display: block;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.demo-intro__n {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--hue-line);
+  background: var(--hue-wash);
+  color: var(--hue);
+  font: 500 10px/18px var(--mono);
+  text-align: center;
+  margin-top: 1px;
+}
+
+.demo-intro__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .files--drop {
   outline: 2px dashed var(--hue);
   outline-offset: -6px;
@@ -2626,6 +2719,22 @@ dialog.dlg:not([open]) {
   .admin,
   .acct {
     padding: 14px;
+  }
+
+  .demo-intro {
+    padding: 14px;
+  }
+
+  .demo-intro__title {
+    font-size: 16px;
+  }
+
+  .demo-intro__lede {
+    display: none;
+  }
+
+  .demo-intro__steps {
+    grid-template-columns: 1fr;
   }
 
   .acct__block {

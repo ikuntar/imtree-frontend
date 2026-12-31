@@ -7,6 +7,7 @@
   import { app } from "./state.svelte.ts";
   import { buildMountSpecs } from "./stores/errors.ts";
   import { demoCloudFiles, demoShares } from "./demo.ts";
+  import { demoOnly } from "./demoFlag.ts";
   import { fileSize } from "./format.ts";
   import { blobUrls } from "./blobs.ts";
   import FileBrowser from "./FileBrowser.svelte";
@@ -486,7 +487,11 @@
       {/each}
     </ul>
     <div style="margin-top:12px">
-      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>退出离线演示并登录</button>
+      {#if demoOnly()}
+        <span class="frow__sub">这是公开演示站：纯前端示例数据，接入真实服务器请按 README 自行部署。</span>
+      {:else}
+        <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>退出离线演示并登录</button>
+      {/if}
     </div>
   {:else if app.cloudLoading && app.cloud.length === 0}
     <div class="empty"><h2>正在取文件列表…</h2></div>

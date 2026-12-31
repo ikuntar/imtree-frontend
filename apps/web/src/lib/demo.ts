@@ -1,9 +1,11 @@
 /**
- * demo.ts:界面演示数据(没有后端时用;同时是布局与密度的样板)。
+ * demo.ts:离线演示数据(没有后端时用;同时是布局与密度的样板)。
  *
- * 规矩:数字从行里算,不手写"未读 3";时间有序;内容是这个产品真会遇到的事
- * (自建服务、挂载、证书、断网补发),不是 lorem。
+ * 演示的重点是"用即时通讯的用户/群关系转发资源",所以示例内容围绕
+ * 资源节点、服务授权、本机端口映射与临时分享展开;聊天只是授权与协作的载体。
+ * 规矩:数字从行里算,不手写"未读 3";时间有序;内容是这个产品真会遇到的事。
  */
+import type { GrantRow, TempShareRow } from "@imtree/core/browser";
 
 export type MsgState = "sent" | "read" | "queued" | "failed";
 
@@ -89,39 +91,65 @@ function msg(
 export const ME = { id: "u-me", name: "我" };
 
 export function demoConvs(): UiConv[] {
-  const chenMo: UiMessage[] = [
-    msg(1, "u-chen", "文档我放共享目录了,/srv/imtree/docs 下面是编译好的。", now - 26 * hour, "read"),
-    msg(2, "u-me", "拿到了,谢谢。那边机器是跑的 nightly 还是稳定版?", now - 25 * hour, "read"),
-    msg(3, "u-chen", "稳定版,8443 那台。证书是上周换的,你手机不用装根证书就能开。", now - 3 * hour, "read"),
-    msg(4, "u-chen", "顺带问一句,云盘那边 20MB 的那个包能传上去吗?我这边限速看着有点慢。", now - 8 * min, "read"),
-    msg(5, "u-chen", "如果传不上去就先走共享目录,我这边直接读。", now - 2 * min + 40_000, "read"),
-    msg(6, "u-me", "先试云盘,20MB 分三片应该没问题。传完我把 sha256 发你。", now - 90_000, "read"),
-    msg(7, "u-chen", "好。另外提醒一句:你那边要是断网,发出去的消息会排队,重连后自己补发,不用重打。", now - 70_000, "read"),
-    msg(8, "u-me", "知道,我刚在电梯里试过了,上来就补发了。", now - 50_000, "read"),
-    // 断网时发的两条:留在队列里,界面上就是"待发"
-    msg(9, "u-me", "那我先传 20MB 那个包,传完告诉你。", now - 40_000, "queued", { attempts: 1 }),
-    msg(10, "u-me", "另一个 300MB 的走共享目录。", now - 30_000, "queued", { attempts: 0 }),
+  const homelab: UiMessage[] = [
+    msg(1, "u-lin", "家里那台的 Jellyfin 已注册成服务：HTTP 8096，不占公网端口。", now - 5 * hour, "read"),
+    msg(2, "u-me", "好，我把 Ollama 和 Home Assistant 也挂到同一个节点，资源归属我的账号。", now - 4.8 * hour, "read"),
+    msg(3, "u-chen", "授权给「家庭实验室」这个群吧，群成员点连接就能用，退群自动失效。", now - 4.6 * hour, "read"),
+    msg(4, "u-me", "已授权：Ollama 只给这个群；SSH 单独授给陈墨 2 小时。", now - 2 * hour, "read"),
+    msg(5, "u-lin", "我在桌面端点连接，映射到 127.0.0.1:41080 了，直接 curl 就能调。", now - 9 * min, "read"),
+    msg(6, "u-sys", "节点 homelab 已上线 · 已注册 8 个服务 · 云端转发可用", now - 3 * min, "read"),
   ];
 
-  const nas: UiMessage[] = [
-    msg(1, "u-lin", "挂载点改到 127.0.0.1:28088 了,网页上那个一键打开现在能进。", now - 30 * hour, "read"),
-    msg(2, "u-me", "看到服务清单里在线了。局域网那台呢?", now - 29 * hour, "read"),
-    msg(3, "u-lin", "局域网要走桌面端或手机端直连,网页这边只走云端转发,慢一点但能用。", now - 28 * hour, "read"),
-    msg(4, "u-me", "行,我先把大文件丢共享目录。", now - 27 * hour, "read"),
+  const chen: UiMessage[] = [
+    msg(1, "u-chen", "我把家里 4090 那台的 Ollama 挂上来了，想让你试一下 Qwen。", now - 26 * hour, "read"),
+    msg(2, "u-me", "直接授权到「家庭实验室」群就行，我这边点连接。", now - 25 * hour, "read"),
+    msg(3, "u-chen", "好了：homelab:ollama → 127.0.0.1:41080，本地端口随你机器分配。", now - 3 * hour, "read"),
+    msg(4, "u-me", "连上了，OpenAI 兼容接口直接通。你还把 SSH 临时分享给我了？", now - 40 * min, "read"),
+    msg(5, "u-chen", "对，一次性链接 20 分钟有效，只对 homelab:ssh 有效；过期自动失效，不用给你建账号。", now - 38 * min, "read"),
+    msg(6, "u-me", "收到，git pull 和日志都看完了，你可以停了。", now - 30 * min, "read"),
+    msg(7, "u-chen", "已经停了，聊天和云盘那头完全没动。", now - 28 * min, "read"),
   ];
 
-  const alert: UiMessage[] = [
-    msg(1, "u-sys", "磁盘水位 82%,还剩 18.4 GB。", now - 9 * hour, "read"),
-    msg(2, "u-me", "先清回收站,里面有两周前的构建产物。", now - 8 * hour, "read"),
-    msg(3, "u-sys", "已清 6.2 GB,水位 61%。", now - 7 * hour, "read"),
-    msg(4, "u-sys", "另外:8443 的证书还有 4 天到期,续期脚本会在到期前 3 天跑。", now - 6 * hour, "read"),
+  const studio: UiMessage[] = [
+    msg(1, "u-lin", "工作室那台 PostgreSQL 我授权给你 2 小时，5432 映射到你本机随机端口。", now - 8 * hour, "read"),
+    msg(2, "u-me", "收到，本地连 127.0.0.1:45432 跑完备份就还你。", now - 7.8 * hour, "read"),
+    msg(3, "u-sys", "节点 studio 离线超过 2 分钟：studio:postgres 暂停云端转发，同局域网可走 LAN 转发。", now - 16 * min, "read"),
   ];
 
   return [
-    { id: "c-chen", name: "陈墨", kind: "p2p", members: 2, memberIds: ["u-me", "u-chen"], myRole: "member", readSeq: 8, messages: chenMo },
-    // 这一条刻意留 2 条未读:列表上要能看到未读的样子
-    { id: "c-nas", name: "家里那台 NAS", kind: "grp", members: 4, memberIds: ["u-me", "u-lin", "u-chen", "u-sys"], membersRoles: { "u-me": "owner", "u-lin": "admin", "u-chen": "member", "u-sys": "member" }, myRole: "owner", readSeq: 2, messages: nas },
-    { id: "c-alert", name: "服务器告警", kind: "grp", members: 2, memberIds: ["u-me", "u-sys"], membersRoles: { "u-me": "owner", "u-sys": "member" }, myRole: "owner", frozen: true, readSeq: 4, messages: alert },
+    // 默认选中第一条:把资源授权与端口映射的讨论放在最显眼的位置
+    {
+      id: "c-homelab",
+      name: "家庭实验室",
+      kind: "grp",
+      members: 4,
+      memberIds: ["u-me", "u-chen", "u-lin", "u-sys"],
+      membersRoles: { "u-me": "owner", "u-chen": "member", "u-lin": "admin", "u-sys": "member" },
+      myRole: "owner",
+      readSeq: 4,
+      messages: homelab,
+    },
+    {
+      id: "c-chen",
+      name: "陈墨",
+      kind: "p2p",
+      members: 2,
+      memberIds: ["u-me", "u-chen"],
+      myRole: "member",
+      readSeq: 7,
+      messages: chen,
+    },
+    {
+      id: "c-studio",
+      name: "工作室值班",
+      kind: "grp",
+      members: 3,
+      memberIds: ["u-me", "u-lin", "u-sys"],
+      membersRoles: { "u-me": "member", "u-lin": "owner", "u-sys": "member" },
+      myRole: "member",
+      readSeq: 2,
+      messages: studio,
+    },
   ];
 }
 
@@ -146,23 +174,212 @@ export interface DemoFileItem {
 
 export function demoCloudFiles(): DemoFileItem[] {
   return [
-    { id: "df-1", name: "imtree-release-notes.pdf", size: 2_411_520, mime: "application/pdf", state: "ready", pinned: true, createdAt: now - 3 * hour },
-    { id: "df-2", name: "home-network-topology.png", size: 842_110, mime: "image/png", state: "ready", pinned: true, createdAt: now - 14 * hour },
-    { id: "df-3", name: "caddy-config-backup.tar.gz", size: 18_350_080, mime: "application/gzip", state: "linked", pinned: false, createdAt: now - 28 * hour },
+    { id: "df-1", name: "homelab-backup-2026-12.tar.gz", size: 18_350_080, mime: "application/gzip", state: "ready", pinned: true, createdAt: now - 3 * hour },
+    { id: "df-2", name: "ollama-models.csv", size: 12_480, mime: "text/csv", state: "linked", pinned: false, createdAt: now - 14 * hour },
+    { id: "df-3", name: "network-topology.png", size: 842_110, mime: "image/png", state: "ready", pinned: true, createdAt: now - 28 * hour },
   ];
 }
 
-export function demoServices() {
+export interface DemoService {
+  serviceId: string;
+  name: string;
+  nodeId: string;
+  proto: string;
+  nodeOnline: boolean;
+  source: "owner" | "grant" | "conv_share" | "share_acl";
+  directHint: "lan" | "relay";
+  lan: string;
+  /** 演示用:点击「连接」后展示的本机映射端口(127.0.0.1:<demoPort>)。 */
+  demoPort: number;
+  /** 演示用:这条服务为什么对我可见(授权对象/分享状态)。 */
+  via: string;
+  /** 演示用:服务说明与协议端口。 */
+  note: string;
+}
+
+export function demoServices(): DemoService[] {
   return [
-    { serviceId: "nas-home:webdav", name: "家庭 NAS 文件", nodeId: "nas-home", proto: "webdav", nodeOnline: true, source: "owner", directHint: "lan", lan: "192.168.1.20:5005" },
-    { serviceId: "nas-home:grafana", name: "家庭监控面板", nodeId: "nas-home", proto: "http", nodeOnline: true, source: "grant", directHint: "cloud" },
-    { serviceId: "workstation:ssh", name: "工作站 SSH", nodeId: "workstation", proto: "tcp", nodeOnline: false, source: "owner", directHint: "lan", lan: "192.168.1.88:22" },
+    {
+      serviceId: "homelab:ollama",
+      name: "本地大模型 Ollama",
+      nodeId: "homelab",
+      proto: "http",
+      nodeOnline: true,
+      source: "owner",
+      directHint: "lan",
+      lan: "192.168.1.20:11434",
+      demoPort: 41080,
+      via: "已授权 → 群「家庭实验室」",
+      note: "HTTP 11434 · OpenAI 兼容接口，群成员点「连接」即可调",
+    },
+    {
+      serviceId: "homelab:ssh",
+      name: "家里服务器 SSH",
+      nodeId: "homelab",
+      proto: "tcp",
+      nodeOnline: true,
+      source: "owner",
+      directHint: "relay",
+      lan: "",
+      demoPort: 41022,
+      via: "临时分享 → 陈墨（20 分钟有效）",
+      note: "TCP 22 · 一次性 ticket，仅转发这一个服务",
+    },
+    {
+      serviceId: "homelab:jellyfin",
+      name: "家庭影音 Jellyfin",
+      nodeId: "homelab",
+      proto: "http",
+      nodeOnline: true,
+      source: "owner",
+      directHint: "lan",
+      lan: "192.168.1.20:8096",
+      demoPort: 41096,
+      via: "已授权 → 群「家庭实验室」",
+      note: "HTTP 8096 · 不暴露公网端口，群成员点「打开」即用",
+    },
+    {
+      serviceId: "homelab:homeassistant",
+      name: "智能家居 Home Assistant",
+      nodeId: "homelab",
+      proto: "http",
+      nodeOnline: true,
+      source: "owner",
+      directHint: "lan",
+      lan: "192.168.1.20:8123",
+      demoPort: 41023,
+      via: "我的服务",
+      note: "HTTP 8123 · 手机端同样走本机映射",
+    },
+    {
+      serviceId: "homelab:bedrock",
+      name: "Minecraft 基岩版",
+      nodeId: "homelab",
+      proto: "udp",
+      nodeOnline: true,
+      source: "conv_share",
+      directHint: "relay",
+      lan: "",
+      demoPort: 41032,
+      via: "群共享 · 家庭实验室",
+      note: "UDP 19132 · 游戏客户端直接填 127.0.0.1:<映射端口>",
+    },
+    {
+      serviceId: "studio:postgres",
+      name: "开发数据库 PostgreSQL",
+      nodeId: "studio",
+      proto: "tcp",
+      nodeOnline: true,
+      source: "grant",
+      directHint: "relay",
+      lan: "",
+      demoPort: 45432,
+      via: "林一授权（个人 · 2 小时）",
+      note: "TCP 5432 · 本机 psql 连 127.0.0.1:<映射端口>",
+    },
+    {
+      serviceId: "nas-home:webdav",
+      name: "共享目录 WebDAV",
+      nodeId: "nas-home",
+      proto: "tcp",
+      nodeOnline: true,
+      source: "share_acl",
+      directHint: "lan",
+      lan: "192.168.1.30:5105",
+      demoPort: 45105,
+      via: "群「家庭实验室」共享目录 ACL",
+      note: "WebDAV 挂载为盘符或在应用内浏览 · 直读节点目录，不落云盘",
+    },
+    {
+      serviceId: "workstation:rdp",
+      name: "工作站远程桌面",
+      nodeId: "workstation",
+      proto: "tcp",
+      nodeOnline: false,
+      source: "owner",
+      directHint: "relay",
+      lan: "",
+      demoPort: 43389,
+      via: "我的服务",
+      note: "TCP 3389 · 节点离线，云端转发暂停；恢复后自动重连",
+    },
+  ];
+}
+
+/** 演示用:我签发的连接授权与目录策略(只读示例)。exp 与界面其余时间一样用毫秒。 */
+export function demoGrants(): GrantRow[] {
+  const ms = Date.now();
+  return [
+    {
+      id: "dg-1",
+      kind: "token",
+      resource: "svc:homelab:ollama",
+      principal: "conv:c-homelab",
+      perm: "svc:connect",
+      exp: ms + 3650 * 86400_000,
+      revoked: false,
+      issued_by: "u-me",
+      created_at: ms - 3600_000,
+    },
+    {
+      id: "dg-2",
+      kind: "token",
+      resource: "svc:homelab:ssh",
+      principal: "user:u-chen",
+      perm: "svc:connect",
+      exp: ms + 45 * 60_000,
+      revoked: false,
+      issued_by: "u-me",
+      created_at: ms - 900_000,
+    },
+    {
+      id: "dg-3",
+      kind: "acl",
+      resource: "share:sh-demo-2",
+      principal: "conv:c-homelab",
+      perm: "dav:mount",
+      exp: 0,
+      revoked: false,
+      issued_by: "u-me",
+      created_at: ms - 86400_000,
+    },
+  ];
+}
+
+/** 演示用:临时分享(扫码/一次性链接，到期自动失效)。 */
+export function demoTempShares(): TempShareRow[] {
+  const ms = Date.now();
+  return [
+    {
+      id: "dt-1",
+      issuer_user_id: "u-me",
+      service_owner_user_id: "u-me",
+      service_id: "homelab:ssh",
+      mode: "app",
+      expires_at: ms + 12 * 60_000,
+      max_uses: 3,
+      used_count: 1,
+      revoked: false,
+      created_at: ms - 8 * 60_000,
+    },
+    {
+      id: "dt-2",
+      issuer_user_id: "u-me",
+      service_owner_user_id: "u-me",
+      service_id: "homelab:jellyfin",
+      mode: "both",
+      expires_at: ms + 42 * 60_000,
+      max_uses: 3,
+      used_count: 0,
+      revoked: false,
+      created_at: ms - 18 * 60_000,
+    },
   ];
 }
 
 export function demoShares() {
   return [
-    { id: "sh-demo-1", name: "文档共享", node: "nas-home", path: "/srv/imtree/docs", online: true, reason: "owner" },
-    { id: "sh-demo-2", name: "家庭相册", node: "nas-home", path: "/srv/photos", online: true, reason: "bind_conv", bindConv: "c-nas" },
+    { id: "sh-demo-1", name: "家庭媒体库", node: "nas-home", path: "/srv/media", online: true, reason: "owner" },
+    { id: "sh-demo-2", name: "项目文档", node: "nas-home", path: "/srv/docs", online: true, reason: "bind_conv", bindConv: "c-homelab" },
   ];
 }

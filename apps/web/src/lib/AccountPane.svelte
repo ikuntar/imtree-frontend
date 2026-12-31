@@ -10,6 +10,7 @@
   import { onDestroy } from "svelte";
   import type { PushSubscriptionRow } from "@imtree/core/browser";
   import { app } from "./state.svelte.ts";
+  import { demoOnly } from "./demoFlag.ts";
   import { shortTime } from "./format.ts";
   import { shellApp } from "./stores/errors.ts";
 
@@ -404,7 +405,11 @@
     <section class="acct__block">
       <h2>离线演示</h2>
       <p class="acct__hint">当前是内置示例数据，不会连接服务器或发送消息。</p>
-      <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
+      {#if demoOnly()}
+        <p class="acct__hint">这是公开演示站：纯前端示例数据，接入真实服务器请按 README 自行部署。</p>
+      {:else}
+        <button class="btn btn--sm btn--quiet" type="button" onclick={() => app.leaveDemo()}>返回登录</button>
+      {/if}
     </section>
   {/if}
   <section class="acct__block">
